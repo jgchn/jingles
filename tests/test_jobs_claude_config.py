@@ -140,7 +140,9 @@ def test_tool_outside_the_allowlist_is_rejected(cfg: Config, src: Path, alerts_s
     assert sync.sync()
     good = current_sha(cfg)
     text = (src / AGENTS / "pr-reviewer.md").read_text()
-    _commit(src, {"pr-reviewer.md": text.replace("tools: Bash, Read", "tools: Bash, Read, WebFetch")})
+    _commit(
+        src, {"pr-reviewer.md": text.replace("tools: Bash, Read", "tools: Bash, Read, WebFetch")}
+    )
     assert not sync.sync() and current_sha(cfg) == good
     assert "tools not allowed: WebFetch" in alerts_seen[0][1]
     fixed = _commit(src, {"pr-reviewer.md": text})
