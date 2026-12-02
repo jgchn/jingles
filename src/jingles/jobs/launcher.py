@@ -416,7 +416,7 @@ class JobLauncher:
     def _job_state(self, run: RunRecord) -> _k8s.JobState | None:
         """Job state, or None when the Job no longer exists."""
         try:
-            return _k8s.job_state(self.batch.read_namespaced_job_status(run.job_name, self._ns))
+            return _k8s.job_state(self.batch.read_namespaced_job(run.job_name, self._ns))
         except ApiException as e:
             if _k8s.is_not_found(e):
                 return None

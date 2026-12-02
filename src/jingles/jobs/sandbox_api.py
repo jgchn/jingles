@@ -285,7 +285,7 @@ def build_deps_job(cfg: Config, run: RunRecord, name: str) -> V1Job:
 def _wait(batch: BatchV1Api, name: str, ns: str, limit_s: float) -> _k8s.JobState:
     end = time.monotonic() + limit_s
     while True:
-        state = _k8s.job_state(batch.read_namespaced_job_status(name, ns))
+        state = _k8s.job_state(batch.read_namespaced_job(name, ns))
         if state != "running":
             return state
         if time.monotonic() >= end:

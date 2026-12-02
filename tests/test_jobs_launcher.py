@@ -48,7 +48,7 @@ class FakeBatch:
         self.jobs[body.metadata.name] = body
         return body
 
-    def read_namespaced_job_status(self, name: str, namespace: str) -> V1Job:
+    def read_namespaced_job(self, name: str, namespace: str) -> V1Job:
         if name not in self.jobs:
             raise ApiException(status=404)
         return self.jobs[name]
