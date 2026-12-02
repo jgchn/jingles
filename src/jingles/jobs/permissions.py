@@ -70,7 +70,9 @@ def permissions(worktree: Path, run_dir: Path, data_dir: Path, secrets_dir: Path
         f"Read({_abs(run_dir)}/**)",
         "Read(~/.claude/**)",
         *_WRAPPERS,
-        f"Write({_abs(run_dir / REVIEW_FILE)})",
+        # Claude Code checks Write (and Edit) against Edit rules; a Write(path) rule never
+        # matches. This is the only file the agent may create or change.
+        f"Edit({_abs(run_dir / REVIEW_FILE)})",
     ]
     deny = [
         *_ALWAYS_DENY,
@@ -92,4 +94,6 @@ def allowed_tools() -> frozenset[str]:
     Agent files come from synced config (jobs.claude_config), which can never widen this."""
     allow = permissions(Path(), Path(), Path(), Path())["allow"]
     names = {rule.partition("(")[0] for rule in allow}
+    if "Edit" in names:  # Edit rules govern the Write tool too
+        names.add("Write")
     return frozenset(names | set(_READ_TOOLS) if "Read" in names else names)

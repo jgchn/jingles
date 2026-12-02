@@ -25,7 +25,7 @@ def test_allow_is_exactly_the_wrappers_and_scoped_paths() -> None:
         "Bash(jingles-gh-get *)",
         "Bash(jingles-git *)",
         "Bash(sandbox-run *)",
-        f"Write(//data/runs/5/{REVIEW_FILE})",
+        f"Edit(//data/runs/5/{REVIEW_FILE})",
     ]
 
 
@@ -54,9 +54,17 @@ def test_deny_covers_raw_tools_and_sensitive_paths() -> None:
     assert not any(r.startswith("Read(~/.claude/") for r in PERMS["deny"])  # agent config stays
 
 
-@pytest.mark.parametrize("raw", ["gh ", "git ", "curl", "wget", "Edit", "WebFetch", "Write(*"])
+@pytest.mark.parametrize("raw", ["gh ", "git ", "curl", "wget", "WebFetch", "Write", "Edit"])
 def test_no_raw_allow(raw: str) -> None:
-    assert not any(rule.removeprefix("Bash(").startswith(raw) for rule in PERMS["allow"])
+    review_rule = f"Edit(//data/runs/5/{REVIEW_FILE})"
+    rules = [r for r in PERMS["allow"] if r != review_rule]
+    assert not any(rule.removeprefix("Bash(").startswith(raw) for rule in rules)
+
+
+def test_only_file_the_agent_may_write_is_its_review() -> None:
+    assert [r for r in PERMS["allow"] if r.startswith(("Edit", "Write"))] == [
+        f"Edit(//data/runs/5/{REVIEW_FILE})"
+    ]
 
 
 def test_rendered_settings_never_bypass(cfg: Config) -> None:
@@ -69,4 +77,4 @@ def test_rendered_settings_never_bypass(cfg: Config) -> None:
 
 
 def test_allowed_tools_are_the_allow_rules_tools() -> None:
-    assert allowed_tools() == {"Read", "Grep", "Glob", "Bash", "Write"}
+    assert allowed_tools() == {"Read", "Grep", "Glob", "Bash", "Edit", "Write"}

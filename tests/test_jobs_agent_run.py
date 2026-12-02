@@ -104,7 +104,7 @@ def test_render_settings(cfg: Config, tmp_path: Path) -> None:
     perms = settings["permissions"]
     assert perms["defaultMode"] == "dontAsk"
     assert perms["disableBypassPermissionsMode"] == "disable"
-    assert f"Write(/{run_dir / REVIEW_FILE})" in perms["allow"]
+    assert f"Edit(/{run_dir / REVIEW_FILE})" in perms["allow"]
     assert f"Read(/{wt}/**)" in perms["allow"]
     assert f"Read(/{tmp_path / 'secrets'}/**)" in perms["deny"]
 
@@ -247,7 +247,7 @@ def test_main_end_to_end(
     settings = json.loads(Path(call["argv"][call["argv"].index("--settings") + 1]).read_text())
     assert settings["model"] == "opus-internal"
     assert settings["permissions"]["defaultMode"] == "dontAsk"
-    assert f"Write(/{run_env / REVIEW_FILE})" in settings["permissions"]["allow"]
+    assert f"Edit(/{run_env / REVIEW_FILE})" in settings["permissions"]["allow"]
     assert f"Read(/{secrets}/**)" in settings["permissions"]["deny"]
     assert (run_env / "transcript.jsonl").read_text().count("\n") == 3
     prompt = call["argv"][call["argv"].index("--append-system-prompt") + 1]
