@@ -9,6 +9,7 @@ stream back as they arrive, and every other method or path gets 404.
 """
 
 import os
+import signal
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -102,4 +103,7 @@ def main() -> None:
     key, upstream = os.environ.get(ENV_LITELLM_KEY), os.environ.get(ENV_UPSTREAM)
     if not key or not upstream:
         sys.exit(f"{ENV_LITELLM_KEY} and {ENV_UPSTREAM} are required")
+    # PID 1 in its container gets no default SIGTERM action, so without this the kubelet
+    # waits out the grace period when the agent finishes, then kills the sidecar (exit 137).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     make_server(upstream, key).serve_forever()

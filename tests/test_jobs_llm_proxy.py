@@ -1,5 +1,6 @@
 """Tests for jingles.jobs.llm_proxy: a real server on a free port, a mocked upstream."""
 
+import signal
 import threading
 from collections.abc import Iterator
 
@@ -119,3 +120,22 @@ def test_main_requires_the_key_and_upstream(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv(llm_proxy.ENV_UPSTREAM, UPSTREAM)
     with pytest.raises(SystemExit, match="LITELLM_KEY"):
         llm_proxy.main()
+
+
+def test_main_exits_cleanly_on_sigterm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sidecar stops with exit 0 when the pod ends, instead of being killed."""
+    monkeypatch.setenv(llm_proxy.ENV_LITELLM_KEY, KEY)
+    monkeypatch.setenv(llm_proxy.ENV_UPSTREAM, UPSTREAM)
+    previous = signal.getsignal(signal.SIGTERM)
+
+    class Server:
+        def serve_forever(self) -> None:
+            signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(llm_proxy, "make_server", lambda *a, **k: Server())
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            llm_proxy.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert exit_info.value.code == 0
