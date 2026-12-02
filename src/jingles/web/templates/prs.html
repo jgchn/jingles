@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}PRs{% endblock %}
+{% block content %}
+<h1>PRs</h1>
+<form method="get" action="/prs" class="filters">
+  <label>Repo
+    <select name="repo">
+      <option value="">All repos</option>
+      {% for r in repos %}<option value="{{ r }}" {% if r == repo %}selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>State
+    <select name="state">
+      <option value="">All tracked</option>
+      {% for s in states %}<option value="{{ s }}" {% if s == state %}selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+<table>
+  <thead><tr>
+    <th>PR</th><th>Title</th><th>Author</th><th>State</th><th>Last verdict</th><th>Findings</th>
+    <th>Rounds</th><th>CI</th><th>Mergeable</th><th>Last activity</th>
+  </tr></thead>
+  <tbody>
+  {% for pr, verdict, findings in rows %}
+    <tr>
+      <td><a href="/prs/{{ pr.repo }}/{{ pr.number }}">{{ pr.repo }}#{{ pr.number }}</a></td>
+      <td>{{ pr.title }}{% if pr.is_draft %} <span class="tag">draft</span>{% endif %}</td>
+      <td>{{ pr.author }}</td>
+      <td><span class="tag state-{{ pr.state|lower }}">{{ pr.state }}</span></td>
+      <td>{% if verdict %}<span class="tag outcome-{{ verdict|lower }}">{{ verdict }}</span>{% endif %}</td>
+      <td>{{ findings if findings is not none else "" }}</td>
+      <td>{{ pr.round_count }}</td>
+      <td>{% if pr.checks_state %}<span class="tag ci-{{ pr.checks_state }}">{{ pr.checks_state }}</span>{% endif %}</td>
+      <td>{{ pr.mergeable|lower }}</td>
+      <td>{{ pr.last_activity_at|when }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="10" class="muted">No PRs match.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

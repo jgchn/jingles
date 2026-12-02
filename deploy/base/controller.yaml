@@ -1,0 +1,135 @@
+# The jingles controller: poller, state machine, job launcher, Chime, status page (8080, bound
+# to 127.0.0.1 so only the oauth-proxy sidecar reaches it) and sandbox API (8081, only from
+# agent pods). It alone holds the read/write GitHub token and posts reviews.
+# One replica with Recreate: SQLite on the PVC and the per-PR lock assume a single writer.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jingles-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jingles
+      jingles.io/role: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jingles
+        jingles.io/role: controller
+    spec:
+      serviceAccountName: jingles-controller
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: jingles
+          imagePullPolicy: IfNotPresent  # configure.sh accepts only sha tags and digests
+          command: ["jingles-controller"]
+          env:
+            - name: JINGLES_CONFIG
+              value: /etc/jingles/config.yaml
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-github, key: GITHUB_TOKEN }
+            - name: LITELLM_KEY
+              valueFrom:
+                secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
+            - name: SLACK_BOT_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-slack, key: SLACK_BOT_TOKEN }
+            - name: SLACK_APP_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-slack, key: SLACK_APP_TOKEN }
+          ports:
+            - name: sandbox-api
+              containerPort: 8081
+          # 8080 listens on 127.0.0.1 only, so the kubelet probes the controller's /healthz
+          # through the oauth-proxy, which passes /healthz upstream without auth.
+          livenessProbe:
+            httpGet: { path: /healthz, port: 4180 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /healthz, port: 4180 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /etc/jingles
+              readOnly: true
+            - name: home
+              mountPath: /home/jingles
+            - name: tmp
+              mountPath: /tmp
+        # OpenShift OAuth proxy: the only way into the status page. It authenticates the
+        # cluster login, checks the user may `get` this Service, and (--pass-user-headers) sets
+        # X-Forwarded-User to the username, overwriting any client copy; the controller checks
+        # status_page.identity_header against allowed_users. The upstream is loopback only.
+        # The overlay rewrites the namespace in --openshift-sar, so keep it at args[5].
+        - name: oauth-proxy
+          image: quay.io/openshift/origin-oauth-proxy:4.20
+          imagePullPolicy: IfNotPresent
+          args:
+            - --provider=openshift
+            - --http-address=0.0.0.0:4180
+            - --https-address=
+            - --upstream=http://127.0.0.1:8080
+            - --openshift-service-account=jingles-controller
+            - --openshift-sar={"namespace":"jchen","resource":"services","resourceName":"jingles-controller","verb":"get"}
+            - --cookie-secret-file=/etc/oauth-proxy/session_secret
+            - --cookie-secure=true
+            - --cookie-expire=12h
+            - --pass-user-headers=true
+            - --email-domain=*
+            - --skip-auth-regex=^/healthz$
+          ports:
+            - name: proxy
+              containerPort: 4180
+          livenessProbe:
+            httpGet: { path: /oauth/healthz, port: proxy }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: oauth-proxy-cookie
+              mountPath: /etc/oauth-proxy
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: jingles-data
+        - name: config
+          configMap:
+            name: jingles-config
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: oauth-proxy-cookie
+          secret:
+            secretName: jingles-oauth-proxy

@@ -1,0 +1,39 @@
+"""Agent and sandbox Jobs (owner: jobs).
+
+Environment of an agent Job pod, set by the launcher and read by agent_run. agent_run
+keeps every token out of claude's env: it writes each to a 0400 file in a private dir under
+/dev/shm (a memory-backed emptyDir) and gives claude only the *_TOKEN_FILE paths, which the
+wrappers (sandbox-run, jingles-gh-get) read.
+"""
+
+ENV_RUN_ID = "JINGLES_RUN_ID"
+ENV_REPO = "JINGLES_REPO"  # owner/name
+ENV_NUMBER = "JINGLES_PR_NUMBER"
+ENV_KIND = "JINGLES_KIND"  # types.RunKind value
+ENV_MODEL = "JINGLES_MODEL"  # runs.model, already alias-translated
+ENV_POSTING = "JINGLES_POSTING"  # manual | auto
+ENV_RUN_TOKEN = "JINGLES_RUN_TOKEN"  # bearer token for the sandbox API, unique per run
+ENV_RUN_TOKEN_FILE = "JINGLES_RUN_TOKEN_FILE"  # file holding it, read by sandbox-run
+ENV_GH_TOKEN_FILE = "JINGLES_GH_TOKEN_FILE"  # file holding GITHUB_READ_TOKEN, for jingles-gh-get
+ENV_SANDBOX_URL = "JINGLES_SANDBOX_URL"  # cluster.controller_internal_url
+ENV_REVIEW_OUT = "REVIEW_OUT"  # the reviewer writes its review JSON here; the controller posts
+# claude_config_dir/<runs.config_sha>, mounted read-only: agent files, CLAUDE.md, cluster prompt
+ENV_AGENT_CONFIG = "JINGLES_AGENT_CONFIG"
+ENV_WORKTREE = "JINGLES_WORKTREE"  # set by agent_run for claude; sandbox-run resolves cwd from it
+# Also set: JINGLES_CONFIG (mounted ConfigMap) and GITHUB_READ_TOKEN (Secret; in
+# agent_run's env only, never claude's). LITELLM_KEY is only in the llm-proxy sidecar's env,
+# never the agent container's. Never set in agent pods: GITHUB_TOKEN (read/write,
+# controller only), SLACK_* tokens, or a service account token.
+
+# Files in cluster.run_dir(run_id), on the PVC.
+TRANSCRIPT_FILE = "transcript.jsonl"  # claude --output-format stream-json, one event per line
+REVIEW_FILE = "review.json"  # $REVIEW_OUT, a types.ReviewPayload
+RESULT_FILE = "result.json"  # types.RunResult.to_dict()
+
+# Let git and gh authenticate to GitHub with GH_TOKEN, without writing credentials to disk.
+GIT_AUTH_ENV = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
+    "GIT_CONFIG_VALUE_0": "!gh auth git-credential",
+    "GIT_TERMINAL_PROMPT": "0",
+}

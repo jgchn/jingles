@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_runs.html" import run_table %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<div class="tiles">
+  <div class="tile">
+    <div class="label">Launching</div>
+    <div class="value">{% if paused %}<span class="tag warn">Paused</span>{% else %}<span class="tag ok">Running</span>{% endif %}</div>
+  </div>
+  <div class="tile">
+    <div class="label">Spend today</div>
+    <div class="value {% if spend_today >= budget_day %}over{% endif %}">{{ spend_today|usd }} <span class="muted">of {{ budget_day|usd }}</span></div>
+  </div>
+  <div class="tile">
+    <div class="label">Spend this week</div>
+    <div class="value {% if spend_week >= budget_week %}over{% endif %}">{{ spend_week|usd }} <span class="muted">of {{ budget_week|usd }}</span></div>
+  </div>
+  <div class="tile">
+    <div class="label">Drafts waiting</div>
+    <div class="value"><a href="/drafts">{{ pending_drafts }}</a></div>
+  </div>
+</div>
+
+<h2>Running ({{ running|length }})</h2>
+{{ run_table(running) }}
+
+<h2>Queued ({{ queued|length }})</h2>
+{{ run_table(queued) }}
+{% endblock %}

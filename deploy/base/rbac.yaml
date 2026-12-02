@@ -1,0 +1,25 @@
+# The controller may manage Jobs and read pods and their logs in jchen, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jingles-controller
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jingles-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jingles-controller
+subjects:
+  - kind: ServiceAccount
+    name: jingles-controller
+    namespace: jchen  # deploy/configure.sh patches this to NAMESPACE

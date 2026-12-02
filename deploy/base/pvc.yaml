@@ -1,0 +1,12 @@
+# Shared state: SQLite db, repo mirrors, PR worktrees, run dirs, Go module cache, claude config.
+# ReadWriteMany because agent and sandbox pods mount it alongside the controller.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jingles-data
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: REPLACE_ME_RWX_STORAGE_CLASS
+  resources:
+    requests:
+      storage: 50Gi

@@ -1,0 +1,478 @@
+"""Dataclasses and interfaces shared across modules.
+
+Everything here is plain data plus the small parsing rules every owner must agree on
+(agent markers, the VERDICT/STATUS line, result.json and $REVIEW_OUT formats).
+All datetimes are timezone-aware UTC.
+"""
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal, Protocol
+
+PostingMode = Literal["manual", "auto"]
+GitHubState = Literal["open", "closed", "merged"]
+Mergeable = Literal["MERGEABLE", "CONFLICTING", "UNKNOWN"]
+ChecksState = Literal["success", "failure", "pending"]
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class PRState(StrEnum):
+    """Per-PR state (DESIGN.md 4.2). UNTRACKED: watched for the digest only, no agents."""
+
+    UNTRACKED = "UNTRACKED"
+    REVIEWING = "REVIEWING"
+    WAITING = "WAITING"
+    FIXING = "FIXING"
+    BLOCKED = "BLOCKED"
+    DONE = "DONE"
+    DORMANT = "DORMANT"
+
+
+class RunKind(StrEnum):
+    REVIEWER = "reviewer"
+    FIXER = "fixer"
+
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class DraftStatus(StrEnum):
+    PENDING = "pending"
+    POSTING = "posting"  # claimed by a Post click; GitHub call in flight
+    POSTED = "posted"
+    DISCARDED = "discarded"
+    SUPERSEDED = "superseded"
+
+
+class Trigger(StrEnum):
+    """Why a run was requested (DESIGN.md 4.3)."""
+
+    NEW_PR = "new_pr"
+    REVIEW_REQUESTED = "review_requested"
+    NEW_COMMITS = "new_commits"
+    HUMAN_COMMENT = "human_comment"
+    STATE_CHANGE = "state_change"  # reopened, draft toggled
+    CI_FAILED = "ci_failed"
+    CONFLICT = "conflict"
+    FOLLOW_UP = "follow_up"  # reviewer -> fixer -> reviewer loop, or a dirty re-run
+    MANUAL = "manual"  # Slack command or status page Re-review
+
+
+class Outcome(StrEnum):
+    CONTINUE = "CONTINUE"
+    READY = "READY"
+    REJECT = "REJECT"
+    CLOSED = "CLOSED"
+    DONE = "DONE"
+    BLOCKED = "BLOCKED"
+
+
+class AlertKind(StrEnum):
+    """Infrastructure failures (DESIGN.md 5.1); rate-limited to one Slack ping per kind per hour."""
+
+    GITHUB_AUTH = "github_auth"
+    GITHUB_ERROR = "github_error"
+    LITELLM = "litellm"
+    JOB_CRASHES = "job_crashes"
+    BUDGET = "budget"
+    SANDBOX = "sandbox"
+    CLAUDE_CONFIG = "claude_config"  # agent config sync or validation failing; last good kept
+    COST_UNKNOWN = "cost_unknown"  # a run finished without a cost, so the budget undercounts
+    BLOCKED = "blocked"  # v2: a fixer loop hit fixer.max_rounds; unused in v0
+    POLLER = "poller"  # a PR or repo keeps failing to poll for a reason other than GitHub
+
+
+# The final line keyword and the outcomes each agent may emit.
+RESULT_KEYWORD: dict[RunKind, str] = {RunKind.REVIEWER: "VERDICT", RunKind.FIXER: "STATUS"}
+ALLOWED_OUTCOMES: dict[RunKind, frozenset[Outcome]] = {
+    RunKind.REVIEWER: frozenset({Outcome.CONTINUE, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}),
+    RunKind.FIXER: frozenset({Outcome.CONTINUE, Outcome.DONE, Outcome.BLOCKED}),
+}
+
+AGENT_MARKERS = ("<!-- pr-reviewer", "<!-- pr-fixer")
+_MARKER_RE = re.compile(r"\s*<!-- pr-(?:reviewer|fixer)\b[^>]*-->\s*")
+_RESULT_RE = re.compile(r"^(VERDICT|STATUS):\s*([A-Z]+)\b\s*(?:\((.*)\))?")
+
+
+def is_agent_comment(body: str | None, author: str | None, owner: str) -> bool:
+    """True if a review/comment body carries an agent marker and the owner wrote it
+    (DESIGN.md 4.5): agents post as the owner, so a marker from anyone else is human text."""
+    return (
+        bool(body)
+        and (author or "").lower() == owner.lower()
+        and any(m in body for m in AGENT_MARKERS)
+    )
+
+
+def split_agent_marker(body: str) -> tuple[str, str]:
+    """Split a review body into (editable text, marker). Web re-appends the marker on post.
+
+    Returns ("...", "") when there is no marker.
+    """
+    m = _MARKER_RE.search(body)
+    if not m:
+        return body, ""
+    return (body[: m.start()] + body[m.end() :]).strip(), m.group().strip()
+
+
+@dataclass(frozen=True)
+class ResultLine:
+    outcome: Outcome
+    line: str  # the line as written, minus Markdown decoration
+    detail: str | None  # text in the trailing parentheses, e.g. the BLOCKED reason
+
+
+def parse_result_line(kind: RunKind, text: str) -> ResultLine | None:
+    """Find the last `VERDICT: X (...)` (reviewer) or `STATUS: X (...)` (fixer) line in text.
+
+    Markdown emphasis/backticks around the line are ignored. Lines with the other
+    agent's keyword or an outcome not allowed for this kind are skipped.
+    """
+    keyword = RESULT_KEYWORD[kind]
+    for raw in reversed(text.splitlines()):
+        line = raw.strip().strip("*_`> ").strip()
+        m = _RESULT_RE.match(line)
+        if not m or m[1] != keyword or m[2] not in Outcome.__members__:
+            continue
+        outcome = Outcome(m[2])
+        if outcome in ALLOWED_OUTCOMES[kind]:
+            return ResultLine(outcome, line, m[3].strip() if m[3] else None)
+    return None
+
+
+# --- GitHub data -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PRActivity:
+    """A review, PR conversation comment, or inline review comment."""
+
+    kind: Literal["review", "comment", "review_comment"]
+    author: str
+    created_at: datetime
+    body: str
+    is_agent: bool  # marker in body, or an inline comment belonging to a marked review
+    is_bot: bool = False  # GitHub App / bot account; never counts as human activity
+    review_state: str | None = None  # APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+
+
+@dataclass(frozen=True)
+class ReviewRequestEvent:
+    """A `review_requested` timeline event. Team reviewers are "org/slug"."""
+
+    reviewer: str
+    is_team: bool
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    name: str
+    status: str  # queued | in_progress | completed
+    conclusion: str | None  # success | failure | timed_out | cancelled | neutral | skipped | ...
+
+
+_FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "action_required"})
+
+
+@dataclass(frozen=True)
+class PRListItem:
+    """One row of the open-PR list; cheap to fetch, used to decide what to refetch."""
+
+    repo: str
+    number: int
+    author: str
+    title: str
+    head_sha: str
+    updated_at: datetime
+    is_draft: bool
+
+
+@dataclass(frozen=True)
+class PRSnapshot:
+    """Full PR detail as fetched by the GitHub client."""
+
+    repo: str  # "owner/name"
+    number: int
+    title: str
+    body: str
+    author: str
+    url: str  # html URL
+    created_at: datetime
+    updated_at: datetime
+    gh_state: GitHubState
+    is_draft: bool
+    head_sha: str
+    base_ref: str
+    requested_reviewers: tuple[str, ...] = ()  # pending user logins
+    requested_teams: tuple[str, ...] = ()  # pending teams, "org/slug"
+    review_requests: tuple[ReviewRequestEvent, ...] = ()  # from the timeline, oldest first
+    activity: tuple[PRActivity, ...] = ()  # oldest first
+    mergeable: Mergeable = "UNKNOWN"
+    checks: tuple[CheckRun, ...] = ()
+    additions: int = 0
+    deletions: int = 0
+    changed_files: int = 0
+
+    @property
+    def checks_state(self) -> ChecksState | None:
+        """Aggregate CI state; None when the head has no checks."""
+        if not self.checks:
+            return None
+        if any(c.conclusion in _FAILED_CONCLUSIONS for c in self.checks):
+            return "failure"
+        if any(c.status != "completed" for c in self.checks):
+            return "pending"
+        return "success"
+
+    @property
+    def changed_lines(self) -> int:
+        return self.additions + self.deletions
+
+
+@dataclass(frozen=True)
+class IssueSnapshot:
+    repo: str
+    number: int
+    title: str
+    body: str
+    author: str
+    url: str
+    state: Literal["open", "closed"]
+    created_at: datetime
+    updated_at: datetime
+
+
+# --- Runs and drafts -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DraftComment:
+    """One inline comment, using GitHub's create-review comment fields."""
+
+    path: str
+    body: str
+    line: int | None = None
+    side: str | None = None  # LEFT | RIGHT
+    start_line: int | None = None
+    start_side: str | None = None
+    position: int | None = None  # legacy diff position, only if the agent used it
+
+    def to_dict(self) -> dict[str, Any]:
+        """GitHub API shape: unset optional fields are omitted."""
+        return {k: v for k, v in asdict(self).items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "DraftComment":
+        return cls(
+            path=d["path"],
+            body=d["body"],
+            line=d.get("line"),
+            side=d.get("side"),
+            start_line=d.get("start_line"),
+            start_side=d.get("start_side"),
+            position=d.get("position"),
+        )
+
+
+@dataclass(frozen=True)
+class ReviewPayload:
+    """What the reviewer writes to $REVIEW_OUT: the create-review body (DESIGN.md 4.6).
+
+    The controller posts it with event COMMENT; agents never post. Build one from
+    untrusted agent output with parse_review.
+    """
+
+    commit_id: str
+    body: str
+    comments: tuple[DraftComment, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "commit_id": self.commit_id,
+            "body": self.body,
+            "comments": [c.to_dict() for c in self.comments],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ReviewPayload":
+        comments = tuple(DraftComment.from_dict(c) for c in d.get("comments") or ())
+        return cls(commit_id=d["commit_id"], body=d.get("body", ""), comments=comments)
+
+
+def parse_review(raw: Any, commit_id: str) -> ReviewPayload:
+    """Validate the reviewer's $REVIEW_OUT JSON for the run that reviewed commit_id.
+
+    event, if present, must be COMMENT; commit_id must match; every other top-level or
+    comment field is dropped. Raises ValueError on anything else.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("review must be a JSON object")
+    if raw.get("event", "COMMENT") != "COMMENT":
+        raise ValueError(f"review event must be COMMENT, got {raw['event']!r}")
+    if raw.get("commit_id") != commit_id:
+        raise ValueError(f"review commit_id {raw.get('commit_id')!r} is not the run's {commit_id}")
+    body, comments = raw.get("body", ""), raw.get("comments") or []
+    if not isinstance(body, str) or not isinstance(comments, list):
+        raise ValueError("review body must be a string and comments a list")
+    parsed = []
+    for c in comments:
+        if not (isinstance(c, dict) and isinstance(c.get("path"), str)):
+            raise ValueError(f"bad review comment: {c!r}")
+        if not isinstance(c.get("body"), str):
+            raise ValueError(f"bad review comment: {c!r}")
+        for key in ("line", "start_line", "position"):
+            if c.get(key) is not None and type(c[key]) is not int:
+                raise ValueError(f"review comment {key} must be an integer: {c!r}")
+        for key in ("side", "start_side"):
+            if c.get(key) not in (None, "LEFT", "RIGHT"):
+                raise ValueError(f"review comment {key} must be LEFT or RIGHT: {c!r}")
+        parsed.append(DraftComment.from_dict(c))
+    return ReviewPayload(commit_id=commit_id, body=body, comments=tuple(parsed))
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A saved review waiting for one-click posting (DESIGN.md 6.1.1). Mirrors the drafts table."""
+
+    id: int
+    run_id: int
+    repo: str
+    number: int
+    commit_id: str
+    body: str
+    comments: tuple[DraftComment, ...]
+    status: DraftStatus
+    created_at: datetime
+    posted_review_url: str | None = None
+    posted_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """Ask the launcher for one agent run. The launcher picks the model from config by kind."""
+
+    repo: str
+    number: int
+    kind: RunKind
+    trigger: Trigger
+    head_sha: str  # head at request time; the Job works on whatever head is current
+    posting: PostingMode  # reviewer only; fixer always pushes
+
+    @property
+    def pr_url(self) -> str:
+        return f"https://github.com/{self.repo}/pull/{self.number}"
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """Outcome of one agent run; agent_run writes it as <run_dir>/result.json.
+
+    ok is True only when claude exited 0 and a valid result line was found. When the
+    Job dies without writing result.json, the launcher builds ok=False with error set.
+    """
+
+    run_id: int
+    ok: bool
+    outcome: Outcome | None = None
+    result_line: str | None = None
+    detail: str | None = None
+    cost_usd: float | None = None
+    transcript_path: str | None = None
+    review: ReviewPayload | None = None  # set by the launcher from a reviewer's review.json
+    exit_code: int | None = None
+    error: str | None = None
+    head_sha: str | None = None  # the commit agent_run checked out and the agent reviewed
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["review"] = self.review.to_dict() if self.review else None
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "RunResult":
+        return cls(
+            run_id=d["run_id"],
+            ok=d["ok"],
+            outcome=Outcome(d["outcome"]) if d.get("outcome") else None,
+            result_line=d.get("result_line"),
+            detail=d.get("detail"),
+            cost_usd=d.get("cost_usd"),
+            transcript_path=d.get("transcript_path"),
+            review=ReviewPayload.from_dict(d["review"]) if d.get("review") else None,
+            exit_code=d.get("exit_code"),
+            error=d.get("error"),
+            head_sha=d.get("head_sha"),
+        )
+
+
+@dataclass(frozen=True)
+class SandboxRequest:
+    """POST body of the controller's internal sandbox API (sandbox-run -> sandbox_api).
+
+    Sent as JSON to {JINGLES_SANDBOX_URL}/v1/exec with `Authorization: Bearer <run token>`.
+    cwd is relative to the run's PR worktree and must stay inside it.
+    """
+
+    argv: tuple[str, ...]
+    cwd: str = "."
+    timeout_s: int | None = None  # capped at limits.test_timeout
+
+
+@dataclass(frozen=True)
+class SandboxResponse:
+    """200 response of /v1/exec. exit_code is 124 on timeout, like coreutils timeout."""
+
+    exit_code: int
+    output: str  # combined stdout+stderr of the sandbox pod, truncated to the last 1 MiB
+    timed_out: bool = False
+
+
+# Labels on every Job and pod the launcher creates; deploy/ NetworkPolicies select on them.
+LABEL_APP = "app.kubernetes.io/name"  # value: "jingles"
+LABEL_ROLE = "jingles.io/role"  # value: "agent" | "sandbox"
+LABEL_RUN_ID = "jingles.io/run-id"  # value: str(run id)
+
+
+# --- Interfaces between owners ---------------------------------------------------
+
+AlertFn = Callable[[AlertKind, str], None]
+"""send_alert(kind, message): bound by the controller to chime.alerts.Alerter.send_alert."""
+
+
+class Launcher(Protocol):
+    def enqueue(self, req: RunRequest) -> int:
+        """Persist a queued run and return its id. Thread-safe and non-blocking."""
+        ...
+
+
+class GitHubAPI(Protocol):
+    """Implemented by jingles.github.GitHubClient and tests' FakeGitHub."""
+
+    def list_open_prs(self, repo: str) -> list[PRListItem]: ...
+
+    def get_pr(self, repo: str, number: int) -> PRSnapshot: ...
+
+    def get_pr_diff(self, repo: str, number: int) -> str: ...
+
+    def list_issues(self, repo: str, since: datetime) -> list[IssueSnapshot]: ...
+
+    def get_user_teams(self) -> list[str]: ...
+
+    def post_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> str: ...
+
+    def find_review(self, repo: str, number: int, marker: str) -> str | None:
+        """html_url of a review on the PR whose body contains marker, else None."""
+        ...

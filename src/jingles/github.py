@@ -1,0 +1,363 @@
+"""GitHub REST client (owner: core). Implements types.GitHubAPI.
+
+Every GET is conditional: the client caches (ETag, parsed body) per URL and sends
+If-None-Match, so unchanged resources come back 304 and don't count against the rate
+limit (DESIGN.md 3.1). Pagination follows Link headers. All datetimes returned are UTC.
+"""
+
+import time
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+from jingles.types import (
+    CheckRun,
+    DraftComment,
+    IssueSnapshot,
+    Mergeable,
+    PRActivity,
+    PRListItem,
+    PRSnapshot,
+    ReviewRequestEvent,
+    is_agent_comment,
+)
+
+API_URL = "https://api.github.com"
+_JSON = "application/vnd.github+json"
+_DIFF = "application/vnd.github.diff"
+_MAX_ATTEMPTS = 4
+_MAX_WAIT_S = 900.0  # longer rate-limit waits fail the call; the next poll retries
+
+
+class GitHubError(Exception):
+    """Any non-2xx/304 response or transport failure."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class GitHubAuthError(GitHubError):
+    """401, or 403 that is not a rate limit: the token is bad or lacks scopes."""
+
+
+@dataclass(frozen=True)
+class _Cached:
+    etag: str
+    body: Any
+    next_url: str | None
+
+
+class GitHubClient:
+    def __init__(
+        self,
+        token: str,
+        *,
+        owner: str,
+        base_url: str = API_URL,
+        http: httpx.Client | None = None,
+    ):
+        """owner is the login the agents post as (Config.owner): only its marked comments
+        count as agent activity. http is injectable so tests can pass
+        httpx.Client(transport=httpx.MockTransport(...))."""
+        self._owner = owner
+        self._base = base_url.rstrip("/")
+        self._auth = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
+        self._owns_http = http is None
+        self._http = http or httpx.Client(timeout=30)
+        self._cache: dict[tuple[str, str], _Cached] = {}
+        # Injectable so tests don't actually wait out rate limits.
+        self._sleep: Callable[[float], None] = time.sleep
+        self._clock: Callable[[], float] = time.time
+
+    # --- public API ----------------------------------------------------------------
+
+    def list_open_prs(self, repo: str) -> list[PRListItem]:
+        """GET /repos/{repo}/pulls?state=open, all pages."""
+        pulls = self._paginate(f"/repos/{repo}/pulls", {"state": "open", "per_page": 100})
+        return [
+            PRListItem(
+                repo=repo,
+                number=p["number"],
+                author=_login(p["user"]),
+                title=p["title"],
+                head_sha=p["head"]["sha"],
+                updated_at=_dt(p["updated_at"]),
+                is_draft=bool(p.get("draft")),
+            )
+            for p in pulls
+        ]
+
+    def get_pr(self, repo: str, number: int) -> PRSnapshot:
+        """Full detail: the PR, its reviews, issue comments, review comments, timeline
+        review_requested events, check runs for the head sha, and mergeable.
+
+        PRActivity.is_agent is True for bodies with an agent marker and for inline
+        comments that belong to a marked review. mergeable is "UNKNOWN" while GitHub
+        is still computing it (null in the REST response).
+        """
+        pr, _ = self._get(f"/repos/{repo}/pulls/{number}")
+        org = repo.split("/")[0]
+        reviews = list(self._paginate(f"/repos/{repo}/pulls/{number}/reviews", {"per_page": 100}))
+        comments = self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100})
+        inline = self._paginate(f"/repos/{repo}/pulls/{number}/comments", {"per_page": 100})
+        timeline = self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100})
+        checks = self._paginate(
+            f"/repos/{repo}/commits/{pr['head']['sha']}/check-runs",
+            {"per_page": 100},
+            items_key="check_runs",
+        )
+
+        me = self._owner
+        marked_reviews = {
+            r["id"] for r in reviews if is_agent_comment(r.get("body"), _author(r), me)
+        }
+        activity = [
+            _activity("review", r, r["submitted_at"], me, review_state=r.get("state"))
+            for r in reviews
+            if r.get("submitted_at")  # pending (unsubmitted) reviews have none
+        ]
+        activity += [_activity("comment", c, c["created_at"], me) for c in comments]
+        activity += [
+            _activity(
+                "review_comment",
+                c,
+                c["created_at"],
+                me,
+                in_marked_review=c.get("pull_request_review_id") in marked_reviews,
+            )
+            for c in inline
+        ]
+        activity.sort(key=lambda a: a.created_at)
+
+        return PRSnapshot(
+            repo=repo,
+            number=number,
+            title=pr["title"],
+            body=pr.get("body") or "",
+            author=_login(pr["user"]),
+            url=pr["html_url"],
+            created_at=_dt(pr["created_at"]),
+            updated_at=_dt(pr["updated_at"]),
+            gh_state="merged" if pr.get("merged_at") else pr["state"],
+            is_draft=bool(pr.get("draft")),
+            head_sha=pr["head"]["sha"],
+            base_ref=pr["base"]["ref"],
+            requested_reviewers=tuple(_login(u) for u in pr.get("requested_reviewers") or ()),
+            requested_teams=tuple(f"{org}/{t['slug']}" for t in pr.get("requested_teams") or ()),
+            review_requests=_review_requests(timeline, org),
+            activity=tuple(activity),
+            mergeable=_mergeable(pr.get("mergeable")),
+            checks=tuple(CheckRun(c["name"], c["status"], c.get("conclusion")) for c in checks),
+            additions=pr.get("additions", 0),
+            deletions=pr.get("deletions", 0),
+            changed_files=pr.get("changed_files", 0),
+        )
+
+    def get_pr_diff(self, repo: str, number: int) -> str:
+        """Unified diff (Accept: application/vnd.github.diff)."""
+        body, _ = self._get(f"/repos/{repo}/pulls/{number}", accept=_DIFF)
+        return body
+
+    def list_issues(self, repo: str, since: datetime) -> list[IssueSnapshot]:
+        """Issues (not PRs) updated at or after since, any state."""
+        params = {
+            "state": "all",
+            "since": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "per_page": 100,
+        }
+        return [
+            IssueSnapshot(
+                repo=repo,
+                number=i["number"],
+                title=i["title"],
+                body=i.get("body") or "",
+                author=_login(i["user"]),
+                url=i["html_url"],
+                state=i["state"],
+                created_at=_dt(i["created_at"]),
+                updated_at=_dt(i["updated_at"]),
+            )
+            for i in self._paginate(f"/repos/{repo}/issues", params)
+            if "pull_request" not in i  # the issues endpoint also returns PRs
+        ]
+
+    def get_user_teams(self) -> list[str]:
+        """GET /user/teams as "org/slug" strings."""
+        teams = self._paginate("/user/teams", {"per_page": 100})
+        return [f"{t['organization']['login']}/{t['slug']}" for t in teams]
+
+    def post_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> str:
+        """POST /repos/{repo}/pulls/{number}/reviews with event=COMMENT as one review.
+
+        Returns the review's html_url. Raises GitHubError if GitHub rejects it (e.g. a
+        comment line not in the diff); nothing is partially posted in that case.
+        """
+        payload = {
+            "commit_id": commit_id,
+            "body": body,
+            "event": "COMMENT",
+            "comments": [c.to_dict() for c in comments],
+        }
+        resp = self._send("POST", self._url(f"/repos/{repo}/pulls/{number}/reviews"), json=payload)
+        _raise_for_status(resp)
+        return resp.json()["html_url"]
+
+    def find_review(self, repo: str, number: int, marker: str) -> str | None:
+        """html_url of my review on the PR whose body ends with marker as its own last
+        line, else None (a marker anywhere else is not the one posting appends). Used to
+        settle a post whose outcome is unknown (timeout, crash), so it is never sent twice."""
+        reviews = self._paginate(f"/repos/{repo}/pulls/{number}/reviews", {"per_page": 100})
+        mine = (r for r in reviews if _author(r).lower() == self._owner.lower())
+        for r in mine:
+            if ends_with_line(r.get("body") or "", marker):
+                return r.get("html_url") or f"https://github.com/{repo}/pull/{number}"
+        return None
+
+    def close(self) -> None:
+        if self._owns_http:
+            self._http.close()
+
+    # --- transport -----------------------------------------------------------------
+
+    def _url(self, path: str) -> str:
+        return path if path.startswith("http") else f"{self._base}{path}"
+
+    def _get(
+        self, path: str, params: dict[str, Any] | None = None, accept: str = _JSON
+    ) -> tuple[Any, str | None]:
+        """Conditional GET; returns (body, next page URL). 304 reuses the cached body."""
+        request = self._http.build_request("GET", self._url(path), params=params)
+        key = (str(request.url), accept)
+        cached = self._cache.get(key)
+        headers = {"Accept": accept}
+        if cached:
+            headers["If-None-Match"] = cached.etag
+        resp = self._send("GET", key[0], headers=headers)
+        if resp.status_code == 304 and cached:
+            return cached.body, cached.next_url
+        _raise_for_status(resp)
+        body = resp.text if accept == _DIFF else resp.json()
+        next_url = resp.links.get("next", {}).get("url")
+        if etag := resp.headers.get("etag"):
+            self._cache[key] = _Cached(etag, body, next_url)
+        return body, next_url
+
+    def _paginate(
+        self, path: str, params: dict[str, Any], items_key: str | None = None
+    ) -> Iterator[dict[str, Any]]:
+        url: str | None = path
+        while url:
+            body, url = self._get(url, params)
+            params = None  # the next link already carries the query
+            yield from body[items_key] if items_key else body
+
+    def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Send with retries on rate limits (any method) and 5xx/transport errors (GET only)."""
+        headers = {**self._auth, "Accept": _JSON, **kwargs.pop("headers", {})}
+        for attempt in range(_MAX_ATTEMPTS):
+            last = attempt == _MAX_ATTEMPTS - 1
+            try:
+                resp = self._http.request(method, url, headers=headers, **kwargs)
+            except httpx.TransportError as e:
+                if method != "GET" or last:
+                    raise GitHubError(f"{method} {url}: {e}") from e
+                self._sleep(2**attempt)
+                continue
+            wait = self._rate_limit_wait(resp)
+            if wait is not None:
+                if last or wait > _MAX_WAIT_S:
+                    raise GitHubError(f"rate limited on {url}", resp.status_code)
+                self._sleep(wait)
+            elif resp.status_code >= 500 and method == "GET" and not last:
+                self._sleep(2**attempt)
+            else:
+                return resp
+        raise AssertionError("unreachable")
+
+    def _rate_limit_wait(self, resp: httpx.Response) -> float | None:
+        """Seconds to wait if resp is a primary or secondary rate limit, else None."""
+        if resp.status_code not in (403, 429):
+            return None
+        if retry_after := resp.headers.get("retry-after"):
+            return float(retry_after)
+        if resp.headers.get("x-ratelimit-remaining") == "0":
+            reset = float(resp.headers.get("x-ratelimit-reset", 0))
+            return max(reset - self._clock(), 0) + 1
+        return 60.0 if resp.status_code == 429 else None
+
+
+# --- parsing helpers ---------------------------------------------------------------
+
+
+def ends_with_line(body: str, line: str) -> bool:
+    """True if body's last line (ignoring trailing whitespace) is exactly line."""
+    return body.rstrip().splitlines()[-1:] == [line]
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    msg = f"{resp.request.method} {resp.request.url}: {resp.status_code} {resp.text[:200]}"
+    if resp.status_code in (401, 403):  # rate-limit 403s were retried away in _send
+        raise GitHubAuthError(msg, resp.status_code)
+    raise GitHubError(msg, resp.status_code)
+
+
+def _dt(value: str) -> datetime:
+    return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _login(user: dict[str, Any] | None) -> str:
+    return user["login"] if user else "ghost"  # deleted accounts come back as null
+
+
+def _author(item: dict[str, Any]) -> str:
+    return _login(item.get("user"))
+
+
+def _activity(
+    kind: str,
+    item: dict[str, Any],
+    created_at: str,
+    owner: str,
+    *,
+    review_state: str | None = None,
+    in_marked_review: bool = False,
+) -> PRActivity:
+    body = item.get("body") or ""
+    user = item.get("user")
+    return PRActivity(
+        kind=kind,  # type: ignore[arg-type]
+        author=_login(user),
+        created_at=_dt(created_at),
+        body=body,
+        is_agent=in_marked_review or is_agent_comment(body, _login(user), owner),
+        is_bot=bool(user) and user.get("type") == "Bot",
+        review_state=review_state,
+    )
+
+
+def _review_requests(
+    timeline: Iterator[dict[str, Any]], org: str
+) -> tuple[ReviewRequestEvent, ...]:
+    events = []
+    for e in timeline:
+        if e.get("event") != "review_requested":
+            continue
+        if team := e.get("requested_team"):
+            events.append(ReviewRequestEvent(f"{org}/{team['slug']}", True, _dt(e["created_at"])))
+        elif user := e.get("requested_reviewer"):
+            events.append(ReviewRequestEvent(user["login"], False, _dt(e["created_at"])))
+    return tuple(sorted(events, key=lambda e: e.created_at))
+
+
+def _mergeable(value: bool | None) -> Mergeable:
+    if value is None:
+        return "UNKNOWN"  # GitHub computes it in the background
+    return "MERGEABLE" if value else "CONFLICTING"

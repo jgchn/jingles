@@ -1,0 +1,17 @@
+# Status page Route; deploy/configure.sh sets spec.host from STATUS_PAGE_HOST.
+# Edge TLS at the router; it forwards to the oauth-proxy, never to the controller's 8080.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: jingles
+spec:
+  to:
+    kind: Service
+    name: jingles-controller
+    weight: 100
+  port:
+    targetPort: proxy
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

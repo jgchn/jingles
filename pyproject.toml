@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jingles"
+version = "0.0.1"
+description = "Jingles & Chime: always-on PR review assistant for OpenShift"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9",
+    "pyyaml>=6",
+    "httpx>=0.27",
+    "kubernetes>=31",
+    "slack-bolt>=1.21",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.12",
+    "markdown-it-py>=3",
+    "tzdata",  # zoneinfo data for slim images
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[project.scripts]
+jingles-controller = "jingles.controller:main"
+jingles-agent-run = "jingles.jobs.agent_run:main"
+sandbox-run = "jingles.jobs.sandbox_run:main"
+jingles-gh-get = "jingles.jobs.gh_get:main"
+jingles-git = "jingles.jobs.git_ro:main"
+jingles-llm-proxy = "jingles.jobs.llm_proxy:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jingles"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]

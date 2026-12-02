@@ -1,0 +1,256 @@
+"""Shared fixtures (owner: integrator). Owners add tests in their own test files."""
+
+import shutil
+import sqlite3
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from jingles import db
+from jingles.chime.llm import LLMClient, LLMError
+from jingles.config import Config, load_config
+from jingles.db import PRRecord
+from jingles.github import ends_with_line
+from jingles.types import (
+    AlertKind,
+    DraftComment,
+    IssueSnapshot,
+    Outcome,
+    PRListItem,
+    PRSnapshot,
+    PRState,
+    RunKind,
+    RunRequest,
+    RunResult,
+    Trigger,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NOW = datetime(2026, 12, 2, 13, 0, tzinfo=UTC)
+OWNER = "jgchn"
+REPO = "inference-sim/inference-sim"
+
+
+@pytest.fixture
+def now() -> datetime:
+    return NOW
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> Config:
+    """config.example.yaml with cluster.data_dir pointed at tmp_path and no agent config
+    repo (tests never reach GitHub; see install_agent_config)."""
+    base = load_config(REPO_ROOT / "config.example.yaml")
+    cluster = base.cluster.model_copy(update={"data_dir": tmp_path, "claude_config_repo": ""})
+    return base.model_copy(update={"cluster": cluster})
+
+
+CONFIG_SHA = "c0f1" * 10
+
+
+def install_agent_config(cfg: Config, sha: str = CONFIG_SHA) -> Path:
+    """Activate this repo's config/agents/ as agent config version sha, as a sync would."""
+    root = cfg.cluster.claude_config_dir
+    shutil.copytree(REPO_ROOT / "config" / "agents", root / sha)
+    (root / "current").unlink(missing_ok=True)
+    (root / "current").symlink_to(sha)
+    return root / sha
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    path = tmp_path / "jingles.db"
+    db.connect(path).close()
+    return path
+
+
+@pytest.fixture
+def conn(db_path: Path) -> Iterator[sqlite3.Connection]:
+    c = db.connect(db_path)
+    yield c
+    c.close()
+
+
+def make_pr(number: int = 1234, **overrides) -> PRSnapshot:
+    """An open PR by alice requesting my review; override any PRSnapshot field."""
+    pr = PRSnapshot(
+        repo=REPO,
+        number=number,
+        title="Add prefix-cache-aware routing",
+        body="Routes requests by prefix cache hit rate.",
+        author="alice",
+        url=f"https://github.com/{REPO}/pull/{number}",
+        created_at=NOW,
+        updated_at=NOW,
+        gh_state="open",
+        is_draft=False,
+        head_sha="a" * 40,
+        base_ref="main",
+        requested_reviewers=(OWNER,),
+        additions=120,
+        deletions=30,
+        changed_files=4,
+    )
+    return replace(pr, **overrides)
+
+
+def make_issue(number: int = 1246, **overrides) -> IssueSnapshot:
+    issue = IssueSnapshot(
+        repo=REPO,
+        number=number,
+        title="Simulator crashes when batch size is zero",
+        body="Steps to reproduce: ...",
+        author="frank",
+        url=f"https://github.com/{REPO}/issues/{number}",
+        state="open",
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    return replace(issue, **overrides)
+
+
+@dataclass
+class PostedReview:
+    repo: str
+    number: int
+    commit_id: str
+    body: str
+    comments: list[DraftComment]
+
+
+@dataclass
+class FakeGitHub:
+    """In-memory types.GitHubAPI. Tests set prs/issues/teams; posted reviews are recorded."""
+
+    prs: dict[tuple[str, int], PRSnapshot] = field(default_factory=dict)
+    diffs: dict[tuple[str, int], str] = field(default_factory=dict)
+    issues: list[IssueSnapshot] = field(default_factory=list)
+    teams: list[str] = field(default_factory=list)
+    posted: list[PostedReview] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+
+    def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
+        self.prs[(pr.repo, pr.number)] = pr
+        return pr
+
+    def list_open_prs(self, repo: str) -> list[PRListItem]:
+        self.calls.append(f"list_open_prs {repo}")
+        return [
+            PRListItem(p.repo, p.number, p.author, p.title, p.head_sha, p.updated_at, p.is_draft)
+            for p in self.prs.values()
+            if p.repo == repo and p.gh_state == "open"
+        ]
+
+    def get_pr(self, repo: str, number: int) -> PRSnapshot:
+        self.calls.append(f"get_pr {repo}#{number}")
+        return self.prs[(repo, number)]
+
+    def get_pr_diff(self, repo: str, number: int) -> str:
+        return self.diffs.get((repo, number), "")
+
+    def list_issues(self, repo: str, since: datetime) -> list[IssueSnapshot]:
+        return [i for i in self.issues if i.repo == repo and i.updated_at >= since]
+
+    def get_user_teams(self) -> list[str]:
+        return list(self.teams)
+
+    def post_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> str:
+        self.posted.append(PostedReview(repo, number, commit_id, body, list(comments)))
+        return f"https://github.com/{repo}/pull/{number}#pullrequestreview-{len(self.posted)}"
+
+    def find_review(self, repo: str, number: int, marker: str) -> str | None:
+        for i, p in enumerate(self.posted, 1):
+            if (p.repo, p.number) == (repo, number) and ends_with_line(p.body, marker):
+                return f"https://github.com/{repo}/pull/{number}#pullrequestreview-{i}"
+        return None
+
+
+@dataclass
+class FakeLauncher:
+    """types.Launcher that records requests. With db_path set, it also creates queued runs,
+    on a connection of its own, so it is safe to call from any thread."""
+
+    db_path: Path | None = None
+    requests: list[RunRequest] = field(default_factory=list)
+
+    def enqueue(self, req: RunRequest) -> int:
+        self.requests.append(req)
+        if self.db_path is None:
+            return len(self.requests)
+        conn = db.connect(self.db_path)
+        try:
+            return db.create_run(conn, req, "claude-opus-5-5", NOW)
+        finally:
+            conn.close()
+
+
+class FakeLLM(LLMClient):
+    """Records prompts and answers "Summary of <first line>."; fail=True raises."""
+
+    def __init__(self, cfg, fail: bool = False) -> None:
+        self.cfg, self.fail, self.prompts = cfg, fail, []
+
+    def complete(self, role, prompt, *, system=None, max_tokens=300) -> str:
+        self.prompts.append(prompt)
+        if self.fail:
+            raise LLMError("down")
+        return f"Summary of {prompt.splitlines()[0].split(': ', 1)[1]}."
+
+
+def add_pr(conn: sqlite3.Connection, number: int = 1234, **overrides) -> PRRecord:
+    """Insert a tracked PR record (WAITING, by alice); override any PRRecord field."""
+    pr = PRRecord(
+        repo=REPO,
+        number=number,
+        author="alice",
+        title=f"PR {number}",
+        url=f"https://github.com/{REPO}/pull/{number}",
+        state=PRState.WAITING,
+        gh_state="open",
+        head_sha="a" * 40,
+        last_activity_at=NOW - timedelta(hours=1),
+        created_at=NOW - timedelta(days=3),
+        first_seen_at=NOW - timedelta(days=3),
+        additions=120,
+        deletions=30,
+        changed_files=4,
+    )
+    pr = replace(pr, **overrides)
+    db.upsert_pr(conn, pr)
+    return pr
+
+
+def add_finished_run(
+    conn: sqlite3.Connection, number: int, outcome: Outcome, detail: str | None = None
+) -> int:
+    req = RunRequest(REPO, number, RunKind.REVIEWER, Trigger.NEW_PR, "a" * 40, "manual")
+    run_id = db.create_run(conn, req, "claude-opus-5-5", NOW)
+    db.finish_run(conn, RunResult(run_id, True, outcome, detail=detail), NOW)
+    return run_id
+
+
+@pytest.fixture
+def fake_github() -> FakeGitHub:
+    return FakeGitHub()
+
+
+@pytest.fixture
+def fake_launcher(db_path: Path) -> FakeLauncher:
+    return FakeLauncher(db_path)
+
+
+@pytest.fixture
+def alerts() -> list[tuple[AlertKind, str]]:
+    """Alerts recorded by the alert fixture."""
+    return []
+
+
+@pytest.fixture
+def alert(alerts: list[tuple[AlertKind, str]]):
+    """An AlertFn that records (kind, message) into the alerts fixture."""
+    return lambda kind, message: alerts.append((kind, message))

@@ -1,0 +1,30 @@
+# Base manifests with defaults and placeholders. Never edited or applied directly:
+# deploy/configure.sh renders deploy/generated/, an overlay that fills in jingles.env
+# (namespace, image, config, LiteLLM egress, Route host, and the Secrets). See ../README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: jchen
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: jingles
+      app.kubernetes.io/part-of: jingles
+    includeSelectors: false
+
+resources:
+  - serviceaccounts.yaml
+  - rbac.yaml
+  - pvc.yaml
+  - controller.yaml
+  - services.yaml
+  - route.yaml
+  - networkpolicies.yaml
+
+# The launcher mounts this ConfigMap by its literal name (cluster.config_map), so no hash
+# suffix. After a config change, re-apply and `oc rollout restart deployment/jingles-controller`.
+configMapGenerator:
+  - name: jingles-config
+    files:
+      - config.yaml=jingles-config.yaml
+    options:
+      disableNameSuffixHash: true

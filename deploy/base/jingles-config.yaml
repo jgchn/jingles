@@ -1,0 +1,81 @@
+# Controller config (DESIGN.md section 9), mounted from ConfigMap jingles-config at /etc/jingles/config.yaml.
+# The template for deploy/configure.sh, which fills in the jingles.env values; edit it only to
+# change a default that jingles.env does not cover.
+# Same shape as config.example.yaml. Never put secrets here; they come from the jingles-* Secrets.
+# Quote every HH:MM value: unquoted, YAML reads 08:00 as the number 480.
+owner: jgchn
+namespace: jchen
+timezone: America/New_York
+repos:
+  - inference-sim/inference-sim
+  - inference-sim/accuracy-dashboard
+  - inference-sim/blis-config-search
+
+models:
+  defaults:
+    disable_1m_context: true
+    auto_compact: auto
+  roles:
+    reviewer: claude-opus-5-5
+    fixer: claude-opus-5-5
+    summary: claude-opus-5-5
+    digest: claude-opus-5-5
+    feedback: claude-opus-5-5
+llm:
+  base_url: https://litellm.example.internal
+  litellm_aliases: {}            # e.g. { claude-opus-5-5: <proxy model name> }
+
+review:
+  trigger: review-requested      # plus my own PRs
+  posting:
+    others_prs: manual           # draft on the status page, I click Post
+    my_prs: manual               # v0 shadow phase: nothing posts without a click
+  include_team_requests: true
+  stale_after: 48h
+fixer:
+  authors: []                    # v2 enables the fixer: [jgchn]
+  max_rounds: 5
+  handle_ci_failures: true
+  handle_merge_conflicts: true   # merge base into branch, never rebase
+  rerun_flaky_once: true
+  respond_to_human_comments: true
+
+limits:
+  agent_jobs: 8
+  sandbox_jobs: 8
+  agent_timeout: 30m
+  test_timeout: 15m
+  daily_budget_usd: 20
+  max_pr_lines: 3000
+
+digest:
+  time: "08:00"
+  days: daily                    # every day, weekends included
+weekly:
+  day: friday
+  time: "16:00"
+
+slack:
+  dm_user: U0XXXXXXX
+  team_channel: "#<channel>"
+  quiet_hours: "20:00-08:00"
+
+status_page:
+  enabled: true
+  allowed_users: [your-openshift-username]   # `oc whoami`
+  url: https://jingles-jchen.apps.example.com
+
+team: {}                         # roster keyed by GitHub login: { alice: { slack_id: U..., areas: [...] } }
+
+cluster:
+  image: ghcr.io/jgchn/jingles:main   # configure.sh sets it from IMAGE
+  pvc: jingles-data
+  data_dir: /data
+  agent_service_account: jingles-agent
+  controller_internal_url: http://jingles-controller-internal:8081
+  web_port: 8080
+  sandbox_api_port: 8081
+  job_ttl: 1h
+  claude_config_repo: https://github.com/jgchn/jingles  # its config/agents/ holds the agent files
+  claude_config_ref: main        # branch or tag synced every claude_config_sync (5m)
+  sandbox_worktree_size: 10Gi    # sizeLimit of each sandbox's emptyDir worktree copy

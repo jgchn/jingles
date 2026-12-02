@@ -1,0 +1,331 @@
+"""GitHub client tests (owner: core) over httpx.MockTransport."""
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+
+from jingles.github import API_URL, GitHubAuthError, GitHubClient, GitHubError
+from jingles.types import DraftComment, ReviewRequestEvent
+
+REPO = "inference-sim/inference-sim"
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def client(handler: Handler) -> tuple[GitHubClient, list[float]]:
+    gh = GitHubClient(
+        "tok", owner="jgchn", http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    slept: list[float] = []
+    gh._sleep = slept.append
+    gh._clock = lambda: 1000.0
+    return gh, slept
+
+
+def user(login: str, kind: str = "User") -> dict:
+    return {"login": login, "type": kind}
+
+
+def pull(number: int = 7, **kw) -> dict:
+    return {
+        "number": number,
+        "title": "Add routing",
+        "body": None,
+        "user": user("alice"),
+        "html_url": f"https://github.com/{REPO}/pull/{number}",
+        "created_at": "2026-12-01T10:00:00Z",
+        "updated_at": "2026-12-02T10:00:00Z",
+        "state": "open",
+        "merged_at": None,
+        "draft": False,
+        "head": {"sha": "abc"},
+        "base": {"ref": "main"},
+        "requested_reviewers": [user("jgchn")],
+        "requested_teams": [{"slug": "core"}],
+        "mergeable": None,
+        "additions": 10,
+        "deletions": 2,
+        "changed_files": 1,
+        **kw,
+    }
+
+
+def test_list_open_prs_follows_pagination_and_sends_auth() -> None:
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if req.url.params.get("page") == "2":
+            return httpx.Response(200, json=[pull(2, draft=True)])
+        nxt = f'<{API_URL}/repos/{REPO}/pulls?state=open&per_page=100&page=2>; rel="next"'
+        return httpx.Response(200, json=[pull(1)], headers={"Link": nxt})
+
+    gh, _ = client(handler)
+    items = gh.list_open_prs(REPO)
+    assert [(i.number, i.is_draft) for i in items] == [(1, False), (2, True)]
+    assert items[0].updated_at == datetime(2026, 12, 2, 10, tzinfo=UTC)
+    assert seen[0].headers["authorization"] == "Bearer tok"
+    assert seen[0].url.params["state"] == "open"
+
+
+def test_etag_304_reuses_cached_body_and_pages() -> None:
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.headers.get("if-none-match"))
+        if req.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304)
+        return httpx.Response(200, json=[pull(1)], headers={"ETag": '"v1"'})
+
+    gh, _ = client(handler)
+    first = gh.list_open_prs(REPO)
+    assert gh.list_open_prs(REPO) == first
+    assert calls == [None, '"v1"']
+
+
+def _detail_handler(req: httpx.Request) -> httpx.Response:
+    path = req.url.path
+    base = f"/repos/{REPO}"
+    marked = {
+        "id": 11,
+        "user": user("jgchn"),
+        "body": "Summary\n<!-- pr-reviewer sha=abc -->",
+        "state": "COMMENTED",
+        "submitted_at": "2026-12-02T11:00:00Z",
+    }
+    routes = {
+        f"{base}/pulls/7": pull(merged_at="2026-12-02T12:00:00Z", state="closed", mergeable=False),
+        f"{base}/pulls/7/reviews": [
+            marked,
+            {"id": 12, "user": user("bob"), "body": "", "state": "PENDING", "submitted_at": None},
+        ],
+        f"{base}/issues/7/comments": [
+            {
+                "user": user("ci-bot", "Bot"),
+                "body": "coverage",
+                "created_at": "2026-12-02T09:00:00Z",
+            }
+        ],
+        f"{base}/pulls/7/comments": [
+            {
+                "user": user("jgchn"),
+                "body": "nit",
+                "created_at": "2026-12-02T11:00:00Z",
+                "pull_request_review_id": 11,
+            },
+            {
+                "user": user("jgchn"),
+                "body": "my own note",
+                "created_at": "2026-12-02T11:30:00Z",
+                "pull_request_review_id": 99,
+            },
+        ],
+        f"{base}/issues/7/timeline": [
+            {"event": "committed"},
+            {
+                "event": "review_requested",
+                "requested_team": {"slug": "core"},
+                "created_at": "2026-12-01T12:00:00Z",
+            },
+            {
+                "event": "review_requested",
+                "requested_reviewer": user("jgchn"),
+                "created_at": "2026-12-01T11:00:00Z",
+            },
+        ],
+        f"{base}/commits/abc/check-runs": {
+            "total_count": 1,
+            "check_runs": [{"name": "test", "status": "completed", "conclusion": "failure"}],
+        },
+    }
+    return httpx.Response(200, json=routes[path])
+
+
+def test_get_pr_builds_full_snapshot() -> None:
+    gh, _ = client(_detail_handler)
+    snap = gh.get_pr(REPO, 7)
+    assert snap.gh_state == "merged" and snap.body == "" and snap.mergeable == "CONFLICTING"
+    assert snap.requested_reviewers == ("jgchn",)
+    assert snap.requested_teams == ("inference-sim/core",)
+    assert snap.review_requests == (
+        ReviewRequestEvent("jgchn", False, datetime(2026, 12, 1, 11, tzinfo=UTC)),
+        ReviewRequestEvent("inference-sim/core", True, datetime(2026, 12, 1, 12, tzinfo=UTC)),
+    )
+    summary = [(a.kind, a.author, a.is_agent, a.is_bot) for a in snap.activity]
+    assert summary == [  # oldest first; the PENDING review is skipped
+        ("comment", "ci-bot", False, True),
+        ("review", "jgchn", True, False),
+        ("review_comment", "jgchn", True, False),  # belongs to the marked review
+        ("review_comment", "jgchn", False, False),
+    ]
+    assert snap.checks_state == "failure"
+    assert (snap.additions, snap.deletions, snap.changed_files) == (10, 2, 1)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, "UNKNOWN"), (True, "MERGEABLE")])
+def test_mergeable_mapping(value, expected) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/pulls/7"):
+            return httpx.Response(200, json=pull(mergeable=value))
+        if req.url.path.endswith("/check-runs"):
+            return httpx.Response(200, json={"check_runs": []})
+        return httpx.Response(200, json=[])
+
+    gh, _ = client(handler)
+    snap = gh.get_pr(REPO, 7)
+    assert snap.mergeable == expected and snap.checks_state is None
+
+
+def test_get_pr_diff_uses_diff_media_type() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.headers["accept"] == "application/vnd.github.diff"
+        return httpx.Response(200, text="diff --git a/x b/x\n")
+
+    gh, _ = client(handler)
+    assert gh.get_pr_diff(REPO, 7).startswith("diff --git")
+
+
+def test_list_issues_skips_prs_and_sends_since() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.params["since"] == "2026-12-01T08:00:00Z"
+        assert req.url.params["state"] == "all"
+        issue = {
+            "number": 5,
+            "title": "Crash",
+            "body": None,
+            "user": user("frank"),
+            "html_url": "u",
+            "state": "open",
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+        }
+        return httpx.Response(200, json=[issue, {**issue, "number": 6, "pull_request": {}}])
+
+    gh, _ = client(handler)
+    issues = gh.list_issues(REPO, datetime(2026, 12, 1, 8, tzinfo=UTC))
+    assert [i.number for i in issues] == [5] and issues[0].body == ""
+
+
+def test_get_user_teams() -> None:
+    teams = [{"slug": "core", "organization": {"login": "inference-sim"}}]
+    gh, _ = client(lambda req: httpx.Response(200, json=teams))
+    assert gh.get_user_teams() == ["inference-sim/core"]
+
+
+def test_post_review_sends_one_comment_review() -> None:
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={"html_url": "https://github.com/r#review-1"})
+
+    gh, _ = client(handler)
+    url = gh.post_review(REPO, 7, "abc", "body", [DraftComment("a.py", "fix", line=3)])
+    assert url == "https://github.com/r#review-1"
+    assert sent == [
+        (
+            "POST",
+            f"/repos/{REPO}/pulls/7/reviews",
+            {
+                "commit_id": "abc",
+                "body": "body",
+                "event": "COMMENT",
+                "comments": [{"path": "a.py", "body": "fix", "line": 3}],
+            },
+        )
+    ]
+
+
+MARKER = "<!-- pr-reviewer sha=abc draft=7 -->"
+
+
+@pytest.mark.parametrize(
+    ("body", "author", "found"),
+    [
+        (f"Looks good.\n\n{MARKER}", "jgchn", True),
+        (f"Looks good.\n\n{MARKER}\n", "jgchn", True),
+        (MARKER, "jgchn", True),
+        (f"Looks good.\n\n{MARKER}", "mallory", False),  # not mine
+        (f"{MARKER}\nmore text after it", "jgchn", False),  # not the final line
+        (f"Quoting: {MARKER}", "jgchn", False),  # not a line of its own
+        (f"x\n{MARKER} trailing", "jgchn", False),
+        ("Looks good.", "jgchn", False),
+    ],
+)
+def test_find_review_matches_only_a_final_marker_line(body: str, author: str, found) -> None:
+    review = {"body": body, "user": user(author), "html_url": "https://github.com/r#review-9"}
+    gh, _ = client(lambda req: httpx.Response(200, json=[review]))
+    assert (gh.find_review(REPO, 7, MARKER) is not None) == found
+
+
+def test_post_review_rejection_raises_without_retry() -> None:
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(502 if len(calls) == 1 else 422)
+
+    gh, _ = client(handler)
+    with pytest.raises(GitHubError) as e:
+        gh.post_review(REPO, 7, "abc", "b", [])
+    assert e.value.status == 502 and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(401, GitHubAuthError), (403, GitHubAuthError), (404, GitHubError)]
+)
+def test_error_mapping(status, error) -> None:
+    gh, slept = client(lambda req: httpx.Response(status, text="nope"))
+    with pytest.raises(error) as e:
+        gh.list_open_prs(REPO)
+    assert e.value.status == status and slept == []
+    if status == 404:
+        assert not isinstance(e.value, GitHubAuthError)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status", "wait"),
+    [
+        ({"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030"}, 403, 31.0),
+        ({"retry-after": "5"}, 403, 5.0),  # secondary rate limit
+        ({}, 429, 60.0),
+    ],
+)
+def test_rate_limit_backs_off_then_retries(headers, status, wait) -> None:
+    responses = [httpx.Response(status, headers=headers), httpx.Response(200, json=[])]
+    gh, slept = client(lambda req: responses.pop(0))
+    assert gh.list_open_prs(REPO) == []
+    assert slept == [wait]
+
+
+def test_rate_limit_too_long_raises_not_auth() -> None:
+    headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "99999"}
+    gh, slept = client(lambda req: httpx.Response(403, headers=headers))
+    with pytest.raises(GitHubError) as e:
+        gh.list_open_prs(REPO)
+    assert not isinstance(e.value, GitHubAuthError) and slept == []
+
+
+def test_server_errors_and_transport_errors_are_retried_for_get() -> None:
+    attempts = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        attempts.append(req)
+        if len(attempts) == 1:
+            raise httpx.ConnectError("boom")
+        if len(attempts) == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json=[])
+
+    gh, slept = client(handler)
+    assert gh.list_open_prs(REPO) == []
+    assert slept == [1, 2]
+
+
+def test_persistent_server_error_raises() -> None:
+    gh, _ = client(lambda req: httpx.Response(500))
+    with pytest.raises(GitHubError) as e:
+        gh.list_open_prs(REPO)
+    assert e.value.status == 500
