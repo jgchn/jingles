@@ -8,16 +8,20 @@ are left out. Agent review text comes from the PR's latest finished run.
 
 A DORMANT PR is listed only under Gone quiet, so no PR appears twice. Empty sections
 are omitted. PRs over limits.max_pr_lines that weren't reviewed say "too large, skipped".
+
+Rich senders (app mode) get Block Kit with <url|label> links; plain senders (webhook
+mode) get the same sections as one text with *bold* headers and raw URLs.
 """
 
 import logging
 import sqlite3
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from jingles import db
 from jingles.chime.llm import LLMClient, LLMError
+from jingles.chime.sender import Sender
 from jingles.chime.summaries import summarize_issue, summarize_pr
 from jingles.config import Config
 from jingles.db import PRRecord, RunRecord
@@ -38,8 +42,8 @@ OUTCOME_TEXT = {
 
 @dataclass(frozen=True)
 class DigestMessage:
-    text: str  # plain-text fallback (notification preview)
-    blocks: list[dict]  # Slack Block Kit
+    text: str  # rich: notification preview; plain: the whole digest
+    blocks: list[dict]  # Slack Block Kit; empty when plain
 
 
 def window_start(conn: sqlite3.Connection, cfg: Config, now: datetime) -> datetime:
@@ -53,13 +57,15 @@ def build_digest(
     llm: LLMClient,
     now: datetime,
     alert: AlertFn | None = None,
+    *,
+    plain: bool = False,
 ) -> DigestMessage:
     """Render the digest for the window [window_start, now). Does not write the window.
 
     If the LLM fails, the rest of the digest uses titles and alert gets a LITELLM alert.
     """
     since = window_start(conn, cfg, now)
-    ctx = _Ctx(conn, cfg, llm, now, alert)
+    ctx = _Ctx(conn, cfg, llm, now, alert, plain)
     prs = [
         p
         for p in db.list_prs(conn, open_only=True)
@@ -84,25 +90,44 @@ def build_digest(
         (f"New issues {when}", [ctx.issue_line(i) for i in issues]),
         ("Gone quiet", [ctx.quiet_line(p) for p in _oldest_first(quiet)]),
     ]
-    return _render(cfg, now, sections, db.count_pending_drafts(conn))
+    render = _render_plain if plain else _render
+    return render(cfg, now, sections, db.count_pending_drafts(conn))
 
 
 def send_digest(
     conn: sqlite3.Connection,
     cfg: Config,
     llm: LLMClient,
-    send_dm: Callable[[str, list[dict] | None], None],
+    sender: Sender,
     now: datetime,
     *,
     scheduled: bool,
     alert: AlertFn | None = None,
 ) -> None:
     """Build and DM the digest. Only scheduled=True advances KV_LAST_DIGEST_AT to now."""
-    msg = build_digest(conn, cfg, llm, now, alert)
-    send_dm(msg.text, msg.blocks)
+    msg = build_digest(conn, cfg, llm, now, alert, plain=not sender.rich)
+    sender.send(msg.text, msg.blocks or None)
     # Advance only after a successful send, so a failed digest's items carry over.
     if scheduled:
         db.set_kv_time(conn, db.KV_LAST_DIGEST_AT, now)
+
+
+def deliver_digest(
+    db_path: Path,
+    cfg: Config,
+    llm: LLMClient,
+    sender: Sender,
+    now: datetime,
+    *,
+    scheduled: bool,
+    alert: AlertFn | None = None,
+) -> None:
+    """send_digest on its own connection, for the scheduler, /pr digest, and the status page."""
+    conn = db.connect(db_path)
+    try:
+        send_digest(conn, cfg, llm, sender, now, scheduled=scheduled, alert=alert)
+    finally:
+        conn.close()
 
 
 # --- line rendering ------------------------------------------------------------------
@@ -115,7 +140,11 @@ class _Ctx:
     llm: LLMClient
     now: datetime
     alert: AlertFn | None = None
+    plain: bool = False
     llm_down: bool = field(default=False)  # after one failure, fall back to titles
+
+    def link(self, url: str, label: str) -> str:
+        return f"{label} {url}" if self.plain else f"<{url}|{label}>"
 
     def summary(self, item: PRRecord | IssueSnapshot) -> str:
         if not self.llm_down:
@@ -146,14 +175,14 @@ class _Ctx:
         return ""
 
     def needs_line(self, pr: PRRecord) -> str:
-        parts = [_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]
+        parts = [self.pr_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]
         tail = f"@{pr.author}, {_age(pr.created_at, self.now)} old"
         if pr.requested_via and "/" in pr.requested_via:
             tail += f", via team @{pr.requested_via}"
         return _bullet(*parts, _esc(tail) + ".")
 
     def mine_line(self, pr: PRRecord) -> str:
-        parts = [_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]
+        parts = [self.pr_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]
         if pr.round_count:
             parts.append(f"Fixer round {pr.round_count}/{self.cfg.fixer.max_rounds}.")
         if pr.state == PRState.BLOCKED:
@@ -161,10 +190,10 @@ class _Ctx:
         return _bullet(*parts)
 
     def new_pr_line(self, pr: PRRecord) -> str:
-        return _bullet(_link(pr), _esc(self.summary(pr)), _esc(f"@{pr.author}"))
+        return _bullet(self.pr_link(pr), _esc(self.summary(pr)), _esc(f"@{pr.author}"))
 
     def issue_line(self, issue: IssueSnapshot) -> str:
-        link = f"<{issue.url}|{_short(issue.repo)}#{issue.number}>"
+        link = self.link(issue.url, f"{_short(issue.repo)}#{issue.number}")
         return _bullet(link, _esc(self.summary(issue)), _esc(f"@{issue.author}"))
 
     def quiet_line(self, pr: PRRecord) -> str:
@@ -173,15 +202,26 @@ class _Ctx:
         text = f"No updates for {days} day{'s' if days != 1 else ''}"
         if run and run.outcome:
             text += f", last verdict {OUTCOME_TEXT.get(run.outcome, run.outcome.value)}"
-        return _bullet(_link(pr), _esc(text) + ".")
+        return _bullet(self.pr_link(pr), _esc(text) + ".")
+
+    def pr_link(self, pr: PRRecord) -> str:
+        return self.link(pr.url, f"{_short(pr.repo)}#{pr.number}")
+
+
+def _header(cfg: Config, now: datetime) -> str:
+    local = now.astimezone(cfg.tz)
+    greeting = "Good morning!" if local.hour < 12 else "Hi!"
+    return f"{greeting} Repo update for {local:%a %b} {local.day}"
+
+
+def _drafts_label(drafts: int) -> str:
+    return f"{drafts} {'review' if drafts == 1 else 'reviews'} waiting to post"
 
 
 def _render(
     cfg: Config, now: datetime, sections: list[tuple[str, list[str]]], drafts: int
 ) -> DigestMessage:
-    local = now.astimezone(cfg.tz)
-    greeting = "Good morning!" if local.hour < 12 else "Hi!"
-    header = f"{greeting} Repo update for {local:%a %b} {local.day}"
+    header = _header(cfg, now)
     blocks: list[dict] = [_mrkdwn(f"*{header}*")]
     counts = []
     for title, lines in sections:
@@ -190,8 +230,7 @@ def _render(
         counts.append(f"{title} ({len(lines)})")
         blocks += [_mrkdwn(chunk) for chunk in _chunks(f"*{title}* ({len(lines)})", lines)]
     if drafts:
-        noun = "review" if drafts == 1 else "reviews"
-        label = f"{drafts} {noun} waiting to post"
+        label = _drafts_label(drafts)
         url = cfg.status_page.url.rstrip("/")
         blocks.append(_mrkdwn(f"<{url}/drafts|{label}>" if url else label))
         counts.append(label)
@@ -199,6 +238,20 @@ def _render(
         blocks.append(_mrkdwn("Nothing new today."))
     text = f"{header}: {', '.join(counts)}" if counts else f"{header}: nothing new"
     return DigestMessage(text=text, blocks=blocks)
+
+
+def _render_plain(
+    cfg: Config, now: datetime, sections: list[tuple[str, list[str]]], drafts: int
+) -> DigestMessage:
+    """The same digest as one mrkdwn text; the sender splits it if it's long."""
+    paras = [f"*{_header(cfg, now)}*"]
+    paras += ["\n".join([f"*{t}* ({len(lines)})", *lines]) for t, lines in sections if lines]
+    if drafts:
+        url = cfg.status_page.url.rstrip("/")
+        paras.append(f"{_drafts_label(drafts)}: {url}/drafts" if url else _drafts_label(drafts))
+    if len(paras) == 1:
+        paras.append("Nothing new today.")
+    return DigestMessage(text="\n\n".join(paras), blocks=[])
 
 
 def _chunks(title: str, lines: list[str]) -> list[str]:
@@ -243,10 +296,6 @@ def _short(repo: str) -> str:
     return repo.split("/", 1)[1]
 
 
-def _link(pr: PRRecord) -> str:
-    return f"<{pr.url}|{_short(pr.repo)}#{pr.number}>"
-
-
 def _sentence(title: str) -> str:
     title = title.strip()
     return title if title.endswith((".", "!", "?")) else title + "."
@@ -257,7 +306,8 @@ def _bullet(*parts: str) -> str:
 
 
 def _esc(text: str) -> str:
-    # Slack mrkdwn control characters; PR text is untrusted and must not inject links.
+    # Slack mrkdwn control characters; PR text is untrusted and must not inject links,
+    # so plain (webhook) digests escape it too.
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 

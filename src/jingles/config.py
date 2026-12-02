@@ -13,7 +13,14 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from jingles.types import PostingMode
 
@@ -22,8 +29,10 @@ DEFAULT_CONFIG_PATH = "/etc/jingles/config.yaml"
 ENV_GITHUB_TOKEN = "GITHUB_TOKEN"  # Secret jingles-github, read/write; controller only
 ENV_GITHUB_READ_TOKEN = "GITHUB_READ_TOKEN"  # Secret jingles-github-read; agent pods
 ENV_LITELLM_KEY = "LITELLM_KEY"  # Secret jingles-litellm
-ENV_SLACK_BOT_TOKEN = "SLACK_BOT_TOKEN"  # Secret jingles-slack
-ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack
+ENV_SLACK_BOT_TOKEN = "SLACK_BOT_TOKEN"  # Secret jingles-slack, app mode
+ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack, app mode
+ENV_SLACK_WEBHOOK_URL = "SLACK_WEBHOOK_URL"  # Secret jingles-slack, webhook mode
+SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"  # Workflow Builder: .../triggers/...
 
 Role = Literal["reviewer", "fixer", "summary", "digest", "feedback"]
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -116,9 +125,18 @@ class WeeklyConfig(_Model):
 
 
 class SlackConfig(_Model):
-    dm_user: str
+    # webhook: one-way DMs through a Workflow Builder webhook (SLACK_WEBHOOK_URL), no /pr
+    # commands. app: the Chime app over Socket Mode (SLACK_BOT_TOKEN, SLACK_APP_TOKEN).
+    mode: Literal["webhook", "app"] = "webhook"
+    dm_user: str = ""  # app mode only: my Slack member ID
     team_channel: str = ""
     quiet_hours: str = "20:00-08:00"
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> "SlackConfig":
+        if self.mode == "app" and not self.dm_user:
+            raise ValueError("slack.dm_user is required in app mode")
+        return self
 
     @field_validator("quiet_hours")
     @classmethod
@@ -254,6 +272,13 @@ class Config(_Model):
 
     def fixer_enabled_for(self, pr_author: str) -> bool:
         return any(pr_author.lower() == a.lower() for a in self.fixer.authors)
+
+
+def check_webhook_url(url: str) -> str:
+    """Return url if it is a Slack webhook URL. The error never includes the URL."""
+    if not url.startswith(SLACK_WEBHOOK_PREFIX):
+        raise ValueError(f"{ENV_SLACK_WEBHOOK_URL} must start with {SLACK_WEBHOOK_PREFIX}")
+    return url
 
 
 def parse_time_range(value: str) -> tuple[dt.time, dt.time]:

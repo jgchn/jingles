@@ -3,8 +3,9 @@
 Registers the `/pr` command and `message.im` events, both routed to
 commands.handle_command. Replies are ephemeral in channels and DMs otherwise.
 
-Every bot message goes to cfg.slack.dm_user: slash replies are ephemeral (only the
-caller sees them), and DMs from anyone else are ignored rather than answered.
+App mode only (cfg.slack.mode == "app"); ChimeApp is that mode's Sender. Every bot
+message goes to cfg.slack.dm_user: slash replies are ephemeral (only the caller sees
+them), and DMs from anyone else are ignored rather than answered.
 """
 
 import logging
@@ -19,7 +20,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from jingles import db
 from jingles.chime.commands import handle_command
-from jingles.chime.digest import send_digest
+from jingles.chime.digest import deliver_digest
 from jingles.chime.llm import LLMClient
 from jingles.config import Config
 from jingles.types import AlertFn, utcnow
@@ -30,6 +31,8 @@ CONNECT_BACKOFF_S = (5.0, 300.0)  # first and longest wait between Socket Mode c
 
 
 class ChimeApp:
+    rich = True  # Sender: Block Kit and <url|label> links
+
     def __init__(
         self,
         cfg: Config,
@@ -59,20 +62,16 @@ class ChimeApp:
         self._app.command("/pr")(self._on_command)
         self._app.event("message")(self._on_message)
 
-    def send_dm(self, text: str, blocks: list[dict] | None = None) -> None:
+    def send(self, text: str, blocks: list[dict] | None = None) -> None:
         """chat.postMessage to cfg.slack.dm_user. Raises on Slack API errors."""
         # Posting to a user ID lands in that user's DM with the app.
         self._client.chat_postMessage(channel=self.cfg.slack.dm_user, text=text, blocks=blocks)
 
     def send_digest(self, now: datetime, *, scheduled: bool) -> None:
         """Build and DM the digest; the Scheduler fires it with scheduled=True."""
-        conn = db.connect(self._db_path)
-        try:
-            send_digest(
-                conn, self.cfg, self._llm, self.send_dm, now, scheduled=scheduled, alert=self._alert
-            )
-        finally:
-            conn.close()
+        deliver_digest(
+            self._db_path, self.cfg, self._llm, self, now, scheduled=scheduled, alert=self._alert
+        )
 
     def start(self) -> None:
         """Connect Socket Mode in a background thread; returns immediately. A failed
@@ -120,7 +119,7 @@ class ChimeApp:
         if user != self.cfg.slack.dm_user:
             log.info("ignoring DM from %s", user)
             return
-        self.send_dm(self._reply(user, event.get("text", "")))
+        self.send(self._reply(user, event.get("text", "")))
 
     def _reply(self, user_id: str, text: str) -> str:
         conn = db.connect(self._db_path)  # listeners run on bolt worker threads

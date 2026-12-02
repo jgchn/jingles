@@ -5,7 +5,11 @@ status_page.identity_header; requests whose user isn't in status_page.allowed_us
 Every POST form carries a CSRF token. Each request opens its own db connection.
 
 v0 routes:
-  GET  /                              overview: running/queued runs, today's/week's spend, paused
+  GET  /                              overview: running/queued runs, today's/week's spend, paused,
+                                      Slack mode, last and next scheduled digest
+  POST /pause, /resume                db.set_paused (the status page's /pr pause and resume)
+  POST /digest                        send_digest_now(): an on-demand digest, which doesn't
+                                      move the scheduled digest window
   GET  /prs?repo=&state=              PR table
   GET  /prs/{owner}/{name}/{number}   PR detail: runs timeline, transcript and review links
   GET  /runs/{run_id}/transcript      transcript file from the run dir
@@ -40,6 +44,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from jingles import db, posting
+from jingles.chime.scheduler import next_digest_at
 from jingles.config import Config
 from jingles.db import RunRecord
 from jingles.jobs import TRANSCRIPT_FILE, claude_config
@@ -145,7 +150,21 @@ def _edited(form: Form, key: str, default: str) -> str:
     return form.get(key, default).replace("\r\n", "\n").strip()
 
 
-def create_app(cfg: Config, db_path: Path, github: GitHubAPI, launcher: Launcher) -> FastAPI:
+NOTICES = {
+    "paused": "Paused: no new Jobs will start. Running Jobs will finish.",
+    "resumed": "Resumed: Jobs will start again.",
+    "digest-sent": "Digest sent to your Slack DM.",
+}
+DIGEST_FAILED = "Couldn't send the digest; check the controller logs."
+
+
+def create_app(
+    cfg: Config,
+    db_path: Path,
+    github: GitHubAPI,
+    launcher: Launcher,
+    send_digest_now: Callable[[], None] | None = None,
+) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.clock = utcnow  # tests replace it
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -206,14 +225,22 @@ def create_app(cfg: Config, db_path: Path, github: GitHubAPI, launcher: Launcher
     def healthz() -> PlainTextResponse:
         return PlainTextResponse("ok")
 
-    @app.get("/")
-    def overview(request: Request) -> Response:
+    def overview_page(
+        request: Request, notice: str = "", error: str = "", status: int = 200
+    ) -> Response:
         now = app.state.clock()
         with open_db() as conn:
             return render(
                 request,
                 "overview.html",
-                refresh=True,
+                status,
+                refresh=not error,
+                notice=notice,
+                error=error,
+                slack_mode=cfg.slack.mode,
+                can_digest=send_digest_now is not None,
+                last_digest=db.get_kv_time(conn, db.KV_LAST_DIGEST_AT),
+                next_digest=next_digest_at(cfg, now),
                 running=db.list_runs(conn, statuses=[RunStatus.RUNNING]),
                 queued=db.list_runs(conn, statuses=[RunStatus.QUEUED], oldest_first=True),
                 spend_today=db.spend_since(conn, _local_midnight(now, cfg)),
@@ -223,6 +250,33 @@ def create_app(cfg: Config, db_path: Path, github: GitHubAPI, launcher: Launcher
                 paused=db.is_paused(conn),
                 pending_drafts=db.count_pending_drafts(conn),
             )
+
+    @app.get("/")
+    def overview(request: Request, done: str = "") -> Response:
+        return overview_page(request, notice=NOTICES.get(done, ""))
+
+    @app.post("/pause")
+    def pause(_: CheckedForm) -> Response:
+        with open_db() as conn:
+            db.set_paused(conn, True)
+        return redirect("/?done=paused")
+
+    @app.post("/resume")
+    def resume(_: CheckedForm) -> Response:
+        with open_db() as conn:
+            db.set_paused(conn, False)
+        return redirect("/?done=resumed")
+
+    @app.post("/digest")
+    def digest_now(request: Request, _: CheckedForm) -> Response:
+        if send_digest_now is None:
+            raise HTTPException(404, "digest sending is not configured")
+        try:
+            send_digest_now()  # scheduled=False: the next 8 AM digest's window stays put
+        except Exception:
+            log.exception("on-demand digest failed")
+            return overview_page(request, error=DIGEST_FAILED, status=502)
+        return redirect("/?done=digest-sent")
 
     @app.get("/prs")
     def pr_table(request: Request, repo: str = "", state: str = "") -> Response:

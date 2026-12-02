@@ -5,7 +5,9 @@ Owner: jgchn
 
 **Names:** *Jingles* is the system (controller, agent Jobs, status page) and the shorthand used everywhere: repo `jingles`, cluster resources prefixed `jingles-`. *Chime* is the Slack bot that reports to me.
 
-Revision notes (rev 9): the LiteLLM key leaves the claude container. A native sidecar in each agent pod (`jingles-llm-proxy`, on `127.0.0.1:4000`) holds the key and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, adding its own `Authorization`; claude gets a placeholder token. The deps Job checks every lockfile `npm ci` reads (`npm-shrinkwrap.json` as well as `package-lock.json`) in each dir with a `package.json`, and skips a project without one. Posting strips HTML comments until none are left, from inline comments too, and only a review whose last line is the draft's marker counts as posted. CLAUDE.md and agent files may not use `@` imports, and agent pods no longer mount the Go module cache (sections 3.3, 8).
+Revision notes (rev 10): Chime gets a webhook mode, now the default, for workspaces where I can't install apps. A Slack Workflow Builder workflow started "From a webhook" DMs me its `message` variable; Chime POSTs plain-text digests (same sections, raw URLs, split into labeled parts under 3,500 characters) and alerts to it, retrying 429 and 5xx, and never logs the URL. There is no Socket Mode or slack_bolt in this mode, so `/pr` commands are app mode only; Pause, Resume, and Send digest now (which doesn't move the scheduled window) are on the status page in both modes (sections 5.4, 5.6, 6.1). The 5.5 manifest enables the Messages tab and fixes the `/pr` usage hint. GitHub tokens are fine-grained PATs owned by `inference-sim` with v0's minimal permissions (section 8).
+
+Rev 9: the LiteLLM key leaves the claude container. A native sidecar in each agent pod (`jingles-llm-proxy`, on `127.0.0.1:4000`) holds the key and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, adding its own `Authorization`; claude gets a placeholder token. The deps Job checks every lockfile `npm ci` reads (`npm-shrinkwrap.json` as well as `package-lock.json`) in each dir with a `package.json`, and skips a project without one. Posting strips HTML comments until none are left, from inline comments too, and only a review whose last line is the draft's marker counts as posted. CLAUDE.md and agent files may not use `@` imports, and agent pods no longer mount the Go module cache (sections 3.3, 8).
 
 Rev 8: hardening against untrusted PR content. The deps Job works on an `emptyDir` copy of the worktree and writes only the run's own cache (`cache/runs/<run_id>/`), which carries the Go modules and `node_modules` to that run's sandboxes and is deleted when the run finishes; npm ignores project `.npmrc` files and refuses lockfiles with non-registry sources, and Go always verifies against `sum.golang.org`. Agent frontmatter is limited to `name`, `description`, `tools`, and `model`. Agent tokens reach claude's tools only as 0400 files on a memory-backed `/dev/shm`, never as env vars. Workflow actions are pinned to commit SHAs and the deployed image to a sha tag or digest; the status page checks the proxy's `X-Forwarded-User` against my OpenShift username (sections 3.3, 8).
 
@@ -64,7 +66,7 @@ Non-goals for v1: approving or merging PRs, posting to team channels without my 
  |   - poller: open PRs, checks, mergeability, new issues            |
  |   - per-PR state machine + per-PR lock (SQLite on PVC)            |
  |   - scheduler: daily digest, Friday summary, 48h staleness sweep  |
- |   - Slack client (Socket Mode, outbound only): DMs, /pr, buttons  |
+ |   - Slack: workflow webhook DMs, or app over Socket Mode (/pr)    |
  |   - status page (behind OpenShift OAuth proxy)                    |
  |   - fetches repo mirrors; posts reviews (only GitHub writer)      |
  |   - launches one agent Job per PR run ----------+                 |
@@ -329,7 +331,7 @@ The target channel is set in config (`slack.team_channel`). Nothing is posted th
 
 ### 5.4 Slack commands
 
-All commands work in my DM with the bot or via `/pr` anywhere. Replies always go to my DM (or as an ephemeral reply only I can see, if I typed the command in a channel), never as a visible channel message. Only my Slack user ID is accepted; anyone else gets a polite refusal.
+Commands need the Chime app (app mode, 5.5); in webhook mode (5.6) Chime can't receive messages, and Pause, Resume, and Send digest now are buttons on the status page overview instead (6.1). All commands work in my DM with the bot or via `/pr` anywhere. Replies always go to my DM (or as an ephemeral reply only I can see, if I typed the command in a channel), never as a visible channel message. Only my Slack user ID is accepted; anyone else gets a polite refusal.
 
 `/pr digest` sends the same digest as the 8 AM one, on demand. Only the scheduled 8 AM digest advances the "new since last digest" window, so an on-demand digest doesn't shrink the next morning's list.
 
@@ -354,13 +356,17 @@ All commands work in my DM with the bot or via `/pr` anywhere. Replies always go
      name: Chime
      description: Daily PR digest and alerts from Jingles
    features:
+     app_home:
+       home_tab_enabled: false
+       messages_tab_enabled: true       # so I can DM the bot commands
+       messages_tab_read_only_enabled: false
      bot_user:
        display_name: chime
        always_online: true
      slash_commands:
        - command: /pr
          description: Ask Chime about PRs
-         usage_hint: "status [url] | review <url> | fix <url> | pause | resume"
+         usage_hint: "status [url] | pause | resume | digest"
          should_escape: false
    oauth_config:
      scopes:
@@ -385,15 +391,19 @@ All commands work in my DM with the bot or via `/pr` anywhere. Replies always go
 3. Under **Basic Information**, **App-Level Tokens**, click **Generate Token and Scopes**, add the `connections:write` scope, and copy the token (`xapp-...`).
 4. Get my Slack member ID: open my profile in Slack, click the three-dot menu, **Copy member ID** (`U...`).
 5. Invite the bot to the team channel: `/invite @chime` in that channel.
-6. Store the tokens on the cluster (never commit them):
+6. Put the values in `deploy/jingles.env` (`SLACK_MODE=app`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_DM_USER`, and optionally `SLACK_TEAM_CHANNEL`) and run `make deploy-config`; it renders Secret `jingles-slack` and the config. Never commit them.
 
-   ```bash
-   oc -n jchen create secret generic jingles-slack \
-     --from-literal=SLACK_BOT_TOKEN=xoxb-... \
-     --from-literal=SLACK_APP_TOKEN=xapp-...
-   ```
+### 5.6 Webhook mode (no app install)
 
-7. Put the member ID and channel in the controller config (section 9).
+When the workspace doesn't allow installing apps, Chime runs one-way (`slack.mode: webhook`, the default): a Workflow Builder workflow that anyone can create DMs me whatever Chime posts to its webhook. Chime sends the digest as plain text with the same sections (headers as `*bold*` lines, `•` bullets, raw URLs instead of `<url|label>` links), split on line boundaries into parts under 3,500 characters labeled `(1/3)` and so on, plus the same alerts. It retries 429 (honoring `Retry-After`) and 5xx a few times, then logs and gives up. The webhook URL is a credential: it never appears in logs, alerts, or errors.
+
+1. In Slack, open **Workflows** (Tools, **Workflows**) and click **New workflow**, **Build workflow**.
+2. Start it **From a webhook**. Add one variable: key `message`, type **Text**.
+3. Add a step: **Messages**, **Send a message to a person**, pick myself, and insert the `message` variable as the message text.
+4. **Publish** the workflow, then copy its webhook URL (`https://hooks.slack.com/triggers/...`) from the trigger.
+5. Put it in `deploy/jingles.env` as `SLACK_WEBHOOK_URL` (with `SLACK_MODE=webhook`) and run `make deploy-config`; it checks the URL starts with `https://hooks.slack.com/` and renders it into Secret `jingles-slack` without printing it.
+
+The controller then neither imports slack_bolt nor opens Socket Mode. `/pr` commands are app mode only; Pause, Resume, and Send digest now are on the status page overview (6.1), which also shows the last and next scheduled digest and which Slack mode is active.
 
 ## 6. Additional features
 
@@ -406,7 +416,7 @@ A small read-only web app served by the controller, exposed through an OpenShift
 - **PR detail:** timeline of runs (trigger, model, duration, cost, result) with links to full transcripts and to the GitHub review each run posted.
 - **Feedback:** findings I downvoted, and pending agent-file proposals (section 6.3).
 
-Rendered server-side from SQLite, refreshed every 30 seconds. Write actions on the page: posting draft reviews (6.1.1) and marking findings good or bad (6.3). Everything else stays in Slack.
+Rendered server-side from SQLite, refreshed every 30 seconds. Write actions on the page: posting draft reviews (6.1.1), marking findings good or bad (6.3), and on the overview **Pause**, **Resume**, and **Send digest now** (the `/pr pause`, `/pr resume`, and `/pr digest` of 5.4, needed in webhook mode; an on-demand digest doesn't move the scheduled window). Every POST carries a CSRF token. The overview also notes which Slack mode is active and shows the last and next scheduled digest. Everything else stays in Slack.
 
 #### 6.1.1 Draft reviews
 
@@ -509,7 +519,7 @@ Running tests on every PR, including forks and first-time contributors, while po
 - **DNS exfiltration (accepted v0 risk).** Agent and deps pods can resolve names, so a prompt-injected agent could leak what it can read (the PR, the read-only token) through DNS queries. Accepted for v0 unless the cluster has an egress proxy, in which case the agent and deps egress should go through it and DNS can be limited to cluster names.
 - **Tool permissions: allowlist, never bypass.** Headless agent runs never use `bypassPermissions`. The rendered `settings.json` carries an explicit `permissions.allow` list per agent, and the CLI runs in a mode that denies anything not on the list instead of prompting (`dontAsk`, to be verified against the installed CLI). Reviewer: `Read` (also `Grep` and `Glob`) of its worktree, run dir, and `~/.claude`; `Bash(jingles-gh-get *)` (GET of read endpoints of watched repos, read-only token); `Bash(jingles-git *)` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`); `Bash(sandbox-run *)`; and `Write` to `$REVIEW_OUT` only. It never posts, in either mode (4.6). Explicit `deny` entries cover raw `gh`, `git`, `curl`, `wget`, the web tools, and the rest of the PVC. Fixer (v2) adds `Edit`, `Write`, commits, pushes without `--force`, and comment replies through controller-side wrappers; until then a fixer run gets the reviewer's lists. The agent files' `tools` must stay within these lists (3.3). A denied tool fails the run with a clear reason in the transcript; I widen the list deliberately.
 - **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before posting it as a `COMMENT`; posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); the fixer only runs on my own PRs; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID.
-- **GitHub tokens.** Two personal fine-grained PATs, limited to the three repos. The read/write one (`jingles-github`), held only by the controller: Contents read/write, Pull requests read/write, Issues read, Actions read/write (CI logs and reruns), Checks read, Metadata read. The read-only one (`jingles-github-read`), for agent pods: Contents, Pull requests, Issues, Metadata, and Checks, all read-only. Org approval may be needed; a classic PAT with `repo` and `read:org` (team membership) is the broader fallback for the controller. Set an expiry and rotate. Fixer write access (pushes and thread replies) is a v2 design item: it can't simply reuse the agent pod's token.
+- **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions (pushes, CI logs, reruns) are v2 fixer needs, not v0. Org approval may be needed. Set an expiry and rotate. Fixer write access (pushes and thread replies) is a v2 design item: it can't simply reuse the agent pod's token.
 - **Status page** is behind the OpenShift OAuth proxy, restricted to my user. The proxy (`--pass-user-headers`) sets `X-Forwarded-User` to the logged-in OpenShift username, and the controller compares that header (`status_page.identity_header`) with `allowed_users` (my username, as `oc whoami` prints it). The controller serves it on 127.0.0.1 only, so the proxy sidecar is its only client and client-sent `X-Forwarded-*` headers never reach it on their own; the kubelet probes go through the proxy's `/healthz`.
 - **Secrets** (`jingles-github`, `jingles-github-read`, `jingles-litellm`, `jingles-slack`) live in `jchen` namespace Secrets. The controller has all but the read-only token; agent Jobs get the read-only GitHub token (agent container) and LiteLLM (the llm-proxy sidecar only); sandbox and deps Jobs get none.
 
@@ -569,7 +579,8 @@ weekly:
   time: "16:00"
 
 slack:
-  dm_user: U0XXXXXXX
+  mode: webhook                  # webhook (SLACK_WEBHOOK_URL, 5.6) or app (bot + app tokens, 5.5)
+  dm_user: U0XXXXXXX             # app mode only
   team_channel: "#<channel>"
   quiet_hours: "20:00-08:00"
 
@@ -592,12 +603,12 @@ Deploy-only values (image, StorageClass, secrets, the LiteLLM address, and `DEPS
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| v0: shadow + Slack bot | Controller, poller, state machine, per-PR agent Jobs, test sandbox, LiteLLM wiring with configurable models, basic status page. Slack bot: app connection, failure alerts, the 8 AM daily digest (review requests, new PRs and issues with summaries, gone quiet), and `/pr status`, `/pr pause`, `/pr resume`, `/pr digest`. Reviews are saved as drafts (`manual` mode for all PRs; the controller posts, agents only hold a read-only token) with the status page Drafts tab and **Post review** / **Discard** / **Re-review** buttons, including inline comments. Nothing reaches GitHub unless I click Post. | A week of runs; most drafts posted with few dropped comments; digest useful without tweaks; cost per run measured; sandbox verified to have no secrets or egress. |
+| v0: shadow + Slack bot | Controller, poller, state machine, per-PR agent Jobs, test sandbox, LiteLLM wiring with configurable models, basic status page. Slack bot: webhook (5.6) or app connection, failure alerts, the 8 AM daily digest (review requests, new PRs and issues with summaries, gone quiet), and `/pr status`, `/pr pause`, `/pr resume`, `/pr digest` in app mode (status page buttons in either mode). Reviews are saved as drafts (`manual` mode for all PRs; the controller posts, agents only hold a read-only token) with the status page Drafts tab and **Post review** / **Discard** / **Re-review** buttons, including inline comments. Nothing reaches GitHub unless I click Post. | A week of runs; most drafts posted with few dropped comments; digest useful without tweaks; cost per run measured; sandbox verified to have no secrets or egress. |
 | v1: team message + optional auto-posting | Team message with Slack tags and Post button (needs the roster). Switch repos or PR types to `auto` posting where the drafts have proven reliable. | A week where I'd have posted nearly every draft unchanged. |
 | v2: fixer | Updated `pr-fixer.md`; fixer loop on my PRs covering review feedback, CI failures, and merge conflicts; ready/blocked pings; round cap. | Two or three of my PRs go from draft to ready with no manual fixes. |
 | v3: interactive | Remaining `/pr` commands, Review this button, full status page, Friday weekly summary, review quality feedback loop. | As needed. |
 
-The Slack tokens and member ID (section 5.5) are needed before v0 can go live; everything else in v0 can be built without them.
+The Slack webhook URL (section 5.6), or in app mode the tokens and member ID (section 5.5), are needed before v0 can go live; everything else in v0 can be built without them.
 
 ## 11. Open questions
 
@@ -607,7 +618,7 @@ To be provided later:
 
 1. **LiteLLM details:** proxy URL, and whether it exposes `claude-opus-5-5` under that name (or needs an alias). Does the key support a per-key budget?
 2. **Team roster:** GitHub handles, Slack member IDs, and areas, to configure together.
-3. **Slack app:** tokens and member ID after following section 5.5.
+3. **Slack:** the webhook URL after following section 5.6; the app tokens and member ID (5.5) once an install is approved.
 
 To verify during setup:
 

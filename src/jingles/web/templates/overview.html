@@ -3,6 +3,8 @@
 {% block title %}Overview{% endblock %}
 {% block content %}
 <h1>Overview</h1>
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+{% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
 <div class="tiles">
   <div class="tile">
     <div class="label">Launching</div>
@@ -21,6 +23,14 @@
     <div class="value"><a href="/drafts">{{ pending_drafts }}</a></div>
   </div>
 </div>
+
+<form method="post" class="actions">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if paused %}<button formaction="/resume" class="primary">Resume</button>{% else %}<button formaction="/pause" class="danger">Pause</button>{% endif %}
+  {% if can_digest %}<button formaction="/digest">Send digest now</button>{% endif %}
+</form>
+<p class="muted">Slack: {% if slack_mode == "webhook" %}webhook mode, one-way DMs; use these buttons instead of /pr commands{% else %}app mode, /pr commands work in Slack too{% endif %}.</p>
+<p class="muted">Last scheduled digest: {{ last_digest|when if last_digest else "none yet" }}; next: {{ next_digest|when }}. An on-demand digest leaves the scheduled window alone.</p>
 
 <h2>Running ({{ running|length }})</h2>
 {{ run_table(running) }}

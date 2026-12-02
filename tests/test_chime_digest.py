@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import OWNER, REPO, FakeLLM, add_finished_run, add_pr, make_issue
+from conftest import OWNER, REPO, FakeLLM, FakeSender, add_finished_run, add_pr, make_issue
 from jingles import db
 from jingles.chime.digest import build_digest, send_digest, window_start
 from jingles.types import (
@@ -79,15 +79,14 @@ def test_llm_failure_falls_back_to_titles_once(conn, cfg, now, alert, alerts):
 
 def test_window_defaults_to_24h_then_follows_scheduled_digest(conn, cfg, now):
     assert window_start(conn, cfg, now) == now - timedelta(hours=24)
-    sent = []
-    send_dm = lambda text, blocks: sent.append(text)  # noqa: E731
+    sender = FakeSender()
 
-    send_digest(conn, cfg, FakeLLM(cfg), send_dm, now, scheduled=False)
+    send_digest(conn, cfg, FakeLLM(cfg), sender, now, scheduled=False)
     assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) is None
 
-    send_digest(conn, cfg, FakeLLM(cfg), send_dm, now, scheduled=True)
+    send_digest(conn, cfg, FakeLLM(cfg), sender, now, scheduled=True)
     assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) == now
-    assert len(sent) == 2
+    assert len(sender.sent) == 2 and sender.sent[0][1]  # Block Kit for a rich sender
 
 
 def test_on_demand_digest_does_not_shrink_next_window(conn, cfg, now):
@@ -95,19 +94,15 @@ def test_on_demand_digest_does_not_shrink_next_window(conn, cfg, now):
     db.set_kv_time(conn, db.KV_LAST_DIGEST_AT, yesterday)
     add_pr(conn, 7, author="erin", created_at=now - timedelta(hours=3))
     llm = FakeLLM(cfg)
-    send_dm = lambda text, blocks: None  # noqa: E731
-
-    send_digest(conn, cfg, llm, send_dm, now - timedelta(hours=1), scheduled=False)
+    send_digest(conn, cfg, llm, FakeSender(), now - timedelta(hours=1), scheduled=False)
     assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) == yesterday
     assert "#7>" in _text(build_digest(conn, cfg, llm, now))
 
 
 def test_failed_send_keeps_window(conn, cfg, now):
-    def send_dm(text, blocks):
-        raise RuntimeError("slack down")
-
+    sender = FakeSender(error=RuntimeError("slack down"))
     with pytest.raises(RuntimeError):
-        send_digest(conn, cfg, FakeLLM(cfg), send_dm, now, scheduled=True)
+        send_digest(conn, cfg, FakeLLM(cfg), sender, now, scheduled=True)
     assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) is None
 
 
@@ -126,3 +121,47 @@ def test_too_large_pr_says_skipped(conn, cfg, now):
     text = _text(build_digest(conn, cfg, FakeLLM(cfg), now))
     assert "Summary of PR 1. Agent review: too large, skipped (3,100 changed lines)." in text
     assert "Summary of PR 2. Agent review: Ready to merge." in text
+
+
+# --- plain text (webhook mode) -------------------------------------------------------
+
+
+def test_plain_digest_has_same_sections_without_block_kit(conn, cfg, now):
+    add_pr(conn, 1, review_requested_ever=True, title="Fix <b>&co")
+    add_pr(conn, 2, author=OWNER)
+    add_pr(conn, 3, author="carol", created_at=now - timedelta(hours=2))
+    add_pr(conn, 5, state=PRState.DORMANT, last_activity_at=now - timedelta(days=4))
+    db.upsert_issue(conn, make_issue(created_at=now - timedelta(hours=1)), now)
+    run = add_finished_run(conn, 1, Outcome.CONTINUE, "2 blocking")
+    db.create_draft(conn, run, REPO, 1, ReviewPayload("a" * 40, "body"), now)
+
+    msg = build_digest(conn, cfg, FakeLLM(cfg, fail=True), now, plain=True)
+
+    assert msg.blocks == []
+    url = f"https://github.com/{REPO}/pull"
+    header = "*Good morning! Repo update for Wed Dec 2*"
+    assert msg.text.startswith(f"{header}\n\n*Needs your review* (1)\n• ")
+    assert f"• inference-sim#1 {url}/1 Fix &lt;b&gt;&amp;co. Agent review: Continue" in msg.text
+    headers = [line for line in msg.text.splitlines() if line.startswith("*")]
+    assert headers[1:] == [
+        "*Needs your review* (1)",
+        "*Your PRs* (1)",
+        "*New PRs since yesterday* (1)",
+        "*New issues since yesterday* (1)",
+        "*Gone quiet* (1)",
+    ]
+    assert "1 review waiting to post: https://jingles-jchen.apps.example.com/drafts" in msg.text
+    assert "<http" not in msg.text and "|" not in msg.text
+
+
+def test_plain_sender_gets_plain_digest(conn, cfg, now):
+    add_pr(conn, 2, author=OWNER)
+    sender = FakeSender(rich=False)
+    send_digest(conn, cfg, FakeLLM(cfg), sender, now, scheduled=False)
+    [(text, blocks)] = sender.sent
+    assert blocks is None and "*Your PRs* (1)\n• inference-sim#2 https://" in text
+
+
+def test_plain_empty_digest(conn, cfg, now):
+    text = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True).text
+    assert text == "*Good morning! Repo update for Wed Dec 2*\n\nNothing new today."

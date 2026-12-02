@@ -8,8 +8,9 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import NOW, REPO, FakeGitHub, FakeLauncher
+from conftest import NOW, REPO, FakeGitHub, FakeLauncher, FakeLLM, FakeSender
 from jingles import db
+from jingles.chime.digest import deliver_digest
 from jingles.config import Config, StatusPageConfig
 from jingles.types import (
     DraftComment,
@@ -385,3 +386,83 @@ def test_feedback_marks(client: TestClient, conn) -> None:
     assert client.post(url, data={"csrf": token, "signal": "meh"}).status_code == 400
     bad_index = f"/drafts/{draft_id}/comments/9/feedback"
     assert client.post(bad_index, data={"csrf": token, "signal": "good"}).status_code == 404
+
+
+# --- controls (the status page's /pr pause, resume, digest) --------------------------
+
+
+@pytest.fixture
+def digests() -> list[int]:
+    return []
+
+
+@pytest.fixture
+def controls(cfg: Config, db_path, gh, launcher, digests) -> TestClient:
+    app = create_app(cfg, db_path, gh, launcher, send_digest_now=lambda: digests.append(1))
+    app.state.clock = lambda: NOW
+    return TestClient(app, headers={"X-Forwarded-User": ME})
+
+
+def test_pause_and_resume_need_csrf(controls: TestClient, conn) -> None:
+    for path in ("/pause", "/resume", "/digest"):
+        assert controls.post(path, data={"csrf": "0" * 64}).status_code == 403
+    assert not db.is_paused(conn)
+
+    resp = controls.post("/pause", data={"csrf": _csrf(controls, "/")}, follow_redirects=False)
+    assert resp.status_code == 303 and db.is_paused(conn)
+    page = controls.get(resp.headers["location"]).text
+    assert "Paused: no new Jobs will start" in page and 'formaction="/resume"' in page
+
+    controls.post("/resume", data={"csrf": _csrf(controls, "/")})
+    assert not db.is_paused(conn)
+
+
+def test_send_digest_now_does_not_move_window(controls: TestClient, conn, digests) -> None:
+    yesterday = NOW - timedelta(days=1)
+    db.set_kv_time(conn, db.KV_LAST_DIGEST_AT, yesterday)
+    assert controls.post("/digest", data={"csrf": ""}).status_code == 403
+    assert digests == []
+
+    page = controls.post("/digest", data={"csrf": _csrf(controls, "/")}).text
+    assert digests == [1] and "Digest sent to your Slack DM." in page
+    assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) == yesterday
+
+
+def test_end_to_end_digest_button_keeps_window(cfg: Config, db_path, gh, launcher, conn) -> None:
+    sender = FakeSender(rich=False)
+    app = create_app(
+        cfg,
+        db_path,
+        gh,
+        launcher,
+        send_digest_now=lambda: deliver_digest(
+            db_path, cfg, FakeLLM(cfg), sender, NOW, scheduled=False
+        ),
+    )
+    ui = TestClient(app, headers={"X-Forwarded-User": ME})
+    ui.post("/digest", data={"csrf": _csrf(ui, "/")})
+    assert sender.texts[0].startswith("*Good morning!")
+    assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) is None
+
+
+def test_failed_digest_shows_error(cfg: Config, db_path, gh, launcher) -> None:
+    def boom() -> None:
+        raise RuntimeError("secret detail")
+
+    ui = TestClient(
+        create_app(cfg, db_path, gh, launcher, send_digest_now=boom),
+        headers={"X-Forwarded-User": ME},
+    )
+    resp = ui.post("/digest", data={"csrf": _csrf(ui, "/")})
+    assert resp.status_code == 502 and "send the digest" in resp.text
+    assert "secret detail" not in resp.text
+
+
+def test_overview_shows_slack_mode_and_digest_times(controls: TestClient, cfg, db_path, gh):
+    page = controls.get("/").text
+    assert "Slack: webhook mode" in page and "Send digest now" in page
+    assert "none yet" in page and "next: Dec 3 08:00" in page
+    slack = cfg.slack.model_copy(update={"mode": "app"})
+    app = create_app(cfg.model_copy(update={"slack": slack}), db_path, gh, FakeLauncher())
+    page = TestClient(app, headers={"X-Forwarded-User": ME}).get("/").text
+    assert "Slack: app mode" in page and "Send digest now" not in page  # no sender wired

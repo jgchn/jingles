@@ -202,6 +202,22 @@ class FakeLLM(LLMClient):
         return f"Summary of {prompt.splitlines()[0].split(': ', 1)[1]}."
 
 
+class FakeSender:
+    """A chime Sender that records (text, blocks); rich=False acts like webhook mode."""
+
+    def __init__(self, rich: bool = True, error: Exception | None = None) -> None:
+        self.rich, self.error, self.sent = rich, error, []
+
+    def send(self, text: str, blocks: list[dict] | None = None) -> None:
+        if self.error:
+            raise self.error
+        self.sent.append((text, blocks))
+
+    @property
+    def texts(self) -> list[str]:
+        return [t for t, _ in self.sent]
+
+
 def add_pr(conn: sqlite3.Connection, number: int = 1234, **overrides) -> PRRecord:
     """Insert a tracked PR record (WAITING, by alice); override any PRRecord field."""
     pr = PRRecord(

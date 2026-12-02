@@ -12,9 +12,12 @@ PYTHON=${PYTHON:-$DEPLOY_DIR/../.venv/bin/python}
 
 REQUIRED=(NAMESPACE IMAGE STORAGE_CLASS GITHUB_TOKEN GITHUB_READ_TOKEN GITHUB_USER REPOS
   LITELLM_KEY LITELLM_BASE_URL LITELLM_IP LITELLM_PORT DEPS_EGRESS_CIDRS
-  SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_DM_USER SLACK_TEAM_CHANNEL STATUS_PAGE_HOST
-  ALLOWED_USER IDENTITY_HEADER OAUTH_PROXY_COOKIE_SECRET TIMEZONE)
-KNOWN=" ${REQUIRED[*]} LITELLM_MODEL_ALIAS CLAUDE_CONFIG_REPO CLAUDE_CONFIG_REF "
+  STATUS_PAGE_HOST ALLOWED_USER IDENTITY_HEADER OAUTH_PROXY_COOKIE_SECRET TIMEZONE)
+# Required only in their SLACK_MODE (default webhook).
+SLACK_WEBHOOK_KEYS=(SLACK_WEBHOOK_URL)
+SLACK_APP_KEYS=(SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_DM_USER)
+OPTIONAL=(SLACK_MODE SLACK_TEAM_CHANNEL LITELLM_MODEL_ALIAS CLAUDE_CONFIG_REPO CLAUDE_CONFIG_REF)
+KNOWN=" ${REQUIRED[*]} ${SLACK_WEBHOOK_KEYS[*]} ${SLACK_APP_KEYS[*]} ${OPTIONAL[*]} "
 # The placeholders in the base manifests that the overlay patches replace.
 BASE_LITELLM_CIDR=203.0.113.10/32
 BASE_DEPS_CIDR=198.51.100.0/24
@@ -45,6 +48,20 @@ while IFS= read -r line || [ -n "$line" ]; do
   export "JCFG_$key=$val"
 done <"$ENV_FILE"
 
+# Secret jingles-slack holds only the keys the chosen mode uses.
+export JCFG_SLACK_MODE=${JCFG_SLACK_MODE:-webhook}
+case "$JCFG_SLACK_MODE" in
+  webhook)
+    REQUIRED+=("${SLACK_WEBHOOK_KEYS[@]}")
+    slack_secret=(SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL)
+    ;;
+  app)
+    REQUIRED+=("${SLACK_APP_KEYS[@]}")
+    slack_secret=(SLACK_BOT_TOKEN=SLACK_BOT_TOKEN SLACK_APP_TOKEN=SLACK_APP_TOKEN)
+    ;;
+  *) die "SLACK_MODE must be webhook or app" ;;
+esac
+
 missing=()
 for key in "${REQUIRED[@]}"; do
   name=JCFG_$key
@@ -56,6 +73,13 @@ v() {
   printf '%s' "${!name:-}"
 }
 
+if [ "$JCFG_SLACK_MODE" = webhook ]; then
+  # Never echo the URL: it is a credential.
+  case "$(v SLACK_WEBHOOK_URL)" in
+    https://hooks.slack.com/*) ;;
+    *) die "SLACK_WEBHOOK_URL must start with https://hooks.slack.com/" ;;
+  esac
+fi
 case "$(v LITELLM_PORT)" in *[!0-9]*) die "LITELLM_PORT must be a number" ;; esac
 case ${#JCFG_OAUTH_PROXY_COOKIE_SECRET} in
   16 | 24 | 32) ;;
@@ -117,8 +141,9 @@ cfg["repos"] = [r.strip() for r in env("REPOS").split(",") if r.strip()]
 cfg["llm"]["base_url"] = env("LITELLM_BASE_URL")
 if alias := os.environ.get("JCFG_LITELLM_MODEL_ALIAS"):
     cfg["llm"]["litellm_aliases"] = {m: alias for m in set(cfg["models"]["roles"].values())}
-cfg["slack"]["dm_user"] = env("SLACK_DM_USER")
-cfg["slack"]["team_channel"] = env("SLACK_TEAM_CHANNEL")
+cfg["slack"]["mode"] = env("SLACK_MODE")
+cfg["slack"]["dm_user"] = env("SLACK_DM_USER") if env("SLACK_MODE") == "app" else ""
+cfg["slack"]["team_channel"] = os.environ.get("JCFG_SLACK_TEAM_CHANNEL", "")
 cfg["status_page"]["url"] = "https://" + env("STATUS_PAGE_HOST")
 cfg["status_page"]["allowed_users"] = [env("ALLOWED_USER")]
 cfg["status_page"]["identity_header"] = env("IDENTITY_HEADER")
@@ -152,7 +177,7 @@ secret_generator=$(
   secret_files jingles-github GITHUB_TOKEN=GITHUB_TOKEN
   secret_files jingles-github-read GITHUB_READ_TOKEN=GITHUB_READ_TOKEN
   secret_files jingles-litellm LITELLM_KEY=LITELLM_KEY
-  secret_files jingles-slack SLACK_BOT_TOKEN=SLACK_BOT_TOKEN SLACK_APP_TOKEN=SLACK_APP_TOKEN
+  secret_files jingles-slack "${slack_secret[@]}"
   secret_files jingles-oauth-proxy session_secret=OAUTH_PROXY_COOKIE_SECRET
 )
 

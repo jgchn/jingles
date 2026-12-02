@@ -49,9 +49,13 @@ podman push "$IMAGE"
 
 The build compiles golangci-lint from source and takes several minutes the first time. In `jingles.env`, `IMAGE` is the name the cluster pulls, which for the internal registry is `image-registry.openshift-image-registry.svc:5000/<namespace>/jingles:<tag>`.
 
-## 2. Create the Slack app
+## 2. Set up Slack
 
-Follow DESIGN.md 5.5:
+Pick `SLACK_MODE` in `jingles.env`.
+
+**Webhook mode** (the default; no app install needed), DESIGN.md 5.6: in Slack, **Workflows**, **New workflow**, start it **From a webhook** with one Text variable `message`, add a step that sends a message to yourself containing that variable, **Publish**, and copy the webhook URL (`https://hooks.slack.com/triggers/...`) into `SLACK_WEBHOOK_URL`. Chime then only sends; pause, resume, and an on-demand digest are buttons on the status page overview.
+
+**App mode** (`SLACK_MODE=app`, adds `/pr` commands), DESIGN.md 5.5:
 
 1. At <https://api.slack.com/apps>, **Create New App**, **From an app manifest**, pick the workspace, and paste the manifest from DESIGN.md 5.5 (Socket Mode on, bot scopes `chat:write`, `im:write`, `im:history`, `users:read`, `users:read.email`, `commands`, the `/pr` command, the `message.im` event, interactivity on).
 2. **Install to Workspace**; copy the **Bot User OAuth Token** (`xoxb-...`).
@@ -67,12 +71,14 @@ chmod 600 deploy/jingles.env
 $EDITOR deploy/jingles.env
 ```
 
-Every `REPLACE_ME` must be filled, including `STORAGE_CLASS` (a ReadWriteMany class, `oc get storageclass`); the other lines have working defaults. The comments in the file say what each value is. `jingles.env` and `generated/` are gitignored and excluded from the image build: never commit or share them.
+Every `REPLACE_ME` must be filled, including `STORAGE_CLASS` (a ReadWriteMany class, `oc get storageclass`); the other lines have working defaults. The Slack keys depend on `SLACK_MODE`: webhook mode needs `SLACK_WEBHOOK_URL`; app mode needs `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_DM_USER` instead. Secret `jingles-slack` gets only the chosen mode's keys. The comments in the file say what each value is. `jingles.env` and `generated/` are gitignored and excluded from the image build: never commit or share them.
 
-Two GitHub tokens, both fine-grained PATs limited to the watched repos:
+Two GitHub tokens, both fine-grained PATs with resource owner `inference-sim` and only the watched repos selected (DESIGN.md 8):
 
-- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Contents read/write, Pull requests read/write, Issues read, Actions read/write, Checks read, Metadata read (DESIGN.md 8). The controller posts reviews and fetches the repo mirrors with it.
-- `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods): read-only Contents, Pull requests, Issues, Metadata, and Checks. Nothing an agent does can write to GitHub.
+- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller posts reviews, reads team memberships, and fetches the repo mirrors with it.
+- `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods): Pull requests read, Issues read, Contents read, Metadata read. Nothing an agent does can write to GitHub.
+
+Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions are v2 fixer needs, not v0.
 
 ## 4. Render the overlay
 

@@ -23,6 +23,7 @@ SECRETS = {
     "LITELLM_KEY": "dummy-llm-SECRET2",
     "SLACK_BOT_TOKEN": "xoxb-dummy-SECRET3",
     "SLACK_APP_TOKEN": "xapp-dummy-SECRET4",
+    "SLACK_WEBHOOK_URL": "https://hooks.slack.com/triggers/T0TEST/1/dummySECRET6",
     "OAUTH_PROXY_COOKIE_SECRET": "abcdefghijklmnopqrstuvwxyzSECRET",
 }
 VALUES = {
@@ -56,6 +57,31 @@ def deploy(tmp_path: Path) -> Path:
     return d
 
 
+def _set(deploy: Path, **values: str) -> None:
+    """Replace (or add) KEY=value lines in jingles.env."""
+    lines = [
+        line
+        for line in (deploy / "jingles.env").read_text().splitlines()
+        if line.split("=", 1)[0] not in values
+    ]
+    lines += [f"{k}={v}" for k, v in values.items()]
+    (deploy / "jingles.env").write_text("\n".join(lines) + "\n")
+
+
+def _build(deploy: Path) -> dict:
+    built = subprocess.run(
+        ["kubectl" if shutil.which("kubectl") else KUBE, "kustomize", str(deploy / "generated")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(built)}
+
+
+def _secret(docs: dict, name: str) -> dict[str, str]:
+    return {k: base64.b64decode(v).decode() for k, v in docs[("Secret", name)]["data"].items()}
+
+
 def _run(deploy: Path) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHON": sys.executable}
     return subprocess.run(
@@ -69,21 +95,16 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     assert "oc apply -k deploy/generated" in proc.stdout
     for secret in SECRETS.values():
         assert secret not in proc.stdout + proc.stderr
-    built = subprocess.run(
-        ["kubectl" if shutil.which("kubectl") else KUBE, "kustomize", str(deploy / "generated")],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(built)}
+    docs = _build(deploy)
     assert {d["metadata"].get("namespace") for d in docs.values()} == {"other-ns"}
     for name, key, value in [
         ("jingles-github", "GITHUB_TOKEN", SECRETS["GITHUB_TOKEN"]),
         ("jingles-github-read", "GITHUB_READ_TOKEN", SECRETS["GITHUB_READ_TOKEN"]),
-        ("jingles-slack", "SLACK_APP_TOKEN", SECRETS["SLACK_APP_TOKEN"]),
         ("jingles-oauth-proxy", "session_secret", SECRETS["OAUTH_PROXY_COOKIE_SECRET"]),
     ]:
-        assert base64.b64decode(docs[("Secret", name)]["data"][key]).decode() == value
+        assert _secret(docs, name)[key] == value
+    # Webhook mode is the default: the Slack Secret holds only the webhook URL.
+    assert _secret(docs, "jingles-slack") == {"SLACK_WEBHOOK_URL": SECRETS["SLACK_WEBHOOK_URL"]}
     secret_paths = [deploy / "generated/secrets", *(deploy / "generated/secrets").rglob("*")]
     assert all(p.stat().st_mode & 0o077 == 0 for p in secret_paths)
     config = yaml.safe_load(docs[("ConfigMap", "jingles-config")]["data"]["config.yaml"])
@@ -92,6 +113,7 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     assert config["llm"]["litellm_aliases"] == {"claude-opus-5-5": "opus-proxy"}
     assert config["cluster"]["claude_config_ref"] == "stable"
     assert config["cluster"]["claude_config_repo"] == "https://github.com/jgchn/jingles"  # default
+    assert config["slack"]["mode"] == "webhook" and config["slack"]["dm_user"] == ""
     assert not any(
         s in docs[("ConfigMap", "jingles-config")]["data"]["config.yaml"] for s in SECRETS.values()
     )
@@ -115,8 +137,11 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     assert pod["containers"][0]["image"] == VALUES["IMAGE"]
     for probe in ("livenessProbe", "readinessProbe"):
         assert pod["containers"][0][probe]["httpGet"] == {"path": "/healthz", "port": 4180}
-    controller_env = {e["name"] for e in pod["containers"][0]["env"]}
+    controller_env = {e["name"]: e for e in pod["containers"][0]["env"]}
     assert "GITHUB_TOKEN" in controller_env and "GITHUB_READ_TOKEN" not in controller_env
+    for key in ("SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):  # either mode works
+        ref = controller_env[key]["valueFrom"]["secretKeyRef"]
+        assert ref == {"name": "jingles-slack", "key": key, "optional": True}
     assert '"namespace":"other-ns"' in pod["containers"][1]["args"][5]
     assert docs[("Route", "jingles")]["spec"]["host"] == "jingles.apps.test"
     binding = next(d for (k, _), d in docs.items() if k == "RoleBinding")
@@ -134,14 +159,73 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     assert f"registry.test:5000/team/jingles:{SHA}" in verify
 
 
+def test_app_mode_renders_tokens_and_dm_user(deploy: Path) -> None:
+    _set(deploy, SLACK_MODE="app", SLACK_WEBHOOK_URL="")
+    proc = _run(deploy)
+    assert proc.returncode == 0, proc.stderr
+    for secret in SECRETS.values():
+        assert secret not in proc.stdout + proc.stderr
+    docs = _build(deploy)
+    assert _secret(docs, "jingles-slack") == {
+        "SLACK_BOT_TOKEN": SECRETS["SLACK_BOT_TOKEN"],
+        "SLACK_APP_TOKEN": SECRETS["SLACK_APP_TOKEN"],
+    }
+    config = yaml.safe_load(docs[("ConfigMap", "jingles-config")]["data"]["config.yaml"])
+    assert config["slack"]["mode"] == "app" and config["slack"]["dm_user"] == "U123"
+
+
+@pytest.mark.parametrize(
+    "values,missing,not_missing",
+    [
+        (
+            {"SLACK_WEBHOOK_URL": "REPLACE_ME", "SLACK_BOT_TOKEN": "", "SLACK_DM_USER": ""},
+            ["SLACK_WEBHOOK_URL"],
+            ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_DM_USER"],
+        ),
+        (
+            {
+                "SLACK_MODE": "app",
+                "SLACK_WEBHOOK_URL": "",
+                "SLACK_BOT_TOKEN": "",
+                "SLACK_DM_USER": "",
+            },
+            ["SLACK_BOT_TOKEN", "SLACK_DM_USER"],
+            ["SLACK_WEBHOOK_URL", "SLACK_APP_TOKEN"],
+        ),
+    ],
+)
+def test_slack_keys_required_per_mode(deploy: Path, values, missing, not_missing) -> None:
+    _set(deploy, **values)
+    proc = _run(deploy)
+    assert proc.returncode != 0 and not (deploy / "generated").exists()
+    assert all(k in proc.stderr for k in missing)
+    assert not any(k in proc.stderr for k in not_missing)
+    for secret in SECRETS.values():
+        assert secret not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("url", ["http://hooks.slack.com/x/SECRET7", "https://evil.test/SECRET7"])
+def test_bad_webhook_url_fails_without_printing_it(deploy: Path, url: str) -> None:
+    _set(deploy, SLACK_WEBHOOK_URL=url)
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "must start with https://hooks.slack.com/" in proc.stderr
+    assert "SECRET7" not in proc.stdout + proc.stderr
+
+
+def test_unknown_slack_mode_fails(deploy: Path) -> None:
+    _set(deploy, SLACK_MODE="email")
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "SLACK_MODE must be webhook or app" in proc.stderr
+
+
 def test_missing_and_placeholder_values_fail_clearly(deploy: Path) -> None:
     env = (deploy / "jingles.env").read_text()
     env = env.replace(f"LITELLM_KEY={SECRETS['LITELLM_KEY']}", "LITELLM_KEY=REPLACE_ME")
-    env = env.replace("SLACK_DM_USER=U123\n", "")
+    env = env.replace("STATUS_PAGE_HOST=jingles.apps.test\n", "")
     (deploy / "jingles.env").write_text(env)
     proc = _run(deploy)
     assert proc.returncode != 0
-    assert "LITELLM_KEY" in proc.stderr and "SLACK_DM_USER" in proc.stderr
+    assert "LITELLM_KEY" in proc.stderr and "STATUS_PAGE_HOST" in proc.stderr
     assert "GITHUB_TOKEN" not in proc.stderr
     assert not (deploy / "generated").exists()
     for secret in SECRETS.values():

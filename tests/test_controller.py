@@ -3,12 +3,15 @@
 import os
 import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 
 import httpx
+import pytest
 
-from conftest import FakeGitHub
+from conftest import FakeGitHub, FakeSender
 from jingles import controller
 from jingles.config import Config
 from test_jobs_launcher import FakeBatch
@@ -20,22 +23,32 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch) -> None:
+WEBHOOK_URL = "https://hooks.slack.com/triggers/T0TEST/1/dummy"
+
+
+@pytest.mark.parametrize("mode", ["webhook", "app"])
+def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode: str) -> None:
     web, sandbox = _free_port(), _free_port()
     cluster = cfg.cluster.model_copy(update={"web_port": web, "sandbox_api_port": sandbox})
-    cfg = cfg.model_copy(update={"cluster": cluster})
+    slack = cfg.slack.model_copy(update={"mode": mode})
+    cfg = cfg.model_copy(update={"cluster": cluster, "slack": slack})
     for name in ("GITHUB_TOKEN", "LITELLM_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):
         monkeypatch.setenv(name, "dummy")
-    dms: list[str] = []
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", WEBHOOK_URL)
     monkeypatch.setattr(controller.config, "load_config", lambda: cfg)
     monkeypatch.setattr(controller.kube_config, "load_incluster_config", lambda: None)
     monkeypatch.setattr(controller.client, "BatchV1Api", FakeBatch)
     monkeypatch.setattr(controller.client, "CoreV1Api", lambda: None)
     monkeypatch.setattr(controller, "GitHubClient", lambda token, owner: FakeGitHub())
-    monkeypatch.setattr(controller.ChimeApp, "start", lambda self: None)
-    monkeypatch.setattr(
-        controller.ChimeApp, "send_dm", lambda self, text, blocks=None: dms.append(text)
-    )
+    sender, started = FakeSender(rich=mode == "app"), []
+    monkeypatch.setattr(controller, "WebhookSender", lambda url: sender)
+    if mode == "webhook":
+        monkeypatch.setitem(sys.modules, "jingles.chime.app", None)  # any import fails
+    else:
+        from jingles.chime.app import ChimeApp
+
+        monkeypatch.setattr(ChimeApp, "start", lambda self: started.append(1))
+        monkeypatch.setattr(ChimeApp, "send", lambda self, text, blocks=None: sender.send(text))
 
     health: list[str] = []
 
@@ -60,5 +73,11 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch) -> No
         for s, h in handlers.items():
             signal.signal(s, h)
     assert health == ["ok"]
-    assert not dms  # nothing alerted on a clean start
+    assert not sender.sent  # nothing alerted on a clean start
+    assert started == ([1] if mode == "app" else [])  # Socket Mode only in app mode
     assert cfg.cluster.db_path.exists()
+
+
+def test_controller_module_does_not_load_slack_bolt() -> None:
+    code = "import sys, jingles.controller; assert 'slack_bolt' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

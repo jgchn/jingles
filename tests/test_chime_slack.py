@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from conftest import NOW, OWNER, REPO, FakeLLM, add_finished_run, add_pr
+from conftest import NOW, OWNER, REPO, FakeLLM, FakeSender, add_finished_run, add_pr
 from jingles import db
 from jingles.chime import alerts as alerts_mod
 from jingles.chime.alerts import Alerter
@@ -30,8 +30,8 @@ class FakeSlackClient:
 def test_alert_rate_limited_per_kind_per_hour(db_path, monkeypatch):
     clock = [NOW]
     monkeypatch.setattr(alerts_mod, "utcnow", lambda: clock[0])
-    sent = []
-    alerter = Alerter(db_path, lambda text, blocks: sent.append(text))
+    sender = FakeSender(rich=False)
+    alerter = Alerter(db_path, sender)
 
     alerter.send_alert(AlertKind.GITHUB_AUTH, "401 from GitHub")
     alerter.send_alert(AlertKind.GITHUB_AUTH, "401 again")
@@ -41,6 +41,7 @@ def test_alert_rate_limited_per_kind_per_hour(db_path, monkeypatch):
     clock[0] = NOW + timedelta(hours=1)
     alerter.send_alert(AlertKind.GITHUB_AUTH, "401 an hour later")
 
+    sent = sender.texts
     assert len(sent) == 3
     assert "GitHub auth failing" in sent[0] and "401 from GitHub" in sent[0]
     assert "$20 reached" in sent[1] and "401 an hour later" in sent[2]
@@ -49,12 +50,13 @@ def test_alert_rate_limited_per_kind_per_hour(db_path, monkeypatch):
 def test_alert_never_raises_and_retries_after_failed_send(db_path):
     calls = []
 
-    def flaky(text, blocks):
-        calls.append(text)
-        if len(calls) == 1:
-            raise RuntimeError("slack down")
+    class Flaky(FakeSender):
+        def send(self, text, blocks=None):
+            calls.append(text)
+            if len(calls) == 1:
+                raise RuntimeError("slack down")
 
-    alerter = Alerter(db_path, flaky)
+    alerter = Alerter(db_path, Flaky())
     alerter.send_alert(AlertKind.LITELLM, "proxy 502")
     alerter.send_alert(AlertKind.LITELLM, "proxy 502")
     assert len(calls) == 2  # the failed send didn't stamp the rate limit
@@ -136,7 +138,8 @@ def chime(cfg, db_path):
 
 
 def test_send_dm_goes_to_owner(chime):
-    chime.send_dm("hi", [{"type": "section"}])
+    assert chime.rich
+    chime.send("hi", [{"type": "section"}])
     assert chime._client.posts == [{"channel": ME, "text": "hi", "blocks": [{"type": "section"}]}]
 
 

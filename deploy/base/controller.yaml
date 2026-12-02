@@ -40,12 +40,17 @@ spec:
             - name: LITELLM_KEY
               valueFrom:
                 secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
+            # jingles-slack holds only the keys of slack.mode: SLACK_WEBHOOK_URL (webhook)
+            # or SLACK_BOT_TOKEN and SLACK_APP_TOKEN (app), so every key is optional.
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef: { name: jingles-slack, key: SLACK_WEBHOOK_URL, optional: true }
             - name: SLACK_BOT_TOKEN
               valueFrom:
-                secretKeyRef: { name: jingles-slack, key: SLACK_BOT_TOKEN }
+                secretKeyRef: { name: jingles-slack, key: SLACK_BOT_TOKEN, optional: true }
             - name: SLACK_APP_TOKEN
               valueFrom:
-                secretKeyRef: { name: jingles-slack, key: SLACK_APP_TOKEN }
+                secretKeyRef: { name: jingles-slack, key: SLACK_APP_TOKEN, optional: true }
           ports:
             - name: sandbox-api
               containerPort: 8081

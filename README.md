@@ -14,7 +14,7 @@ Always-on PR review assistant for OpenShift. **Jingles** is a single controller 
 | `src/jingles/controller.py` | `jingles-controller`: wires everything and runs the loops |
 | `src/jingles/github.py`, `poller.py`, `statemachine.py` | GitHub client, polling, PR state transitions |
 | `src/jingles/jobs/` | Agent Job launcher, `jingles-agent-run` (in the agent pod), the sandbox API and `sandbox-run`, permission rules |
-| `src/jingles/chime/` | Slack app, digest, scheduler, alerts, LiteLLM summaries |
+| `src/jingles/chime/` | Slack senders (workflow webhook or app), digest, scheduler, alerts, LiteLLM summaries |
 | `src/jingles/web/` | Status page: runs, drafts, Post/Discard/Re-review |
 | `src/jingles/db.py` | SQLite (WAL) on the PVC; one connection per thread |
 | `deploy/` | Kustomize base, `configure.sh`, verification Jobs |

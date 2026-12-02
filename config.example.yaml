@@ -54,7 +54,8 @@ weekly:
   time: "16:00"
 
 slack:
-  dm_user: U0XXXXXXX
+  mode: webhook                  # webhook (SLACK_WEBHOOK_URL) or app (bot + app tokens)
+  dm_user: U0XXXXXXX             # app mode only
   team_channel: "#<channel>"
   quiet_hours: "20:00-08:00"
 

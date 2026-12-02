@@ -7,11 +7,11 @@ ignore quiet hours. Never raises: an alert that can't be sent is logged.
 
 import logging
 import threading
-from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
 from jingles import db
+from jingles.chime.sender import Sender
 from jingles.types import AlertKind, utcnow
 
 log = logging.getLogger(__name__)
@@ -33,9 +33,9 @@ TITLES = {
 
 
 class Alerter:
-    def __init__(self, db_path: Path, send_dm: Callable[[str, list[dict] | None], None]) -> None:
+    def __init__(self, db_path: Path, sender: Sender) -> None:
         self._db_path = db_path
-        self._send_dm = send_dm
+        self._sender = sender
         self._lock = threading.Lock()  # check-send-stamp must be atomic across threads
 
     def send_alert(self, kind: AlertKind, message: str) -> None:
@@ -54,7 +54,7 @@ class Alerter:
             if last and now - last < timedelta(seconds=RATE_LIMIT_S):
                 log.info("suppressed %s alert (rate limited): %s", kind, message)
                 return
-            self._send_dm(f":rotating_light: *{TITLES.get(kind, kind)}*: {message}", None)
+            self._sender.send(f":rotating_light: *{TITLES.get(kind, kind)}*: {message}")
             # Stamp only after a successful send, so a Slack failure doesn't mute the next one.
             db.set_kv_time(conn, db.alert_kv_key(kind), now)
         finally:
