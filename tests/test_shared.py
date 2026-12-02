@@ -183,13 +183,33 @@ def test_drafts_supersede(conn) -> None:
     assert db.get_draft(conn, second).comments == payload.comments
     assert not db.mark_draft_posted(conn, second, "u", "edited", [], NOW)  # not claimed
     assert db.claim_draft_for_posting(conn, second)
-    assert not db.claim_draft_for_posting(conn, second)  # a second click loses
+    assert not db.claim_draft_for_posting(conn, second)  # a second claim loses
     assert not db.mark_draft_discarded(conn, second)
     assert db.mark_draft_posted(conn, second, "https://x/review", "edited", [], NOW)
     posted = db.get_draft(conn, second)
     assert posted.status is DraftStatus.POSTED and posted.body == "edited" and posted.comments == ()
-    assert db.count_pending_drafts(conn) == 0
+    assert db.list_drafts(conn) == []
     assert not db.release_draft(conn, second)  # posted stays posted
+
+
+def test_draft_pending_review_lifecycle(conn) -> None:
+    payload = ReviewPayload("a" * 40, "body")
+    first = db.create_draft(conn, db.create_run(conn, _req(), "m", NOW), REPO, 1234, payload, NOW)
+    assert db.claim_draft_for_posting(conn, first) and db.mark_draft_waiting(conn, first)
+    # A waiting draft never reached GitHub, so a newer one supersedes it at once.
+    second = db.create_draft(conn, db.create_run(conn, _req(), "m", NOW), REPO, 1234, payload, NOW)
+    assert db.get_draft(conn, first).status is DraftStatus.SUPERSEDED
+    assert db.claim_draft_for_posting(conn, second)
+    assert db.mark_draft_on_github(conn, second, 77, "https://x#pullrequestreview-77", "b", [])
+    assert db.get_draft_by_review_id(conn, 77).id == second
+    third = db.create_draft(conn, db.create_run(conn, _req(), "m", NOW), REPO, 1234, payload, NOW)
+    assert db.get_draft(conn, second).status is DraftStatus.ON_GITHUB  # until it's deleted
+    live = [DraftStatus.PENDING, DraftStatus.ON_GITHUB]
+    assert [d.id for d in db.list_drafts(conn, live)] == [third, second]
+    assert db.mark_draft_submitted(conn, second, "https://x#pullrequestreview-77", NOW)
+    assert not db.mark_draft_superseded(conn, second)  # already posted
+    assert db.mark_draft_discarded(conn, third)
+    assert db.get_draft(conn, second).posted_at == NOW
 
 
 def test_issues_feedback_summaries_kv_teams(conn) -> None:
@@ -197,7 +217,7 @@ def test_issues_feedback_summaries_kv_teams(conn) -> None:
     db.upsert_issue(conn, make_issue(title="edited"), NOW + timedelta(hours=1))
     assert [i.title for i in db.list_issues_created_since(conn, NOW)] == ["edited"]
 
-    db.add_finding_feedback(conn, REPO, 1234, "nit", "bad", "dropped_comment", NOW, path="x.go")
+    db.add_finding_feedback(conn, REPO, 1234, "nit", "bad", "pending_review", NOW, path="x.go")
     assert db.list_finding_feedback(conn)[0].path == "x.go"
 
     db.put_summary(conn, "pr:k", "A summary.", "m", NOW)

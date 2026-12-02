@@ -419,13 +419,25 @@ def test_auto_mode_posts_validated_review(
     assert db.get_draft(conn, draft.id).status is DraftStatus.POSTED
 
 
-def test_manual_mode_only_saves_the_draft(
+def test_manual_mode_creates_my_pending_review(
     launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn
 ) -> None:
     gh = launcher.github = FakeGitHub()
     launcher.enqueue(_req())
     _finish_with_review(launcher, batch, cfg, conn, {"commit_id": SHA, "body": "x"})
-    assert db.list_drafts(conn)[0].status is DraftStatus.PENDING and gh.posted == []
+    [draft] = db.list_drafts(conn, None)
+    [pending] = gh.pending
+    assert draft.status is DraftStatus.ON_GITHUB and draft.review_id == pending.id
+    assert pending.body == f"x\n\n<!-- pr-reviewer sha={SHA} draft={draft.id} -->"
+    assert gh.posted == []
+
+
+def test_without_github_the_draft_waits_for_the_poller(
+    launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn
+) -> None:
+    launcher.enqueue(_req())
+    _finish_with_review(launcher, batch, cfg, conn, {"commit_id": SHA, "body": "x"})
+    assert db.list_drafts(conn)[0].status is DraftStatus.PENDING
 
 
 def test_auto_post_failure_leaves_draft_pending_and_alerts(

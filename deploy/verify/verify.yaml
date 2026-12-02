@@ -50,7 +50,6 @@ data:
 
     kube = os.environ.get("KUBERNETES_SERVICE_HOST", "172.30.0.1")
     internal = svc("jingles-controller-internal")
-    proxy = svc("jingles-controller")
 
     if ROLE == "sandbox":
         leaked = [k for k in os.environ if k.startswith("SLACK_")
@@ -61,7 +60,7 @@ data:
         # Secret volumes show up as files named after their keys; look in every mount.
         # (The runtime's own /run/secrets, e.g. CRI-O subscription mounts, is not ours.)
         keys = {"GITHUB_TOKEN", "LITELLM_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN",
-                "session_secret", "token", "ca.crt"}
+                "token", "ca.crt"}
         with open("/proc/self/mounts") as f:
             mounts = [line.split()[1] for line in f]
         found = []
@@ -79,8 +78,6 @@ data:
                    ("public DNS", "8.8.8.8", 53), ("kube API", kube, 443)]
         if internal:
             targets.append(("sandbox API", internal, 8081))
-        if proxy:
-            targets.append(("status page proxy", proxy, 4180))
         for name, host, port in targets:
             state = connect(host, port)
             check(f"{name} unreachable", state != "open", f"{host}:{port} {state}")
@@ -93,9 +90,6 @@ data:
         for name, host, port in [("internet", "1.1.1.1", 443), ("kube API", kube, 443)]:
             state = connect(host, port)
             check(f"{name} unreachable", state != "open", f"{host}:{port} {state}")
-        if proxy:
-            state = connect(proxy, 4180)
-            check("status page proxy unreachable", state != "open", f"{proxy}:4180 {state}")
         if internal:
             state = connect(internal, 8081)
             print(f"INFO sandbox API {internal}:8081 {state} (open once the controller runs)")

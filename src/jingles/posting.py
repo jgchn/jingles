@@ -1,33 +1,61 @@
-"""Posting saved reviews to GitHub (DESIGN.md 4.6 and 6.1.1).
+"""Getting saved reviews onto GitHub (DESIGN.md 4.6).
 
-Only the controller posts, with its read/write token: on my click in `manual` mode (web)
-or right after the run in `auto` mode (launcher). Agents never hold a token that can
-write. Each posted body ends with the draft's marker, `<!-- pr-reviewer sha=... draft=N -->`,
-so a post whose outcome is unknown (timeout, crash) is looked up instead of sent twice. The
-marker is built here from the draft alone, and every HTML comment is stripped from the
-body and from each inline comment first (strip_comments), so agent-written text can never
-carry a marker (its own or another draft's).
+Only the controller writes to GitHub, with its read/write token (mine). A reviewer run's
+validated review is saved as a draft, then delivered by posting mode:
+
+- manual: publish_pending creates it as my PENDING review (no event), which only I can
+  see until I submit it from the PR's Files tab. GitHub allows one pending review per
+  user per PR, so an older agent pending review (a stored review id, or a body whose last
+  line is a Jingles marker) is deleted first and its draft superseded. My own pending
+  review is never touched: the draft waits and is retried on the next poll.
+- auto: post_draft posts it as a submitted COMMENT review. A post whose outcome is
+  unknown (timeout, crash) is looked up by its marker instead of sent twice.
+
+Each poll, sync_drafts follows the pending reviews by id (I may edit the body and its
+marker): submitted means posted, with feedback for agent comments I deleted (bad) or
+edited (edited) first; gone means discarded.
+
+Every body ends with the draft's marker, `<!-- pr-reviewer sha=... draft=N -->`, built
+here from the draft alone, and every HTML comment is stripped from the body and each
+inline comment first (strip_comments), so agent text can never carry a marker.
 """
 
 import logging
 import re
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import datetime
 
 from jingles import db
-from jingles.github import GitHubError
-from jingles.types import Draft, DraftComment, DraftStatus, GitHubAPI, split_agent_marker
+from jingles.github import GitHubError, ends_with_line
+from jingles.types import (
+    Draft,
+    DraftComment,
+    DraftStatus,
+    GitHubAPI,
+    PostingMode,
+    Review,
+    split_agent_marker,
+)
 
 log = logging.getLogger(__name__)
 
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_MARKER_LINE_RE = re.compile(r"<!-- pr-reviewer sha=\S+ draft=\d+ -->")
+_REJECTED = (400, 422)  # GitHub refused the review itself; retrying can't help
+LIVE = (DraftStatus.PENDING, DraftStatus.WAITING, DraftStatus.ON_GITHUB)
 
 
 def marker(draft: Draft) -> str:
     """The draft's hidden marker, from its commit_id and id only."""
     return f"<!-- pr-reviewer sha={draft.commit_id} draft={draft.id} -->"
+
+
+def has_marker_line(body: str) -> bool:
+    """True if body's last line is a Jingles draft marker (any draft's)."""
+    lines = body.rstrip().splitlines()
+    return bool(lines) and _MARKER_LINE_RE.fullmatch(lines[-1]) is not None
 
 
 def strip_comments(text: str) -> str:
@@ -41,10 +69,10 @@ def strip_comments(text: str) -> str:
             return text
 
 
-def review_body(draft: Draft, text: str) -> str:
-    """text (my possibly edited body) through strip_comments, followed by the draft's
-    marker as its last line."""
-    text = strip_comments(text).strip()
+def review_body(draft: Draft) -> str:
+    """The draft's body without its agent marker, through strip_comments, followed by the
+    draft's own marker as its last line."""
+    text = strip_comments(split_agent_marker(draft.body)[0]).strip()
     return f"{text}\n\n{marker(draft)}" if text else marker(draft)
 
 
@@ -53,46 +81,160 @@ def clean_comments(comments: Sequence[DraftComment]) -> list[DraftComment]:
     return [replace(c, body=strip_comments(c.body)) for c in comments]
 
 
-def post_draft(
-    conn: sqlite3.Connection,
-    github: GitHubAPI,
-    draft: Draft,
-    text: str,
-    comments: Sequence[DraftComment],
-    now: datetime,
-) -> str | None:
-    """Claim the draft and post text plus marker with comments as one COMMENT review at
-    draft.commit_id; returns the review URL, or None if the draft wasn't pending.
+def deliver_draft(
+    conn: sqlite3.Connection, github: GitHubAPI, draft: Draft, mode: PostingMode, now: datetime
+) -> None:
+    """Put a pending or waiting draft on GitHub the way its run's posting mode says."""
+    if mode == "auto":
+        post_draft(conn, github, draft, now)
+    else:
+        publish_pending(conn, github, draft)
 
-    If GitHub rejects the review, the draft is released and the error re-raised. If the
-    outcome is unknown, GitHub is checked for the marker first: found means posted.
+
+def publish_pending(
+    conn: sqlite3.Connection, github: GitHubAPI, draft: Draft
+) -> DraftStatus | None:
+    """Manual mode: create the draft as my pending review. Returns the new status, or None
+    if the draft wasn't pending or waiting (someone else claimed it).
+
+    A failed attempt is retried on the next poll; if its outcome was unknown, the retry
+    finds the pending review by this draft's marker and adopts it instead of making another.
     """
     if not db.claim_draft_for_posting(conn, draft.id):
         return None
-    body, comments = review_body(draft, text), clean_comments(comments)
+    body, comments = review_body(draft), clean_comments(draft.comments)
+    try:
+        review = github.my_pending_review(draft.repo, draft.number)
+        if review and not ends_with_line(review.body, marker(draft)) and _is_agents(conn, review):
+            github.delete_pending_review(draft.repo, draft.number, review.id)
+            if old := db.get_draft_by_review_id(conn, review.id):
+                db.mark_draft_superseded(conn, old.id)
+            review = None
+        if review and not ends_with_line(review.body, marker(draft)):
+            db.mark_draft_waiting(conn, draft.id)  # my own pending review; never touched
+            return DraftStatus.WAITING
+        review = review or github.create_pending_review(
+            draft.repo, draft.number, draft.commit_id, body, comments
+        )
+    except Exception as e:
+        _failed(conn, draft, e)
+        raise
+    db.mark_draft_on_github(conn, draft.id, review.id, review.html_url, body, comments)
+    return DraftStatus.ON_GITHUB
+
+
+def post_draft(
+    conn: sqlite3.Connection, github: GitHubAPI, draft: Draft, now: datetime
+) -> str | None:
+    """Auto mode: claim the draft and post it as one COMMENT review at draft.commit_id;
+    returns the review URL, or None if the draft wasn't pending.
+
+    If GitHub refuses the review, the draft is rejected; on another 4xx it is released for
+    the next poll. If the outcome is unknown (timeout, 5xx), GitHub is checked for the
+    marker first: found means posted, and not found or unknown keeps it from going twice.
+    """
+    if not db.claim_draft_for_posting(conn, draft.id):
+        return None
+    body, comments = review_body(draft), clean_comments(draft.comments)
     try:
         url = github.post_review(draft.repo, draft.number, draft.commit_id, body, comments)
     except Exception as e:
-        rejected = isinstance(e, GitHubError) and e.status is not None and e.status < 500
-        if rejected:
-            db.release_draft(conn, draft.id)
+        status = e.status if isinstance(e, GitHubError) else None
+        if status is not None and status < 500:
+            _failed(conn, draft, e)
         elif url := _settle(conn, github, draft, body, comments, now):
             return url
         raise
-    db.mark_draft_posted(conn, draft.id, url, body, list(comments), now)
+    db.mark_draft_posted(conn, draft.id, url, body, comments, now)
     return url
 
 
-def reconcile_posting(conn: sqlite3.Connection, github: GitHubAPI, now: datetime) -> None:
-    """At startup, settle drafts left in POSTING by a crash mid-post.
+def sync_drafts(conn: sqlite3.Connection, github: GitHubAPI, repo: str, now: datetime) -> None:
+    """Each poll, for repo's live drafts, oldest first: drop those whose PR closed, follow
+    the pending reviews on GitHub, and retry the ones not up yet (pending or waiting)."""
+    for draft in reversed(db.list_drafts(conn, LIVE, repo=repo)):
+        pr = db.get_pr(conn, draft.repo, draft.number)
+        if pr is None or pr.gh_state != "open":
+            db.mark_draft_discarded(conn, draft.id)
+        elif draft.status is DraftStatus.ON_GITHUB:
+            _follow(conn, github, draft, now)
+        else:
+            run = db.get_run(conn, draft.run_id)
+            deliver_draft(conn, github, draft, run.posting if run else "manual", now)
 
-    What was sent isn't known, so a draft found on GitHub is recorded with its stored
-    body and comments, and my edits and dropped-comment feedback from that click are lost.
-    """
+
+def reconcile_posting(conn: sqlite3.Connection, github: GitHubAPI, now: datetime) -> None:
+    """At startup, settle drafts a crash left in POSTING: auto ones by looking for their
+    marker, manual ones by releasing them (the retry adopts a pending review it made)."""
     for draft in db.list_drafts(conn, DraftStatus.POSTING):
-        text, _ = split_agent_marker(draft.body)
-        body = review_body(draft, text)
-        _settle(conn, github, draft, body, clean_comments(draft.comments), now)
+        run = db.get_run(conn, draft.run_id)
+        if run and run.posting == "auto":
+            _settle(conn, github, draft, review_body(draft), clean_comments(draft.comments), now)
+        else:
+            db.release_draft(conn, draft.id)
+
+
+def comment_feedback(
+    sent: Sequence[DraftComment], submitted: Sequence[DraftComment]
+) -> Iterator[tuple[DraftComment, str]]:
+    """(agent comment, "bad" or "edited") for each sent comment that I deleted, or whose
+    text I changed, before submitting. Comments match by path and line (or position)."""
+    left = list(submitted)
+    for c in sent:
+        here = [g for g in left if _same_spot(c, g)]
+        same = next((g for g in here if g.body.strip() == c.body.strip()), None)
+        match = same or (here[0] if here else None)
+        if match is None:
+            yield c, "bad"
+            continue
+        left.remove(match)
+        if same is None:
+            yield c, "edited"
+
+
+# --- internals ---------------------------------------------------------------------
+
+
+def _is_agents(conn: sqlite3.Connection, review: Review) -> bool:
+    return db.get_draft_by_review_id(conn, review.id) is not None or has_marker_line(review.body)
+
+
+def _failed(conn: sqlite3.Connection, draft: Draft, e: Exception) -> None:
+    """After a failed attempt: a refused review is final, anything else is retried."""
+    if isinstance(e, GitHubError) and e.status in _REJECTED:
+        db.mark_draft_rejected(conn, draft.id)
+    else:
+        db.release_draft(conn, draft.id)
+
+
+def _follow(conn: sqlite3.Connection, github: GitHubAPI, draft: Draft, now: datetime) -> None:
+    """A draft on GitHub as my pending review: did I submit it, delete it, or neither?"""
+    review = github.get_review(draft.repo, draft.number, draft.review_id)
+    if review is None:
+        db.mark_draft_discarded(conn, draft.id)
+    elif review.state != "PENDING":
+        submitted = github.list_review_comments(draft.repo, draft.number, review.id)
+        if db.mark_draft_submitted(conn, draft.id, review.html_url, now):
+            for c, signal in comment_feedback(draft.comments, submitted):
+                db.add_finding_feedback(
+                    conn,
+                    draft.repo,
+                    draft.number,
+                    c.body,
+                    signal,
+                    "pending_review",
+                    now,
+                    run_id=draft.run_id,
+                    draft_id=draft.id,
+                    path=c.path,
+                    line=c.line,
+                )
+
+
+def _same_spot(sent: DraftComment, got: DraftComment) -> bool:
+    if sent.path != got.path:
+        return False
+    return got.line == sent.line if sent.line is not None else got.position == sent.position
 
 
 def _settle(
@@ -103,8 +245,8 @@ def _settle(
     comments: Sequence[DraftComment],
     now: datetime,
 ) -> str | None:
-    """For a draft in POSTING: mark it posted if GitHub has its marker, else release it.
-    If GitHub can't be asked, it stays POSTING until the next startup."""
+    """For an auto draft in POSTING: mark it posted if GitHub has its marker, else release
+    it. If GitHub can't be asked, it stays POSTING until the next startup."""
     try:
         url = github.find_review(draft.repo, draft.number, marker(draft))
     except Exception:

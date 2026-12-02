@@ -5,11 +5,13 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, time
+from datetime import datetime
 
 from jingles import db
+from jingles.chime.digest import status_line
 from jingles.config import Config
 from jingles.db import RunRecord
+from jingles.posting import LIVE
 from jingles.types import RunStatus
 
 log = logging.getLogger(__name__)
@@ -36,9 +38,9 @@ def handle_command(
     """Return the reply text for `/pr <text>` (or the same text in my DM).
 
     user_id != cfg.slack.dm_user -> REFUSAL. pause/resume -> db.set_paused.
-    status -> running and queued run counts, today's spend (db.spend_since local
-    midnight) vs budget, paused flag, status_page.url. status <url> -> that PR's state,
-    last outcome, round count, last run time, transcript link. digest ->
+    status -> digest.status_line (paused flag, running and queued runs, today's spend vs
+    budget). status <url> -> that PR's state, last outcome, round count, last run, how to
+    print its transcript, and whether a draft is on its way to GitHub. digest ->
     send_digest_now() (not scheduled, so the window doesn't move).
     """
     if user_id != cfg.slack.dm_user:
@@ -46,7 +48,7 @@ def handle_command(
     words = text.strip().removeprefix("/pr").split()
     cmd, args = (words[0].lower(), words[1:]) if words else ("help", [])
     if cmd == "status":
-        return _pr_status(conn, cfg, args[0]) if args else _status(conn, cfg, now)
+        return _pr_status(conn, cfg, args[0]) if args else status_line(conn, cfg, now)
     if cmd == "pause":
         db.set_paused(conn, True)
         return "Paused: no new Jobs will start. Running Jobs will finish."
@@ -60,21 +62,6 @@ def handle_command(
     if cmd == "help":
         return HELP
     return f"I don't know `{cmd}`. {HELP}"
-
-
-def _status(conn: sqlite3.Connection, cfg: Config, now: datetime) -> str:
-    running = len(db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=10_000))
-    queued = len(db.list_runs(conn, statuses=[RunStatus.QUEUED], limit=10_000))
-    midnight = datetime.combine(now.astimezone(cfg.tz).date(), time(0), tzinfo=cfg.tz)
-    spend = db.spend_since(conn, midnight)
-    lines = [
-        f"*{'Paused' if db.is_paused(conn) else 'Running'}*",
-        f"Active Jobs: {running}, queued: {queued}",
-        f"Today's spend: ${spend:.2f} of ${cfg.limits.daily_budget_usd:.2f}",
-    ]
-    if cfg.status_page.url:
-        lines.append(f"Status page: {cfg.status_page.url}")
-    return "\n".join(lines)
 
 
 def _pr_status(conn: sqlite3.Connection, cfg: Config, arg: str) -> str:
@@ -94,16 +81,16 @@ def _pr_status(conn: sqlite3.Connection, cfg: Config, arg: str) -> str:
     lines.append(f"Fixer rounds: {pr.round_count}/{cfg.fixer.max_rounds}")
     if runs:
         lines += _run_lines(cfg, runs[0])
-    if db.list_drafts(conn, repo=repo, number=number):
-        lines.append(f"Draft waiting to post: {_page(cfg, '/drafts')}")
+    if db.list_drafts(conn, LIVE, repo=repo, number=number):
+        lines.append(f"Draft waiting on GitHub: {pr.url}")
     return "\n".join(lines)
 
 
 def _run_lines(cfg: Config, run: RunRecord) -> list[str]:
     when = run.finished_at or run.started_at or run.created_at
     lines = [f"Last run: {run.kind.value} {run.status.value}, {_local(cfg, when)}"]
-    if run.transcript_path and cfg.status_page.url:
-        lines.append(f"Transcript: {_page(cfg, f'/runs/{run.id}/transcript')}")
+    if run.transcript_path:
+        lines.append(f"Transcript: `deploy/transcript.sh {run.id}`")
     return lines
 
 
@@ -114,10 +101,6 @@ def _digest(send_digest_now: Callable[[], None]) -> str:
         log.exception("on-demand digest failed")
         return f"Couldn't send the digest: {e}"
     return "Digest sent to your DM."
-
-
-def _page(cfg: Config, path: str) -> str:
-    return cfg.status_page.url.rstrip("/") + path
 
 
 def _local(cfg: Config, when: datetime) -> str:

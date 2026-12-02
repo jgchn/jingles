@@ -63,7 +63,7 @@ def version_dir(cfg: Config, sha: str) -> Path:
 
 
 def commit_url(cfg: Config, sha: str) -> str:
-    """The commit's page on GitHub, for the status page."""
+    """The commit's page on GitHub."""
     return f"{cfg.cluster.claude_config_repo.removesuffix('.git').rstrip('/')}/commit/{sha}"
 
 

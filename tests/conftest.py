@@ -17,11 +17,13 @@ from jingles.github import ends_with_line
 from jingles.types import (
     AlertKind,
     DraftComment,
+    IssueComment,
     IssueSnapshot,
     Outcome,
     PRListItem,
     PRSnapshot,
     PRState,
+    Review,
     RunKind,
     RunRequest,
     RunResult,
@@ -113,28 +115,51 @@ def make_issue(number: int = 1246, **overrides) -> IssueSnapshot:
 
 
 @dataclass
-class PostedReview:
+class FakeReview:
+    """A review on fake GitHub. post_review makes COMMENTED ones, create_pending_review
+    PENDING ones; tests submit, edit, or delete them like I would."""
+
+    id: int
     repo: str
     number: int
     commit_id: str
     body: str
     comments: list[DraftComment]
+    state: str = "COMMENTED"
+    author: str = OWNER
+
+    @property
+    def html_url(self) -> str:
+        return f"https://github.com/{self.repo}/pull/{self.number}#pullrequestreview-{self.id}"
+
+    def as_review(self) -> Review:
+        return Review(self.id, self.author, self.state, self.body, self.html_url)
 
 
 @dataclass
 class FakeGitHub:
-    """In-memory types.GitHubAPI. Tests set prs/issues/teams; posted reviews are recorded."""
+    """In-memory types.GitHubAPI. Tests set prs/issues/teams/issue_comments; reviews are
+    kept in `reviews` by id (`posted` lists the submitted ones made by post_review)."""
 
     prs: dict[tuple[str, int], PRSnapshot] = field(default_factory=dict)
     diffs: dict[tuple[str, int], str] = field(default_factory=dict)
     issues: list[IssueSnapshot] = field(default_factory=list)
     teams: list[str] = field(default_factory=list)
-    posted: list[PostedReview] = field(default_factory=list)
+    reviews: dict[int, FakeReview] = field(default_factory=dict)
+    issue_comments: list[IssueComment] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
 
     def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
         self.prs[(pr.repo, pr.number)] = pr
         return pr
+
+    @property
+    def posted(self) -> list[FakeReview]:
+        return [r for r in self.reviews.values() if r.state == "COMMENTED"]
+
+    @property
+    def pending(self) -> list[FakeReview]:
+        return [r for r in self.reviews.values() if r.state == "PENDING"]
 
     def list_open_prs(self, repo: str) -> list[PRListItem]:
         self.calls.append(f"list_open_prs {repo}")
@@ -157,17 +182,53 @@ class FakeGitHub:
     def get_user_teams(self) -> list[str]:
         return list(self.teams)
 
+    def _add(self, repo, number, commit_id, body, comments, state) -> FakeReview:
+        review = FakeReview(len(self.reviews) + 1, repo, number, commit_id, body, list(comments))
+        self.reviews[review.id] = replace(review, state=state)
+        return self.reviews[review.id]
+
     def post_review(
         self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
     ) -> str:
-        self.posted.append(PostedReview(repo, number, commit_id, body, list(comments)))
-        return f"https://github.com/{repo}/pull/{number}#pullrequestreview-{len(self.posted)}"
+        return self._add(repo, number, commit_id, body, comments, "COMMENTED").html_url
 
     def find_review(self, repo: str, number: int, marker: str) -> str | None:
-        for i, p in enumerate(self.posted, 1):
-            if (p.repo, p.number) == (repo, number) and ends_with_line(p.body, marker):
-                return f"https://github.com/{repo}/pull/{number}#pullrequestreview-{i}"
+        for r in self.reviews.values():
+            if (r.repo, r.number) == (repo, number) and ends_with_line(r.body, marker):
+                return r.html_url
         return None
+
+    def my_pending_review(self, repo: str, number: int) -> Review | None:
+        return next(
+            (
+                r.as_review()
+                for r in self.pending
+                if (r.repo, r.number) == (repo, number) and r.author == OWNER
+            ),
+            None,
+        )
+
+    def create_pending_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> Review:
+        if self.my_pending_review(repo, number):
+            raise AssertionError("GitHub allows one pending review per user per PR")
+        return self._add(repo, number, commit_id, body, comments, "PENDING").as_review()
+
+    def get_review(self, repo: str, number: int, review_id: int) -> Review | None:
+        r = self.reviews.get(review_id)
+        return r.as_review() if r else None
+
+    def delete_pending_review(self, repo: str, number: int, review_id: int) -> None:
+        self.calls.append(f"delete_pending_review {review_id}")
+        self.reviews.pop(review_id, None)
+
+    def list_review_comments(self, repo: str, number: int, review_id: int) -> list[DraftComment]:
+        return list(self.reviews[review_id].comments)
+
+    def list_issue_comments(self, repo: str, number: int) -> list[IssueComment]:
+        self.calls.append(f"list_issue_comments {repo}#{number}")
+        return list(self.issue_comments)
 
 
 @dataclass

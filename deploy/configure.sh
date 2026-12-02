@@ -11,17 +11,18 @@ OUT=$DEPLOY_DIR/generated
 PYTHON=${PYTHON:-$DEPLOY_DIR/../.venv/bin/python}
 
 REQUIRED=(NAMESPACE IMAGE STORAGE_CLASS GITHUB_TOKEN GITHUB_READ_TOKEN GITHUB_USER REPOS
-  LITELLM_KEY LITELLM_BASE_URL LITELLM_IP LITELLM_PORT DEPS_EGRESS_CIDRS
-  STATUS_PAGE_HOST ALLOWED_USER IDENTITY_HEADER OAUTH_PROXY_COOKIE_SECRET TIMEZONE)
+  LITELLM_KEY LITELLM_BASE_URL LITELLM_IP LITELLM_PORT DEPS_EGRESS_CIDRS TIMEZONE)
 # Required only in their SLACK_MODE (default webhook).
 SLACK_WEBHOOK_KEYS=(SLACK_WEBHOOK_URL)
 SLACK_APP_KEYS=(SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_DM_USER)
-OPTIONAL=(SLACK_MODE SLACK_TEAM_CHANNEL LITELLM_MODEL_ALIAS CLAUDE_CONFIG_REPO CLAUDE_CONFIG_REF)
+OPTIONAL=(SLACK_MODE SLACK_TEAM_CHANNEL LITELLM_MODEL_ALIAS CLAUDE_CONFIG_REPO CLAUDE_CONFIG_REF
+  CONTROL_ISSUE)
+# Keys of the removed status page: ignored with a note, so an older jingles.env still renders.
+RETIRED=" STATUS_PAGE_HOST ALLOWED_USER IDENTITY_HEADER OAUTH_PROXY_COOKIE_SECRET "
 KNOWN=" ${REQUIRED[*]} ${SLACK_WEBHOOK_KEYS[*]} ${SLACK_APP_KEYS[*]} ${OPTIONAL[*]} "
 # The placeholders in the base manifests that the overlay patches replace.
 BASE_LITELLM_CIDR=203.0.113.10/32
 BASE_DEPS_CIDR=198.51.100.0/24
-BASE_SAR='--openshift-sar={"namespace":"jchen","resource":"services","resourceName":"jingles-controller","verb":"get"}'
 
 die() {
   echo "configure.sh: $*" >&2
@@ -39,6 +40,12 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in *=*) ;; *) die "$ENV_FILE line $lineno: expected KEY=value" ;; esac
   key=${line%%=*}
   val=${line#*=}
+  case "$RETIRED" in
+    *" $key "*)
+      echo "configure.sh: ignoring $key (the status page is gone); delete it from $ENV_FILE" >&2
+      continue
+      ;;
+  esac
   case "$KNOWN" in
     *" $key "*) ;;
     *) die "$ENV_FILE line $lineno: unknown key '$key'" ;;
@@ -81,10 +88,10 @@ if [ "$JCFG_SLACK_MODE" = webhook ]; then
   esac
 fi
 case "$(v LITELLM_PORT)" in *[!0-9]*) die "LITELLM_PORT must be a number" ;; esac
-case ${#JCFG_OAUTH_PROXY_COOKIE_SECRET} in
-  16 | 24 | 32) ;;
-  *) die "OAUTH_PROXY_COOKIE_SECRET must be 16, 24, or 32 characters" ;;
-esac
+if [ -n "${JCFG_CONTROL_ISSUE:-}" ]; then
+  [[ $JCFG_CONTROL_ISSUE =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] ||
+    die "CONTROL_ISSUE must be owner/repo#number, or empty to disable it"
+fi
 # Only immutable images: a full commit sha tag (what CI pushes) or a digest, so a new push
 # can't change a running deploy and imagePullPolicy IfNotPresent is safe.
 image=$(v IMAGE)
@@ -119,7 +126,6 @@ for cidr in "${deps_cidrs[@]}"; do
 done
 [ -n "$deps_peers" ] || die "DEPS_EGRESS_CIDRS must list at least one CIDR"
 ns=$(v NAMESPACE)
-sar="--openshift-sar={\"namespace\":\"$ns\",\"resource\":\"services\",\"resourceName\":\"jingles-controller\",\"verb\":\"get\"}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/verify"
@@ -144,9 +150,8 @@ if alias := os.environ.get("JCFG_LITELLM_MODEL_ALIAS"):
 cfg["slack"]["mode"] = env("SLACK_MODE")
 cfg["slack"]["dm_user"] = env("SLACK_DM_USER") if env("SLACK_MODE") == "app" else ""
 cfg["slack"]["team_channel"] = os.environ.get("JCFG_SLACK_TEAM_CHANNEL", "")
-cfg["status_page"]["url"] = "https://" + env("STATUS_PAGE_HOST")
-cfg["status_page"]["allowed_users"] = [env("ALLOWED_USER")]
-cfg["status_page"]["identity_header"] = env("IDENTITY_HEADER")
+if "JCFG_CONTROL_ISSUE" in os.environ:  # optional; set but empty disables the control issue
+    cfg["control"]["issue"] = env("CONTROL_ISSUE")
 cfg["cluster"]["image"] = env("IMAGE")
 for key in ("CLAUDE_CONFIG_REPO", "CLAUDE_CONFIG_REF"):  # optional; empty keeps the default
     if value := os.environ.get(f"JCFG_{key}"):
@@ -178,7 +183,6 @@ secret_generator=$(
   secret_files jingles-github-read GITHUB_READ_TOKEN=GITHUB_READ_TOKEN
   secret_files jingles-litellm LITELLM_KEY=LITELLM_KEY
   secret_files jingles-slack "${slack_secret[@]}"
-  secret_files jingles-oauth-proxy session_secret=OAUTH_PROXY_COOKIE_SECRET
 )
 
 cat >"$OUT/kustomization.yaml" <<EOF
@@ -219,16 +223,9 @@ patches:
     patch: |-
       - { op: test, path: /spec/egress/1/to/0/ipBlock/cidr, value: "$BASE_DEPS_CIDR" }
       - { op: replace, path: /spec/egress/1/to, value: [$deps_peers] }
-  - target: { kind: Deployment, name: jingles-controller }
-    patch: |-
-      - { op: test, path: /spec/template/spec/containers/1/args/5, value: '$BASE_SAR' }
-      - { op: replace, path: /spec/template/spec/containers/1/args/5, value: '$sar' }
   - target: { kind: RoleBinding, name: jingles-controller }
     patch: |-
       - { op: replace, path: /subjects/0/namespace, value: "$ns" }
-  - target: { kind: Route, name: jingles }
-    patch: |-
-      - { op: add, path: /spec/host, value: "$(v STATUS_PAGE_HOST)" }
   - target: { kind: PersistentVolumeClaim, name: jingles-data }
     patch: |-
       - { op: replace, path: /spec/storageClassName, value: "$(v STORAGE_CLASS)" }

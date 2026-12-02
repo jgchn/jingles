@@ -1,6 +1,6 @@
 """End to end in one process: a team review request on fake GitHub flows through the
 poller, state machine, launcher (fake Kubernetes), agent_run with a fake claude, the
-stored draft, and the status page's Post; then re-polling behaves."""
+draft as my pending review, and my submitting it on GitHub; then re-polling behaves."""
 
 import json
 import sys
@@ -9,7 +9,6 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from conftest import NOW, REPO, FakeGitHub, install_agent_config, make_pr
 from jingles import db, statemachine
@@ -18,7 +17,6 @@ from jingles.jobs import agent_run
 from jingles.jobs.launcher import JobLauncher
 from jingles.poller import Poller
 from jingles.types import DraftComment, DraftStatus, RunStatus
-from jingles.web.app import create_app
 from test_jobs_launcher import FakeBatch
 
 TEAM = "inference-sim/reviewers"
@@ -45,7 +43,7 @@ def _run_agent_job(job, cfg: Config, tmp_path: Path, monkeypatch) -> None:
     assert agent_run.main() == 0
 
 
-def test_team_request_to_posted_review(
+def test_team_request_to_submitted_pending_review(
     cfg: Config, db_path: Path, tmp_path: Path, monkeypatch, alert, alerts
 ) -> None:
     gh = FakeGitHub(teams=[TEAM])
@@ -74,7 +72,9 @@ def test_team_request_to_posted_review(
         statemachine.on_run_finished(conn, cfg, run, result, launcher, alert, NOW)
 
     batch = FakeBatch()
-    launcher = JobLauncher(cfg, db_path, batch, None, on_finished=on_finished, alert=alert)
+    launcher = JobLauncher(
+        cfg, db_path, batch, None, on_finished=on_finished, alert=alert, github=gh
+    )
     launcher.clock = lambda: NOW
     poller = Poller(cfg, db_path, gh, launcher, alert)
 
@@ -85,34 +85,34 @@ def test_team_request_to_posted_review(
     assert launcher.start_ready() == [run.id]
     [job] = batch.jobs.values()
 
-    # The agent pod runs and the Job completes; the launcher stores the draft.
+    # The agent pod runs and the Job completes; the launcher stores the draft and
+    # creates it as my pending review.
     _run_agent_job(job, cfg, tmp_path, monkeypatch)
     batch.finish(job.metadata.name)
     assert launcher.collect_finished() == [run.id]
     run = db.get_run(conn, run.id)
     assert run.status == RunStatus.SUCCEEDED and run.cost_usd == pytest.approx(0.42)
-    [draft] = db.list_drafts(conn, repo=REPO, number=pr.number)
-    assert draft.commit_id == pr.head_sha and list(draft.comments) == COMMENTS
+    [draft] = db.list_drafts(conn, None, repo=REPO, number=pr.number)
+    assert draft.status is DraftStatus.ON_GITHUB and list(draft.comments) == COMMENTS
+    [pending] = gh.pending
+    assert pending.commit_id == pr.head_sha and pending.comments == COMMENTS
+    assert pending.body == (
+        f"Two findings.\n\n<!-- pr-reviewer sha={pr.head_sha} draft={draft.id} -->"
+    )
+    assert draft.review_id == pending.id and not gh.posted
 
-    # Post from the status page with only the first comment checked.
-    sp = cfg.status_page
-    web = TestClient(
-        create_app(cfg, db_path, gh, launcher), headers={sp.identity_header: sp.allowed_users[0]}
+    # I drop the second comment and submit the review on GitHub; the next poll sees it.
+    pending.comments.pop()
+    pending.state = "COMMENTED"
+    poller.poll_once()
+    draft = db.get_draft(conn, draft.id)
+    assert draft.status is DraftStatus.POSTED and draft.posted_review_url == pending.html_url
+    [feedback] = db.list_finding_feedback(conn)
+    assert (feedback.signal, feedback.source, feedback.path) == (
+        "bad",
+        "pending_review",
+        "sim/cache.py",
     )
-    page = web.get(f"/drafts/{draft.id}").text
-    csrf = page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
-    resp = web.post(
-        f"/drafts/{draft.id}/post",
-        data={"csrf": csrf, "include_0": "1"},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    [posted] = gh.posted
-    assert posted.commit_id == pr.head_sha and posted.comments == COMMENTS[:1]
-    assert (
-        posted.body == f"Two findings.\n\n<!-- pr-reviewer sha={pr.head_sha} draft={draft.id} -->"
-    )
-    assert db.get_draft(conn, draft.id).status == DraftStatus.POSTED
 
     # Re-polling the same head does nothing, even with the request still pending.
     poller.poll_once()

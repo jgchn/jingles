@@ -1,15 +1,15 @@
 """Controller entrypoint (owner: integrator).
 
 Wires everything in one process: load_config, db.connect (schema), GitHubClient (the
-only holder of the read/write token: it posts reviews, and settles drafts a crash left
-mid-post with posting.reconcile_posting), JobLauncher (on_finished bound to
-statemachine.on_run_finished; mirrors synced with jobs.mirror), Alerter, Poller, digest
-Scheduler, the Slack sender (slack.mode: a WebhookSender, or ChimeApp over Socket Mode,
-whose slack_bolt is imported only in app mode), the status page on
-127.0.0.1:cluster.web_port (reachable only through the oauth-proxy sidecar, whose /healthz
-on 4180 is the probe), and the sandbox API on cluster.sandbox_api_port. Background loops run
-in threads sharing one stop Event; SIGTERM sets it. If any loop dies, the process exits
-nonzero so Kubernetes restarts it.
+only holder of the read/write token: it puts reviews on GitHub, and settles drafts a
+crash left mid-post with posting.reconcile_posting), JobLauncher (on_finished bound to
+statemachine.on_run_finished; mirrors synced with jobs.mirror), Alerter, Poller (with the
+control issue, read by an anonymous GitHubClient), digest Scheduler, the Slack sender
+(slack.mode: a WebhookSender, or ChimeApp over Socket Mode, whose slack_bolt is imported
+only in app mode), /healthz on cluster.health_port for the kubelet probes, and the
+sandbox API on cluster.sandbox_api_port (agent pods only). Nothing else accepts inbound
+traffic. Background loops run in threads sharing one stop Event; SIGTERM sets it. If any
+loop dies, the process exits nonzero so Kubernetes restarts it.
 """
 
 import logging
@@ -19,7 +19,10 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 
+import httpx
 import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
 from kubernetes import client
 from kubernetes import config as kube_config
 
@@ -29,15 +32,26 @@ from jingles.chime.digest import deliver_digest
 from jingles.chime.llm import LLMClient
 from jingles.chime.scheduler import Scheduler
 from jingles.chime.sender import Sender, WebhookSender
+from jingles.control import ControlIssue
 from jingles.github import GitHubClient
 from jingles.jobs import mirror, sandbox_api
 from jingles.jobs.claude_config import ClaudeConfigSync
 from jingles.jobs.launcher import JobLauncher
 from jingles.poller import Poller
 from jingles.types import AlertKind, RunResult, RunStatus, utcnow
-from jingles.web.app import create_app
 
 log = logging.getLogger("jingles.controller")
+
+
+def health_app() -> FastAPI:
+    """Only /healthz, for the kubelet probes; it serves no data."""
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/healthz")
+    def healthz() -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
+    return app
 
 
 def main() -> int:
@@ -92,7 +106,17 @@ def main() -> int:
         posting.reconcile_posting(conn, github, utcnow())
     finally:
         conn.close()
-    poller = Poller(cfg, db_path, github, launcher, alert)
+    # Anonymous, on its own httpx client: the control issue is public, and a rate limit
+    # there fails the read at once instead of stalling the poll cycle.
+    public = GitHubClient(None, owner=cfg.owner, http=httpx.Client(timeout=30), max_wait_s=0)
+    control = ControlIssue(
+        cfg,
+        public,
+        launcher,
+        notify=sender.send,
+        send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
+    )
+    poller = Poller(cfg, db_path, github, launcher, alert, control)
     scheduler = Scheduler(cfg, lambda now: send_digest(now, scheduled=True))
 
     def pinned_configs() -> set[str]:
@@ -106,25 +130,10 @@ def main() -> int:
     sync = ClaudeConfigSync(cfg, alert, in_use=pinned_configs)
 
     servers = [
-        uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
-        for app, host, port in [
-            # The status page trusts the identity header, so only the sidecar may reach it.
-            (
-                create_app(
-                    cfg,
-                    db_path,
-                    github,
-                    launcher,
-                    send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
-                ),
-                "127.0.0.1",
-                cfg.cluster.web_port,
-            ),
-            (
-                sandbox_api.create_app(cfg, db_path, batch, core),
-                "0.0.0.0",
-                cfg.cluster.sandbox_api_port,
-            ),
+        uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
+        for app, port in [
+            (health_app(), cfg.cluster.health_port),
+            (sandbox_api.create_app(cfg, db_path, batch, core), cfg.cluster.sandbox_api_port),
         ]
     ]
 

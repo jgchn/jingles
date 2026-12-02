@@ -3,9 +3,11 @@
 Status: draft for discussion (revised 2026-12-02)
 Owner: jgchn
 
-**Names:** *Jingles* is the system (controller, agent Jobs, status page) and the shorthand used everywhere: repo `jingles`, cluster resources prefixed `jingles-`. *Chime* is the Slack bot that reports to me.
+**Names:** *Jingles* is the system (controller, agent Jobs, the public PR board) and the shorthand used everywhere: repo `jingles`, cluster resources prefixed `jingles-`. *Chime* is the Slack bot that reports to me.
 
-Revision notes (rev 10): Chime gets a webhook mode, now the default, for workspaces where I can't install apps. A Slack Workflow Builder workflow started "From a webhook" DMs me its `message` variable; Chime POSTs plain-text digests (same sections, raw URLs, split into labeled parts under 3,500 characters) and alerts to it, retrying 429 and 5xx, and never logs the URL. There is no Socket Mode or slack_bolt in this mode, so `/pr` commands are app mode only; Pause, Resume, and Send digest now (which doesn't move the scheduled window) are on the status page in both modes (sections 5.4, 5.6, 6.1). The 5.5 manifest enables the Messages tab and fixes the `/pr` usage hint. GitHub tokens are fine-grained PATs owned by `inference-sim` with v0's minimal permissions (section 8).
+Revision notes (rev 11): the status page is gone, and nothing on the cluster accepts inbound traffic except `/healthz` for the kubelet probes and the sandbox API for agent pods (no Route, no oauth-proxy, no status page Service). GitHub-native pieces replace it: in `manual` mode a draft becomes my own **pending review** on the PR, which I edit and submit (or delete) on GitHub, and the controller follows it by review id (section 4.6); pause, resume, on-demand digest, and re-review are comments on a public **control issue** (section 5.4); the digest gains a status line and a "Drafts waiting on GitHub" section (5.2); a scheduled workflow publishes a public **PR board** with turnaround metrics to GitHub Pages (6.1); and `deploy/transcript.sh <run-id>` prints a run's transcript.
+
+Rev 10: Chime gets a webhook mode, now the default, for workspaces where I can't install apps. A Slack Workflow Builder workflow started "From a webhook" DMs me its `message` variable; Chime POSTs plain-text digests (same sections, raw URLs, split into labeled parts under 3,500 characters) and alerts to it, retrying 429 and 5xx, and never logs the URL. There is no Socket Mode or slack_bolt in this mode, so `/pr` commands are app mode only; Pause, Resume, and Send digest now (which doesn't move the scheduled window) are on the status page in both modes (sections 5.4, 5.6, 6.1). The 5.5 manifest enables the Messages tab and fixes the `/pr` usage hint. GitHub tokens are fine-grained PATs owned by `inference-sim` with v0's minimal permissions (section 8).
 
 Rev 9: the LiteLLM key leaves the claude container. A native sidecar in each agent pod (`jingles-llm-proxy`, on `127.0.0.1:4000`) holds the key and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, adding its own `Authorization`; claude gets a placeholder token. The deps Job checks every lockfile `npm ci` reads (`npm-shrinkwrap.json` as well as `package-lock.json`) in each dir with a `package.json`, and skips a project without one. Posting strips HTML comments until none are left, from inline comments too, and only a review whose last line is the draft's marker counts as posted. CLAUDE.md and agent files may not use `@` imports, and agent pods no longer mount the Go module cache (sections 3.3, 8).
 
@@ -29,8 +31,8 @@ Run my PR workflow on the cluster so it keeps going when my laptop is off:
 
 1. Every PR that requests my review (directly or through a team I'm on) gets its own `pr-reviewer`, which follows the PR through revisions until it reaches a final verdict or goes quiet.
 2. Every PR I author gets its own `pr-reviewer` plus `pr-fixer` loop, which also keeps CI green and the branch conflict-free, so it's ready by the time I ask teammates to review.
-3. Chime, my personal Slack bot, sends me a daily digest of everything new (PRs and issues), a Friday weekly summary, and pings me when my PRs are ready to merge. I can also talk to it with `/pr` commands.
-4. A status page shows what every agent is doing right now.
+3. Chime, my personal Slack bot, sends me a daily digest of everything new (PRs and issues), a Friday weekly summary, and pings me when my PRs are ready to merge. I can also talk to it with `/pr` commands, or comment commands on a control issue.
+4. A public PR board on GitHub Pages shows the watched repos' open PRs, the posted verdicts, and turnaround metrics.
 
 Non-goals for v1: approving or merging PRs, posting to team channels without my confirmation, reviewing repos outside the watch list.
 
@@ -67,8 +69,9 @@ Non-goals for v1: approving or merging PRs, posting to team channels without my 
  |   - per-PR state machine + per-PR lock (SQLite on PVC)            |
  |   - scheduler: daily digest, Friday summary, 48h staleness sweep  |
  |   - Slack: workflow webhook DMs, or app over Socket Mode (/pr)    |
- |   - status page (behind OpenShift OAuth proxy)                    |
- |   - fetches repo mirrors; posts reviews (only GitHub writer)      |
+ |   - control issue commands (public, read without a token)        |
+ |   - inbound: only /healthz (kubelet) and the sandbox API (agents) |
+ |   - fetches repo mirrors; pending reviews (only GitHub writer)    |
  |   - launches one agent Job per PR run ----------+                 |
  |                                                 |                 |
  |  agent Job (one per PR run, many in parallel)   v                 |
@@ -92,6 +95,8 @@ Non-goals for v1: approving or merging PRs, posting to team channels without my 
             |                                  |
             v                                  v
    LiteLLM proxy (internal network)    Slack DM to me
+
+ GitHub Actions (every 30 min): scripts/build_pages.py -> GitHub Pages PR board (public data)
 ```
 
 ### 3.1 Why polling instead of webhooks
@@ -149,7 +154,7 @@ Updating them is a commit to `main`, with no new image or redeploy:
 
 - **Sync.** Every 5 minutes the controller fetches `cluster.claude_config_ref` (`CLAUDE_CONFIG_REF`, default `main`) of the public `cluster.claude_config_repo` (default this repo; no token needed) and writes `config/agents/` of each new commit into its own directory, `claude-config/<sha>/`.
 - **Validate, then activate.** All four files must exist, both agent files' frontmatter must parse with names `pr-reviewer` and `pr-fixer` and set no keys beyond `name`, `description`, `tools`, and `model` (so no `hooks`, `mcpServers`, or `permissionMode`), and every tool they list must be one the permissions allowlist allows (`permissions.allowed_tools()`). Only then does a new `current` symlink replace the old one in a single rename, so a reader sees the old or the new version, never part of one. A bad commit or a failed fetch leaves `current` alone and alerts once per failing commit.
-- **Pin per run.** A run records the version `current` points to when it is created (`runs.config_sha`; a run created before the first sync pins when it starts, and waits queued until there is a version). Its pod mounts exactly `claude-config/<config_sha>/` read-only, so a sync mid-run never changes what a running agent sees. The status page shows each run's short `config_sha`, linked to the commit.
+- **Pin per run.** A run records the version `current` points to when it is created (`runs.config_sha`; a run created before the first sync pins when it starts, and waits queued until there is a version). Its pod mounts exactly `claude-config/<config_sha>/` read-only, so a sync mid-run never changes what a running agent sees.
 - **Retention.** The last 5 versions stay, plus any a queued or running run still pins.
 
 The image pins the toolchain the repos need (Go from `go.mod`, Python from each repo's requirements).
@@ -247,12 +252,25 @@ Loop control:
 
 ### 4.6 Posting modes
 
-Agents never post. Every reviewer run gets one cluster-only instruction: write the review payload it would send to `gh api .../reviews` to `$REVIEW_OUT` instead of calling the API. The payload is the same JSON it builds today (`commit_id`, `body`, `comments`). When the run finishes, the controller validates it (`event` absent or `COMMENT`, `commit_id` equal to the commit the run checked out, well-formed comments; anything else fails the run) and stores it as a draft. Then, set in config:
+Agents never post. Every reviewer run gets one cluster-only instruction: write the review payload it would send to `gh api .../reviews` to `$REVIEW_OUT` instead of calling the API. The payload is the same JSON it builds today (`commit_id`, `body`, `comments`). When the run finishes, the controller validates it (`event` absent or `COMMENT`, `commit_id` equal to the commit the run checked out, well-formed comments; anything else fails the run) and stores it as a draft. The body it sends is the agent's text with every HTML comment stripped, then the draft's marker (`<!-- pr-reviewer sha=... draft=N -->`) as the last line. Then, set in config:
 
-- **`manual`:** the draft waits for me. I check it on the status page and post it with one click (section 6.1.1).
-- **`auto`:** the controller posts the draft right after the run, exactly as stored. If GitHub rejects it, it stays on the Drafts tab and I get an alert.
+- **`manual`:** the controller creates the review as my **pending review** on the PR: `POST /repos/{o}/{r}/pulls/{n}/reviews` with `commit_id`, `body`, and `comments` and no `event`, so only I can see it until I submit it. It stores the returned review id on the draft. I review it in the PR's Files tab like any review of mine: edit or delete comments, change the body, then submit it as Comment, Approve, or Request changes, or delete it.
+- **`auto`:** the controller posts the draft right after the run as one submitted `COMMENT` review. The draft is claimed first; if a post's outcome is unknown (timeout, controller crash), the controller looks for that marker on GitHub before trying again, at the time or at the next startup, so a review is never posted twice.
 
-Either way the controller posts with its read/write token, as one `COMMENT` review whose body ends with the draft's marker (`<!-- pr-reviewer sha=... draft=N -->`). The draft is claimed before posting; if a post's outcome is unknown (timeout, controller crash), the controller looks for that marker on GitHub before trying again, at the time or at the next startup, so a review is never posted twice.
+GitHub allows one pending review per user per PR, so before creating one the controller looks at my pending review on the PR, if any:
+
+- **An agent's** (its id is stored on a draft, or its body's last line is a Jingles marker): deleted, and that draft marked superseded. A pending review with this draft's own marker is adopted instead, which settles a create whose outcome was unknown.
+- **My own** (no marker): never touched. The draft stays local as `waiting`, the next poll retries it, and the digest lists it as "waiting: you have your own pending review".
+
+Each poll of a repo, the controller follows every draft on GitHub by review id, not by marker (I may edit the body):
+
+- Still `PENDING`: nothing to do.
+- Any other state (`COMMENTED`, `APPROVED`, `CHANGES_REQUESTED`): the draft is posted, with the review's URL. The controller fetches the submitted review's comments and records feedback (6.3) for agent comments I deleted (`bad`) or edited (`edited`) before submitting, matched by path and line.
+- Gone (404): I deleted it, so the draft is discarded.
+
+A submitted review still ending with its marker is the agent's for change detection (4.3); if I edit the marker out, the submitted review counts as mine, like any comment I write.
+
+A draft whose PR closed is discarded. A new reviewer run on the PR replaces an older draft (one not on GitHub yet at once, one on GitHub when its pending review is deleted). A review GitHub refuses (for example a comment line outside the diff) is marked rejected and alerts once; any other failure leaves the draft to the next poll.
 
 Default: `manual` for all PRs in v0. `auto` for my own PRs comes with the fixer loop (v2), which can't wait for a click each round; reviews on my own PR don't speak for me to anyone else.
 
@@ -276,6 +294,7 @@ Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest,
 
 ```
 Good morning! Repo update for Wed Dec 2
+Running: 1 active, 0 queued runs; $3.20 of $20.00 spent today.
 
 *Needs your review* (2)
 • inference-sim#1234 Adds prefix-cache-aware routing to the simulator. Agent review: Continue (2 blocking, 1 should fix). @alice, 1d old.
@@ -297,6 +316,10 @@ Good morning! Repo update for Wed Dec 2
 *Gone quiet* (1)
 • inference-sim#1201 No updates for 4 days, last verdict Continue.
 
+*Drafts waiting on GitHub* (2)
+• inference-sim#1234 Adds prefix-cache-aware routing. Pending review, ready to submit.
+• accuracy-dashboard#88 Fixes timezone handling. Waiting: you have your own pending review.
+
 *Suggested message for the team:*
 > Hi team! A few PRs could use eyes today:
 > • @Carol: inference-sim#1234 (routing changes, close to your scheduler work)
@@ -308,6 +331,8 @@ Good morning! Repo update for Wed Dec 2
 
 - **Summaries:** `summary` model over title, body, and diff stat (PRs) or title and body (issues), cached.
 - **"New" window:** everything opened since the previous scheduled 8 AM digest (on-demand digests don't move it).
+- **Status line:** paused or running, active and queued runs, and today's spend vs the daily budget.
+- **Drafts waiting on GitHub:** every draft on its way (4.6), linked to its PR: a pending review ready to submit, one waiting behind my own pending review, or one not on GitHub yet. No review content in Slack.
 - **Review this:** starts a reviewer on a PR that didn't request me (same as `/pr review <url>`).
 
 ### 5.3 Team message and tagging
@@ -331,14 +356,14 @@ The target channel is set in config (`slack.team_channel`). Nothing is posted th
 
 ### 5.4 Slack commands
 
-Commands need the Chime app (app mode, 5.5); in webhook mode (5.6) Chime can't receive messages, and Pause, Resume, and Send digest now are buttons on the status page overview instead (6.1). All commands work in my DM with the bot or via `/pr` anywhere. Replies always go to my DM (or as an ephemeral reply only I can see, if I typed the command in a channel), never as a visible channel message. Only my Slack user ID is accepted; anyone else gets a polite refusal.
+Commands need the Chime app (app mode, 5.5); in webhook mode (5.6) Chime can't receive messages, so the control issue below covers pause, resume, digest, and re-review in both modes. All commands work in my DM with the bot or via `/pr` anywhere. Replies always go to my DM (or as an ephemeral reply only I can see, if I typed the command in a channel), never as a visible channel message. Only my Slack user ID is accepted; anyone else gets a polite refusal.
 
 `/pr digest` sends the same digest as the 8 AM one, on demand. Only the scheduled 8 AM digest advances the "new since last digest" window, so an on-demand digest doesn't shrink the next morning's list.
 
 | Command | Action |
 |---|---|
-| `/pr status` | Active Jobs, queue length, today's spend, link to the status page |
-| `/pr status <url>` | State, last verdict, open findings, round count, last run time, transcript link |
+| `/pr status` | The digest's status line: paused or running, active and queued runs, today's spend |
+| `/pr status <url>` | State, last verdict, round count, last run time, the `deploy/transcript.sh` command for its transcript, and whether a draft is waiting on GitHub |
 | `/pr review <url>` | Ad-hoc review of any PR (including repos outside the watch list, read-only clone) |
 | `/pr fix <url>` | Force a fixer run on one of my PRs |
 | `/pr stop-fixing <url>` | Keep reviewing my PR but stop the fixer (for when I want to take over) |
@@ -346,6 +371,16 @@ Commands need the Chime app (app mode, 5.5); in webhook mode (5.6) Chime can't r
 | `/pr pause` / `/pr resume` | Kill switch: stop launching new Jobs (running ones finish) |
 | `/pr digest` | Send the digest now |
 | `/pr weekly` | Send the weekly summary now |
+
+**Control issue.** `control.issue` (`CONTROL_ISSUE` in `jingles.env`, default `jgchn/jingles#1`; empty disables it) is a public issue whose comments carry commands. Every poll cycle the controller reads its comments anonymously, with a separate HTTP client that has no token, and acts only on comments whose author is me (`owner`) and that it hasn't handled yet; the last handled comment id is kept in the database, so a restart never replays one, and the very first poll only records where history ends. One command per comment, first line only:
+
+| Comment | Action |
+|---|---|
+| `/pause` / `/resume` | Same as `/pr pause` / `/pr resume` |
+| `/digest` | An on-demand digest (doesn't move the scheduled window) |
+| `/rereview <PR url>` | A fresh reviewer run on the PR's current head; only for open PRs in watched repos |
+
+Each is confirmed through Chime ("Paused by your comment on <link>"); a `/rereview` it can't do says why. Everything else, and anything from anyone else, is ignored silently. Being public, the issue shows when I paused; it never shows anything about PRs beyond what the PRs themselves show.
 
 ### 5.5 Slack app setup (instructions for me)
 
@@ -403,47 +438,23 @@ When the workspace doesn't allow installing apps, Chime runs one-way (`slack.mod
 4. **Publish** the workflow, then copy its webhook URL (`https://hooks.slack.com/triggers/...`) from the trigger.
 5. Put it in `deploy/jingles.env` as `SLACK_WEBHOOK_URL` (with `SLACK_MODE=webhook`) and run `make deploy-config`; it checks the URL starts with `https://hooks.slack.com/` and renders it into Secret `jingles-slack` without printing it.
 
-The controller then neither imports slack_bolt nor opens Socket Mode. `/pr` commands are app mode only; Pause, Resume, and Send digest now are on the status page overview (6.1), which also shows the last and next scheduled digest and which Slack mode is active.
+The controller then neither imports slack_bolt nor opens Socket Mode. `/pr` commands are app mode only; pause, resume, an on-demand digest, and re-review are control issue comments (5.4).
 
 ## 6. Additional features
 
-### 6.1 Status page
+### 6.1 PR board on GitHub Pages
 
-A small read-only web app served by the controller, exposed through an OpenShift `Route` with an OAuth proxy sidecar so only I (my cluster login) can open it.
+There is no status page on the cluster. What it showed now lives where it belongs: drafts are pending reviews on GitHub (4.6), controls are control issue comments (5.4), run counts and spend are in the digest's status line (5.2), and a run's transcript is `deploy/transcript.sh <run-id>`, which runs `cat <data_dir>/runs/<id>/transcript.jsonl` in the controller with `oc exec` (the run id must be a number).
 
-- **Overview:** active and queued Jobs, today's and this week's LiteLLM spend vs. budget, paused/running state.
-- **PR table:** every tracked PR with repo, author, state (`REVIEWING`, `FIXING`, `BLOCKED`, `DORMANT`, ...), last verdict, open findings, round count, CI and mergeable status, last activity. Filterable by repo and state.
-- **PR detail:** timeline of runs (trigger, model, duration, cost, result) with links to full transcripts and to the GitHub review each run posted.
-- **Feedback:** findings I downvoted, and pending agent-file proposals (section 6.3).
+For a shareable view, `.github/workflows/pages.yml` runs every 30 minutes (and on demand) and publishes one static page to GitHub Pages, built by `scripts/build_pages.py` (stdlib plus httpx) from **public data only**, through GraphQL; the workflow's `GITHUB_TOKEN` only raises the rate limit. The page never shows drafts, transcripts, costs, or internal hostnames, and every piece of text is escaped.
 
-Rendered server-side from SQLite, refreshed every 30 seconds. Write actions on the page: posting draft reviews (6.1.1), marking findings good or bad (6.3), and on the overview **Pause**, **Resume**, and **Send digest now** (the `/pr pause`, `/pr resume`, and `/pr digest` of 5.4, needed in webhook mode; an on-demand digest doesn't move the scheduled window). Every POST carries a CSRF token. The overview also notes which Slack mode is active and shows the last and next scheduled digest. Everything else stays in Slack.
+- **Header and verdict chips:** when it was built, and how many open PRs are ready to merge, need changes, are recommended for rejection, or aren't reviewed yet. Light by default whatever the OS says; a header button switches to dark and remembers the choice in the browser.
+- **Turnaround,** last 30 days against the 30 before, each as a median with the average after, the change, and the sample count, counted by when the sample ended (a review submitted or a PR merged in the window). A PR starts when it was opened, or at its first ready-for-review if it started as a draft; reviews by bots or by the PR's author never count as a first review.
+  - Me: time from my review being requested (directly or through one of my teams, from the timeline) to my first review on others' PRs; my PRs' time to first review and to merge; how many reviews I submitted, on how many PRs, and how many carried a Jingles marker.
+  - Repos: per repo and for all of them, time to first review, time to merge, PRs opened, and PRs merged.
+- **One board per repo:** each open PR with title, author, age, requested reviewers (mine highlighted), CI state, and the verdict line of my latest submitted review that carries a Jingles marker, so unsubmitted drafts never show.
 
-#### 6.1.1 Draft reviews
-
-A **Drafts** tab lists every review waiting to be posted, newest first, with the PR, verdict, and finding counts. Opening one shows:
-
-- the review body as it will appear on GitHub (rendered Markdown)
-- each inline comment next to its diff hunk (file, line or line range, a few lines of context), with its severity label and any `suggestion` block rendered as a before/after
-- a checkbox per inline comment (all checked by default) to drop a finding before posting
-- an edit box per comment and for the body, for small wording fixes
-
-Buttons:
-
-| Button | Action |
-|---|---|
-| **Post review** | Sends the review, with only the checked comments, through `POST /repos/<owner>/<repo>/pulls/<n>/reviews` with `event: COMMENT`, as one review (body plus inline comments), using my GitHub token. Links to the posted review afterward. |
-| **Discard** | Drops the draft. The reviewer runs again only on the PR's next update. |
-| **Re-review** | Discards the draft and starts a fresh reviewer run on the current head. |
-
-Details:
-
-- **Unchecked comments count as bad findings** in the feedback loop (6.3), so dropping a comment both edits this review and trains the next ones.
-- **Edited body:** the hidden `<!-- pr-reviewer sha=... -->` marker is kept outside the edit box and always re-appended, so dedupe keeps working.
-- **Stale drafts:** if the PR got new commits after the draft was made, the draft shows a "PR changed since this review" banner. Posting still works (comments are pinned to the reviewed commit, so GitHub shows them against that version), but **Re-review** is the suggested action. A new reviewer run on the PR replaces any older unposted draft.
-- **Posting after the fact:** once posted, the review behaves exactly like an auto-posted one: the next reviewer run sees its marker and its inline comments and only follows up on what changed.
-- **Safety:** the page is behind the OpenShift OAuth proxy limited to my user, and every button submit carries a CSRF token.
-
-The daily digest adds one line when drafts are waiting ("4 reviews waiting to post" with a link to the Drafts tab), with no review content in Slack.
+Team membership isn't public, so the workflow lists my teams in `JINGLES_TEAMS`. GitHub Pages needs a one-time setting, Settings, Pages, Source "GitHub Actions" (deploy/README.md).
 
 ### 6.2 Friday weekly summary
 
@@ -478,13 +489,13 @@ The weekly log is also stored on the PVC as Markdown (one file per week).
 
 Signals that a finding was bad:
 
-- I react 👎 on the agent's inline comment on GitHub, or mark a finding as bad on the status page.
+- I react 👎 on the agent's inline comment on GitHub, or delete it from the pending review before submitting (an edited comment is recorded as `edited`).
 - The fixer replies "Not changed: ..." on my PR and the reviewer later agrees (the thread is resolved without a code change).
 - The PR author pushes back in the thread and the reviewer concedes.
 
 Positive signals (👍, findings that led to a fix) are recorded too, so proposals don't overcorrect.
 
-Weekly, the `feedback` model reads the collected signals with their context and proposes concrete edits to `pr-reviewer.md` (and `pr-fixer.md` when relevant) as a diff, with one line of reasoning per change. They show up in the Friday summary and on the status page. **Apply** commits the change to the config repo (so it reaches my laptop too); **Dismiss** records the decision so the same proposal doesn't come back.
+Weekly, the `feedback` model reads the collected signals with their context and proposes concrete edits to `pr-reviewer.md` (and `pr-fixer.md` when relevant) as a diff, with one line of reasoning per change. They show up in the Friday summary. **Apply** commits the change to the config repo (so it reaches my laptop too); **Dismiss** records the decision so the same proposal doesn't come back.
 
 ## 7. Cost and capacity limits
 
@@ -518,9 +529,11 @@ Running tests on every PR, including forks and first-time contributors, while po
 - **Defense in depth.** Agent Jobs get restricted egress: only DNS, GitHub, the LiteLLM proxy, and the controller's sandbox API; no package registries.
 - **DNS exfiltration (accepted v0 risk).** Agent and deps pods can resolve names, so a prompt-injected agent could leak what it can read (the PR, the read-only token) through DNS queries. Accepted for v0 unless the cluster has an egress proxy, in which case the agent and deps egress should go through it and DNS can be limited to cluster names.
 - **Tool permissions: allowlist, never bypass.** Headless agent runs never use `bypassPermissions`. The rendered `settings.json` carries an explicit `permissions.allow` list per agent, and the CLI runs in a mode that denies anything not on the list instead of prompting (`dontAsk`, to be verified against the installed CLI). Reviewer: `Read` (also `Grep` and `Glob`) of its worktree, run dir, and `~/.claude`; `Bash(jingles-gh-get *)` (GET of read endpoints of watched repos, read-only token); `Bash(jingles-git *)` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`); `Bash(sandbox-run *)`; and `Write` to `$REVIEW_OUT` only. It never posts, in either mode (4.6). Explicit `deny` entries cover raw `gh`, `git`, `curl`, `wget`, the web tools, and the rest of the PVC. Fixer (v2) adds `Edit`, `Write`, commits, pushes without `--force`, and comment replies through controller-side wrappers; until then a fixer run gets the reviewer's lists. The agent files' `tools` must stay within these lists (3.3). A denied tool fails the run with a clear reason in the transcript; I widen the list deliberately.
-- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before posting it as a `COMMENT`; posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); the fixer only runs on my own PRs; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID.
+- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before it reaches GitHub (in `manual` mode as a pending review only I see until I submit it); posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); the fixer only runs on my own PRs; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID, and control issue commands only my GitHub login.
 - **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions (pushes, CI logs, reruns) are v2 fixer needs, not v0. Org approval may be needed. Set an expiry and rotate. Fixer write access (pushes and thread replies) is a v2 design item: it can't simply reuse the agent pod's token.
-- **Status page** is behind the OpenShift OAuth proxy, restricted to my user. The proxy (`--pass-user-headers`) sets `X-Forwarded-User` to the logged-in OpenShift username, and the controller compares that header (`status_page.identity_header`) with `allowed_users` (my username, as `oc whoami` prints it). The controller serves it on 127.0.0.1 only, so the proxy sidecar is its only client and client-sent `X-Forwarded-*` headers never reach it on their own; the kubelet probes go through the proxy's `/healthz`.
+- **No inbound surface.** No Route, no OAuth proxy, no status page. The controller listens only on `/healthz` (`cluster.health_port`, 8080, which serves nothing else) for the kubelet probes and on the sandbox API (8081). Its ingress NetworkPolicy admits only agent pods to 8081; the probes come from the pod's node, which OVN-Kubernetes and OpenShift SDN always admit, so 8080 needs no rule there (a CNI that filters node traffic needs the node CIDR allowed to 8080). The only Service is `jingles-controller-internal` for the sandbox API.
+- **Control issue.** Read anonymously, so the controller's token is never sent with it; only comments by my login count, each once, and `/rereview` only reaches watched repos. Anyone can read the issue, so commands carry nothing private.
+- **PR board.** Built in GitHub Actions from public data with the workflow's own token; nothing on the cluster feeds it, so it can't leak drafts, costs, transcripts, or hostnames.
 - **Secrets** (`jingles-github`, `jingles-github-read`, `jingles-litellm`, `jingles-slack`) live in `jchen` namespace Secrets. The controller has all but the read-only token; agent Jobs get the read-only GitHub token (agent container) and LiteLLM (the llm-proxy sidecar only); sandbox and deps Jobs get none.
 
 ## 9. Configuration (sketch)
@@ -550,8 +563,8 @@ llm:
 
 review:
   trigger: review-requested      # plus my own PRs
-  posting:                       # the controller posts either way; agents never do
-    others_prs: manual           # draft on the status page, I click Post
+  posting:                       # the controller writes to GitHub either way; agents never do
+    others_prs: manual           # my pending review on the PR; I submit it on GitHub
     my_prs: manual               # v0; auto with the fixer loop (v2)
   include_team_requests: true
   stale_after: 48h
@@ -584,9 +597,8 @@ slack:
   team_channel: "#<channel>"
   quiet_hours: "20:00-08:00"
 
-status_page:
-  enabled: true
-  allowed_users: [your-openshift-username]   # `oc whoami`
+control:
+  issue: "jgchn/jingles#1"       # CONTROL_ISSUE; my /pause, /resume, /digest, /rereview comments
 
 team: {}                         # roster, to be filled in together later
 
@@ -595,6 +607,8 @@ cluster:                         # deployment wiring; most of it comes from depl
   claude_config_repo: https://github.com/jgchn/jingles  # public; its config/agents/ is synced
   claude_config_ref: main        # CLAUDE_CONFIG_REF
   claude_config_sync: 5m
+  health_port: 8080              # /healthz for the kubelet probes; nothing else
+  sandbox_api_port: 8081         # agent pods only
 ```
 
 Deploy-only values (image, StorageClass, secrets, the LiteLLM address, and `DEPS_EGRESS_CIDRS` for the deps Job egress) live in `deploy/jingles.env` (deploy/README.md).
@@ -603,10 +617,10 @@ Deploy-only values (image, StorageClass, secrets, the LiteLLM address, and `DEPS
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| v0: shadow + Slack bot | Controller, poller, state machine, per-PR agent Jobs, test sandbox, LiteLLM wiring with configurable models, basic status page. Slack bot: webhook (5.6) or app connection, failure alerts, the 8 AM daily digest (review requests, new PRs and issues with summaries, gone quiet), and `/pr status`, `/pr pause`, `/pr resume`, `/pr digest` in app mode (status page buttons in either mode). Reviews are saved as drafts (`manual` mode for all PRs; the controller posts, agents only hold a read-only token) with the status page Drafts tab and **Post review** / **Discard** / **Re-review** buttons, including inline comments. Nothing reaches GitHub unless I click Post. | A week of runs; most drafts posted with few dropped comments; digest useful without tweaks; cost per run measured; sandbox verified to have no secrets or egress. |
-| v1: team message + optional auto-posting | Team message with Slack tags and Post button (needs the roster). Switch repos or PR types to `auto` posting where the drafts have proven reliable. | A week where I'd have posted nearly every draft unchanged. |
+| v0: shadow + Slack bot | Controller, poller, state machine, per-PR agent Jobs, test sandbox, LiteLLM wiring with configurable models. Slack bot: webhook (5.6) or app connection, failure alerts, the 8 AM daily digest (status line, review requests, new PRs and issues with summaries, gone quiet, drafts waiting on GitHub), and `/pr status`, `/pr pause`, `/pr resume`, `/pr digest` in app mode; control issue commands in either mode. Reviews become my pending reviews on GitHub (`manual` mode for all PRs; agents only hold a read-only token), which I edit and submit or delete there. Nothing is visible to anyone else until I submit. The public PR board on GitHub Pages. | A week of runs; most pending reviews submitted with few deleted comments; digest useful without tweaks; cost per run measured; sandbox verified to have no secrets or egress. |
+| v1: team message + optional auto-posting | Team message with Slack tags and Post button (needs the roster). Switch repos or PR types to `auto` posting where the drafts have proven reliable. | A week where I submitted nearly every pending review unchanged. |
 | v2: fixer | Updated `pr-fixer.md`; fixer loop on my PRs covering review feedback, CI failures, and merge conflicts; ready/blocked pings; round cap. | Two or three of my PRs go from draft to ready with no manual fixes. |
-| v3: interactive | Remaining `/pr` commands, Review this button, full status page, Friday weekly summary, review quality feedback loop. | As needed. |
+| v3: interactive | Remaining `/pr` commands, Review this button, Friday weekly summary, review quality feedback loop. | As needed. |
 
 The Slack webhook URL (section 5.6), or in app mode the tokens and member ID (section 5.5), are needed before v0 can go live; everything else in v0 can be built without them.
 

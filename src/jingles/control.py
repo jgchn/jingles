@@ -1,0 +1,102 @@
+"""Commands from comments on the control issue (DESIGN.md 5.4).
+
+Every poll cycle the controller reads control.issue's comments anonymously (a public
+repo, so no token) and acts on new ones that I wrote, one command per comment, first line
+only: /pause, /resume, /digest (on demand, so the scheduled window doesn't move), and
+/rereview <PR url> (watched repos only). Each is confirmed through the Chime sender.
+Anything else, and anything from anyone else, is ignored silently.
+
+The id of the last comment looked at is kept in kv, so a restart never replays one. On
+the very first poll, existing comments only set that mark.
+"""
+
+import logging
+import re
+import sqlite3
+from collections.abc import Callable
+from datetime import datetime
+
+from jingles import db
+from jingles.config import Config
+from jingles.github import GitHubClient
+from jingles.types import IssueComment, Launcher, RunKind, RunRequest, Trigger
+
+log = logging.getLogger(__name__)
+
+_PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?")
+Notify = Callable[[str], None]  # DMs me through the Chime sender
+
+
+class ControlIssue:
+    def __init__(
+        self,
+        cfg: Config,
+        github: GitHubClient,
+        launcher: Launcher,
+        notify: Notify,
+        send_digest_now: Callable[[], None],
+    ) -> None:
+        """github is an anonymous client (GitHubClient(None, ...)) with its own httpx client,
+        so the control issue never sees the controller's token."""
+        self._cfg = cfg
+        self._github = github
+        self._launcher = launcher
+        self._notify = notify
+        self._send_digest_now = send_digest_now
+
+    def poll_once(self, conn: sqlite3.Connection, now: datetime) -> None:
+        """Handle my new comments on the control issue, oldest first."""
+        issue = self._cfg.control.repo_and_number
+        if issue is None:
+            return
+        comments = sorted(self._github.list_issue_comments(*issue), key=lambda c: c.id)
+        last = db.get_kv(conn, db.KV_CONTROL_LAST_COMMENT)
+        if last is None:  # first poll: don't replay history
+            db.set_kv(conn, db.KV_CONTROL_LAST_COMMENT, str(comments[-1].id if comments else 0))
+            return
+        for c in comments:
+            if c.id <= int(last):
+                continue
+            # Mark it first, so a command that fails is logged by the poller, not retried.
+            db.set_kv(conn, db.KV_CONTROL_LAST_COMMENT, str(c.id))
+            if c.author.lower() == self._cfg.owner.lower():
+                self._handle(conn, c)
+
+    def _handle(self, conn: sqlite3.Connection, c: IssueComment) -> None:
+        words = (c.body.strip().splitlines() or [""])[0].split()
+        cmd, args = (words[0], words[1:]) if words else ("", [])
+        link = f"your comment on {c.html_url}"
+        if cmd == "/pause":
+            db.set_paused(conn, True)
+            self._notify(f"Paused by {link}. Running Jobs will finish.")
+        elif cmd == "/resume":
+            db.set_paused(conn, False)
+            self._notify(f"Resumed by {link}.")
+        elif cmd == "/digest":
+            self._send_digest_now()
+            self._notify(f"Digest sent for {link}.")
+        elif cmd == "/rereview" and len(args) == 1:
+            self._notify(self._rereview(conn, args[0], link))
+
+    def _rereview(self, conn: sqlite3.Connection, url: str, link: str) -> str:
+        m = _PR_URL.fullmatch(url)
+        if not m:
+            return f"Not a PR URL, so no re-review for {link}."
+        watched = {r.lower(): r for r in self._cfg.repos}
+        repo, number = watched.get(m[1].lower()), int(m[2])
+        if repo is None:
+            return f"{m[1]} isn't watched, so no re-review for {link}."
+        pr = db.get_pr(conn, repo, number)
+        if pr is None or pr.gh_state != "open":
+            return f"{repo}#{number} isn't an open PR I track, so no re-review for {link}."
+        self._launcher.enqueue(
+            RunRequest(
+                pr.repo,
+                pr.number,
+                RunKind.REVIEWER,
+                Trigger.MANUAL,
+                pr.head_sha,
+                self._cfg.posting_mode(pr.author),
+            )
+        )
+        return f"Re-review of {pr.repo}#{pr.number} queued by {link}."

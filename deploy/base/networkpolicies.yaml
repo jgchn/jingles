@@ -92,10 +92,11 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
 ---
-# Controller: the status page only through the oauth-proxy (4180) from the OpenShift router,
-# and the sandbox API (8081) only from agent pods. Nothing may reach 8080 directly, since it
-# trusts X-Forwarded-User from the proxy. Kubelet probes are not subject to NetworkPolicy.
-# Egress is not restricted: the controller talks to GitHub, Slack, LiteLLM and the API server.
+# Controller: only the sandbox API (8081), and only from agent pods. The kubelet probes on
+# 8080 come from the pod's own node, which OVN-Kubernetes and OpenShift SDN always admit,
+# so they need no rule; on a CNI that applies policies to node traffic, allow the node CIDR
+# to 8080 (deploy/README.md). Egress is not restricted: the controller talks to GitHub,
+# Slack, LiteLLM and the API server.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -107,15 +108,6 @@ spec:
       jingles.io/role: controller
   policyTypes: ["Ingress"]
   ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              policy-group.network.openshift.io/ingress: ""
-        - namespaceSelector:
-            matchLabels:
-              network.openshift.io/policy-group: ingress
-      ports:
-        - { protocol: TCP, port: 4180 }
     - from:
         - podSelector:
             matchLabels:

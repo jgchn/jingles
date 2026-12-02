@@ -16,11 +16,13 @@ import httpx
 from jingles.types import (
     CheckRun,
     DraftComment,
+    IssueComment,
     IssueSnapshot,
     Mergeable,
     PRActivity,
     PRListItem,
     PRSnapshot,
+    Review,
     ReviewRequestEvent,
     is_agent_comment,
 )
@@ -54,18 +56,23 @@ class _Cached:
 class GitHubClient:
     def __init__(
         self,
-        token: str,
+        token: str | None,
         *,
         owner: str,
         base_url: str = API_URL,
         http: httpx.Client | None = None,
+        max_wait_s: float = _MAX_WAIT_S,
     ):
         """owner is the login the agents post as (Config.owner): only its marked comments
-        count as agent activity. http is injectable so tests can pass
-        httpx.Client(transport=httpx.MockTransport(...))."""
+        count as agent activity. token=None makes an anonymous client (public data only,
+        no Authorization header). Rate-limit waits longer than max_wait_s fail the call.
+        http is injectable so tests can pass httpx.Client(transport=httpx.MockTransport(...))."""
         self._owner = owner
         self._base = base_url.rstrip("/")
-        self._auth = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
+        self._auth = {"X-GitHub-Api-Version": "2022-11-28"}
+        if token is not None:
+            self._auth["Authorization"] = f"Bearer {token}"
+        self._max_wait_s = max_wait_s
         self._owns_http = http is None
         self._http = http or httpx.Client(timeout=30)
         self._cache: dict[tuple[str, str], _Cached] = {}
@@ -219,6 +226,68 @@ class GitHubClient:
                 return r.get("html_url") or f"https://github.com/{repo}/pull/{number}"
         return None
 
+    def my_pending_review(self, repo: str, number: int) -> Review | None:
+        """My unsubmitted review on the PR (GitHub lists it only to its author)."""
+        reviews = self._paginate(f"/repos/{repo}/pulls/{number}/reviews", {"per_page": 100})
+        return next(
+            (
+                _review(r)
+                for r in reviews
+                if r.get("state") == "PENDING" and _author(r).lower() == self._owner.lower()
+            ),
+            None,
+        )
+
+    def create_pending_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> Review:
+        """POST .../reviews without an event: the review stays PENDING, visible only to me,
+        until I submit it on GitHub."""
+        payload = {
+            "commit_id": commit_id,
+            "body": body,
+            "comments": [c.to_dict() for c in comments],
+        }
+        resp = self._send("POST", self._url(f"/repos/{repo}/pulls/{number}/reviews"), json=payload)
+        _raise_for_status(resp)
+        return _review(resp.json())
+
+    def get_review(self, repo: str, number: int, review_id: int) -> Review | None:
+        try:
+            body, _ = self._get(f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
+        except GitHubError as e:
+            if e.status == 404:
+                return None
+            raise
+        return _review(body)
+
+    def delete_pending_review(self, repo: str, number: int, review_id: int) -> None:
+        url = self._url(f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
+        resp = self._send("DELETE", url)
+        if resp.status_code != 404:
+            _raise_for_status(resp)
+
+    def list_review_comments(self, repo: str, number: int, review_id: int) -> list[DraftComment]:
+        path = f"/repos/{repo}/pulls/{number}/reviews/{review_id}/comments"
+        return [
+            DraftComment(
+                path=c["path"],
+                body=c.get("body") or "",
+                line=c.get("line") or c.get("original_line"),
+                side=c.get("side"),
+                start_line=c.get("start_line") or c.get("original_start_line"),
+                position=c.get("position") or c.get("original_position"),
+            )
+            for c in self._paginate(path, {"per_page": 100})
+        ]
+
+    def list_issue_comments(self, repo: str, number: int) -> list[IssueComment]:
+        """GET /repos/{repo}/issues/{number}/comments, all pages, oldest first."""
+        comments = self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100})
+        return [
+            IssueComment(c["id"], _author(c), c.get("body") or "", c["html_url"]) for c in comments
+        ]
+
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
@@ -271,7 +340,7 @@ class GitHubClient:
                 continue
             wait = self._rate_limit_wait(resp)
             if wait is not None:
-                if last or wait > _MAX_WAIT_S:
+                if last or wait > self._max_wait_s:
                     raise GitHubError(f"rate limited on {url}", resp.status_code)
                 self._sleep(wait)
             elif resp.status_code >= 500 and method == "GET" and not last:
@@ -319,6 +388,16 @@ def _login(user: dict[str, Any] | None) -> str:
 
 def _author(item: dict[str, Any]) -> str:
     return _login(item.get("user"))
+
+
+def _review(r: dict[str, Any]) -> Review:
+    return Review(
+        id=r["id"],
+        author=_author(r),
+        state=r.get("state") or "",
+        body=r.get("body") or "",
+        html_url=r.get("html_url") or "",
+    )
 
 
 def _activity(

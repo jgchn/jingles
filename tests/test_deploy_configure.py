@@ -24,7 +24,6 @@ SECRETS = {
     "SLACK_BOT_TOKEN": "xoxb-dummy-SECRET3",
     "SLACK_APP_TOKEN": "xapp-dummy-SECRET4",
     "SLACK_WEBHOOK_URL": "https://hooks.slack.com/triggers/T0TEST/1/dummySECRET6",
-    "OAUTH_PROXY_COOKIE_SECRET": "abcdefghijklmnopqrstuvwxyzSECRET",
 }
 VALUES = {
     **SECRETS,
@@ -39,8 +38,7 @@ VALUES = {
     "STORAGE_CLASS": "rwx-test",
     "SLACK_DM_USER": "U123",
     "SLACK_TEAM_CHANNEL": "#team",
-    "STATUS_PAGE_HOST": "jingles.apps.test",
-    "ALLOWED_USER": "me",
+    "CONTROL_ISSUE": "someone/control#7",
 }
 
 
@@ -100,7 +98,6 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     for name, key, value in [
         ("jingles-github", "GITHUB_TOKEN", SECRETS["GITHUB_TOKEN"]),
         ("jingles-github-read", "GITHUB_READ_TOKEN", SECRETS["GITHUB_READ_TOKEN"]),
-        ("jingles-oauth-proxy", "session_secret", SECRETS["OAUTH_PROXY_COOKIE_SECRET"]),
     ]:
         assert _secret(docs, name)[key] == value
     # Webhook mode is the default: the Slack Secret holds only the webhook URL.
@@ -109,7 +106,7 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     assert all(p.stat().st_mode & 0o077 == 0 for p in secret_paths)
     config = yaml.safe_load(docs[("ConfigMap", "jingles-config")]["data"]["config.yaml"])
     assert config["cluster"]["image"] == VALUES["IMAGE"] and config["namespace"] == "other-ns"
-    assert config["status_page"]["allowed_users"] == ["me"]
+    assert "status_page" not in config and config["control"]["issue"] == "someone/control#7"
     assert config["llm"]["litellm_aliases"] == {"claude-opus-5-5": "opus-proxy"}
     assert config["cluster"]["claude_config_ref"] == "stable"
     assert config["cluster"]["claude_config_repo"] == "https://github.com/jgchn/jingles"  # default
@@ -135,15 +132,36 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
     )
     pod = docs[("Deployment", "jingles-controller")]["spec"]["template"]["spec"]
     assert pod["containers"][0]["image"] == VALUES["IMAGE"]
+    assert len(pod["containers"]) == 1  # no sidecar
     for probe in ("livenessProbe", "readinessProbe"):
-        assert pod["containers"][0][probe]["httpGet"] == {"path": "/healthz", "port": 4180}
+        assert pod["containers"][0][probe]["httpGet"] == {"path": "/healthz", "port": "health"}
+    ports = {p["name"]: p["containerPort"] for p in pod["containers"][0]["ports"]}
+    assert ports == {"health": 8080, "sandbox-api": 8081}
+    # Nothing is routed: one internal Service, the sandbox API, open only to agent pods.
+    assert not any(k == "Route" for k, _ in docs)
+    assert [n for k, n in docs if k == "Service"] == ["jingles-controller-internal"]
+    assert not any(n == "jingles-oauth-proxy" for _, n in docs)
+    ingress = docs[("NetworkPolicy", "jingles-controller-ingress")]["spec"]["ingress"]
+    assert ingress == [
+        {
+            "from": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "jingles",
+                            "jingles.io/role": "agent",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8081}],
+        }
+    ]
     controller_env = {e["name"]: e for e in pod["containers"][0]["env"]}
     assert "GITHUB_TOKEN" in controller_env and "GITHUB_READ_TOKEN" not in controller_env
     for key in ("SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):  # either mode works
         ref = controller_env[key]["valueFrom"]["secretKeyRef"]
         assert ref == {"name": "jingles-slack", "key": key, "optional": True}
-    assert '"namespace":"other-ns"' in pod["containers"][1]["args"][5]
-    assert docs[("Route", "jingles")]["spec"]["host"] == "jingles.apps.test"
     binding = next(d for (k, _), d in docs.items() if k == "RoleBinding")
     assert binding["subjects"][0]["namespace"] == "other-ns"
     verify = subprocess.run(
@@ -221,15 +239,31 @@ def test_unknown_slack_mode_fails(deploy: Path) -> None:
 def test_missing_and_placeholder_values_fail_clearly(deploy: Path) -> None:
     env = (deploy / "jingles.env").read_text()
     env = env.replace(f"LITELLM_KEY={SECRETS['LITELLM_KEY']}", "LITELLM_KEY=REPLACE_ME")
-    env = env.replace("STATUS_PAGE_HOST=jingles.apps.test\n", "")
+    env = env.replace("LITELLM_IP=10.1.2.3\n", "")
     (deploy / "jingles.env").write_text(env)
     proc = _run(deploy)
     assert proc.returncode != 0
-    assert "LITELLM_KEY" in proc.stderr and "STATUS_PAGE_HOST" in proc.stderr
+    assert "LITELLM_KEY" in proc.stderr and "LITELLM_IP" in proc.stderr
     assert "GITHUB_TOKEN" not in proc.stderr
     assert not (deploy / "generated").exists()
     for secret in SECRETS.values():
         assert secret not in proc.stdout + proc.stderr
+
+
+def test_status_page_keys_are_ignored_and_control_issue_can_be_disabled(deploy: Path) -> None:
+    _set(deploy, STATUS_PAGE_HOST="x.apps.test", OAUTH_PROXY_COOKIE_SECRET="s" * 32)
+    _set(deploy, CONTROL_ISSUE="")
+    proc = _run(deploy)
+    assert proc.returncode == 0, proc.stderr
+    assert "ignoring STATUS_PAGE_HOST" in proc.stderr and "s" * 32 not in proc.stderr
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["control"]["issue"] == ""
+
+
+def test_bad_control_issue_fails(deploy: Path) -> None:
+    _set(deploy, CONTROL_ISSUE="https://github.com/jgchn/jingles/issues/1")
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "CONTROL_ISSUE must be owner/repo#number" in proc.stderr
 
 
 def test_unknown_key_fails(deploy: Path) -> None:
@@ -287,7 +321,7 @@ def test_image_digest_renders(deploy: Path) -> None:
         check=True,
     ).stdout
     docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(built)}
-    (controller, _) = docs[("Deployment", "jingles-controller")]["spec"]["template"]["spec"][
+    (controller,) = docs[("Deployment", "jingles-controller")]["spec"]["template"]["spec"][
         "containers"
     ]
     assert controller["image"] == f"registry.test:5000/team/jingles@{DIGEST}"

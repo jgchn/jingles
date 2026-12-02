@@ -1,10 +1,11 @@
 """Daily digest (owner: chime). DESIGN.md 5.2; v0 has no team message section.
 
-Sections: Needs your review (review_requested_ever, not mine, open), Your PRs (mine,
+A status line (paused or running, active and queued runs, today's spend vs budget), then
+sections: Needs your review (review_requested_ever, not mine, open), Your PRs (mine,
 open), New PRs since the window start (created_at >= since, neither of the above), New
-issues (db.list_issues_created_since), Gone quiet (DORMANT), plus "N reviews waiting
-to post" (db.count_pending_drafts) linking to {status_page.url}/drafts. Snoozed PRs
-are left out. Agent review text comes from the PR's latest finished run.
+issues (db.list_issues_created_since), Gone quiet (DORMANT), and Drafts waiting on
+GitHub (live drafts, linked to their PRs; "waiting" when my own pending review is in the
+way). Snoozed PRs are left out. Agent review text comes from the PR's latest finished run.
 
 A DORMANT PR is listed only under Gone quiet, so no PR appears twice. Empty sections
 are omitted. PRs over limits.max_pr_lines that weren't reviewed say "too large, skipped".
@@ -16,7 +17,7 @@ mode) get the same sections as one text with *bold* headers and raw URLs.
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from jingles import db
@@ -25,11 +26,25 @@ from jingles.chime.sender import Sender
 from jingles.chime.summaries import summarize_issue, summarize_pr
 from jingles.config import Config
 from jingles.db import PRRecord, RunRecord
-from jingles.types import AlertFn, AlertKind, IssueSnapshot, Outcome, PRState, RunStatus
+from jingles.types import (
+    AlertFn,
+    AlertKind,
+    Draft,
+    DraftStatus,
+    IssueSnapshot,
+    Outcome,
+    PRState,
+    RunStatus,
+)
 
 log = logging.getLogger(__name__)
 
 SECTION_CHAR_LIMIT = 2900  # Slack caps section text at 3000 chars
+DRAFT_TEXT = {
+    DraftStatus.ON_GITHUB: "Pending review, ready to submit.",
+    DraftStatus.WAITING: "Waiting: you have your own pending review.",
+    DraftStatus.PENDING: "Not on GitHub yet, retrying.",
+}
 OUTCOME_TEXT = {
     Outcome.CONTINUE: "Continue",
     Outcome.READY: "Ready to merge",
@@ -49,6 +64,19 @@ class DigestMessage:
 def window_start(conn: sqlite3.Connection, cfg: Config, now: datetime) -> datetime:
     """db KV_LAST_DIGEST_AT, or 24h before now if no scheduled digest ran yet."""
     return db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) or now - timedelta(hours=24)
+
+
+def status_line(conn: sqlite3.Connection, cfg: Config, now: datetime) -> str:
+    """Paused or running, active and queued runs, and today's spend vs the daily budget."""
+    running = len(db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=10_000))
+    queued = len(db.list_runs(conn, statuses=[RunStatus.QUEUED], limit=10_000))
+    midnight = datetime.combine(now.astimezone(cfg.tz).date(), time(0), tzinfo=cfg.tz)
+    spend = db.spend_since(conn, midnight)
+    state = "Paused" if db.is_paused(conn) else "Running"
+    return (
+        f"{state}: {running} active, {queued} queued runs;"
+        f" ${spend:.2f} of ${cfg.limits.daily_budget_usd:.2f} spent today."
+    )
 
 
 def build_digest(
@@ -89,9 +117,10 @@ def build_digest(
         (f"New PRs {when}", [ctx.new_pr_line(p) for p in _oldest_first(new)]),
         (f"New issues {when}", [ctx.issue_line(i) for i in issues]),
         ("Gone quiet", [ctx.quiet_line(p) for p in _oldest_first(quiet)]),
+        ("Drafts waiting on GitHub", [ctx.draft_line(d) for d in _waiting_drafts(conn)]),
     ]
     render = _render_plain if plain else _render
-    return render(cfg, now, sections, db.count_pending_drafts(conn))
+    return render(cfg, now, status_line(conn, cfg, now), sections)
 
 
 def send_digest(
@@ -122,7 +151,7 @@ def deliver_digest(
     scheduled: bool,
     alert: AlertFn | None = None,
 ) -> None:
-    """send_digest on its own connection, for the scheduler, /pr digest, and the status page."""
+    """send_digest on its own connection, for the scheduler, /pr digest, and /digest."""
     conn = db.connect(db_path)
     try:
         send_digest(conn, cfg, llm, sender, now, scheduled=scheduled, alert=alert)
@@ -204,6 +233,13 @@ class _Ctx:
             text += f", last verdict {OUTCOME_TEXT.get(run.outcome, run.outcome.value)}"
         return _bullet(self.pr_link(pr), _esc(text) + ".")
 
+    def draft_line(self, draft: Draft) -> str:
+        pr = db.get_pr(self.conn, draft.repo, draft.number)
+        url = pr.url if pr else f"https://github.com/{draft.repo}/pull/{draft.number}"
+        link = self.link(url, f"{_short(draft.repo)}#{draft.number}")
+        title = _esc(_sentence(pr.title)) if pr else ""
+        return _bullet(link, title, DRAFT_TEXT[draft.status])
+
     def pr_link(self, pr: PRRecord) -> str:
         return self.link(pr.url, f"{_short(pr.repo)}#{pr.number}")
 
@@ -214,41 +250,29 @@ def _header(cfg: Config, now: datetime) -> str:
     return f"{greeting} Repo update for {local:%a %b} {local.day}"
 
 
-def _drafts_label(drafts: int) -> str:
-    return f"{drafts} {'review' if drafts == 1 else 'reviews'} waiting to post"
-
-
 def _render(
-    cfg: Config, now: datetime, sections: list[tuple[str, list[str]]], drafts: int
+    cfg: Config, now: datetime, status: str, sections: list[tuple[str, list[str]]]
 ) -> DigestMessage:
     header = _header(cfg, now)
-    blocks: list[dict] = [_mrkdwn(f"*{header}*")]
+    blocks: list[dict] = [_mrkdwn(f"*{header}*"), _mrkdwn(status)]
     counts = []
     for title, lines in sections:
         if not lines:
             continue
         counts.append(f"{title} ({len(lines)})")
         blocks += [_mrkdwn(chunk) for chunk in _chunks(f"*{title}* ({len(lines)})", lines)]
-    if drafts:
-        label = _drafts_label(drafts)
-        url = cfg.status_page.url.rstrip("/")
-        blocks.append(_mrkdwn(f"<{url}/drafts|{label}>" if url else label))
-        counts.append(label)
-    if len(blocks) == 1:
+    if not counts:
         blocks.append(_mrkdwn("Nothing new today."))
     text = f"{header}: {', '.join(counts)}" if counts else f"{header}: nothing new"
     return DigestMessage(text=text, blocks=blocks)
 
 
 def _render_plain(
-    cfg: Config, now: datetime, sections: list[tuple[str, list[str]]], drafts: int
+    cfg: Config, now: datetime, status: str, sections: list[tuple[str, list[str]]]
 ) -> DigestMessage:
     """The same digest as one mrkdwn text; the sender splits it if it's long."""
-    paras = [f"*{_header(cfg, now)}*"]
+    paras = [f"*{_header(cfg, now)}*\n{status}"]
     paras += ["\n".join([f"*{t}* ({len(lines)})", *lines]) for t, lines in sections if lines]
-    if drafts:
-        url = cfg.status_page.url.rstrip("/")
-        paras.append(f"{_drafts_label(drafts)}: {url}/drafts" if url else _drafts_label(drafts))
     if len(paras) == 1:
         paras.append("Nothing new today.")
     return DigestMessage(text="\n\n".join(paras), blocks=[])
@@ -267,6 +291,11 @@ def _chunks(title: str, lines: list[str]) -> list[str]:
 
 
 # --- helpers -------------------------------------------------------------------------
+
+
+def _waiting_drafts(conn: sqlite3.Connection) -> list[Draft]:
+    live = (DraftStatus.ON_GITHUB, DraftStatus.WAITING, DraftStatus.PENDING)
+    return sorted(db.list_drafts(conn, live), key=lambda d: d.id)
 
 
 def _latest_finished(conn: sqlite3.Connection, pr: PRRecord) -> RunRecord | None:

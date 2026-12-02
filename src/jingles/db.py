@@ -9,6 +9,7 @@ Conventions every caller relies on:
 import json
 import secrets
 import sqlite3
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
 from enum import Enum
@@ -32,7 +33,7 @@ from jingles.types import (
     Trigger,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -98,10 +99,11 @@ CREATE TABLE IF NOT EXISTS drafts (
     commit_id TEXT NOT NULL,
     body TEXT NOT NULL,
     comments_json TEXT NOT NULL,         -- JSON list of DraftComment.to_dict()
-    status TEXT NOT NULL,                -- pending | posting | posted | discarded | superseded
+    status TEXT NOT NULL,                -- types.DraftStatus
     created_at TEXT NOT NULL,
     posted_review_url TEXT,
-    posted_at TEXT
+    posted_at TEXT,
+    review_id INTEGER                    -- the GitHub review it became (manual: pending first)
 );
 CREATE INDEX IF NOT EXISTS drafts_by_status ON drafts (status, id);
 
@@ -114,8 +116,8 @@ CREATE TABLE IF NOT EXISTS finding_feedback (
     path TEXT,
     line INTEGER,
     finding TEXT NOT NULL,               -- the comment body the signal is about
-    signal TEXT NOT NULL,                -- good | bad
-    source TEXT NOT NULL,                -- dropped_comment | status_page | github_reaction | thread
+    signal TEXT NOT NULL,                -- good | bad | edited
+    source TEXT NOT NULL,                -- pending_review | github_reaction | thread
     created_at TEXT NOT NULL
 );
 
@@ -156,6 +158,7 @@ KV_PAUSED = "paused"  # "1" while /pr pause is in effect
 KV_LAST_DIGEST_AT = "last_scheduled_digest_at"  # only the scheduled digest advances it
 KV_TEAMS_REFRESHED_AT = "teams_refreshed_at"
 KV_COST_UNKNOWN_ALERTED_ON = "cost_unknown_alerted_on"  # local date of the last alert
+KV_CONTROL_LAST_COMMENT = "control_last_comment_id"  # last control issue comment handled
 
 
 def alert_kv_key(kind: AlertKind) -> str:
@@ -228,8 +231,9 @@ class RunRecord:
         return f"https://github.com/{self.repo}/pull/{self.number}"
 
 
-Signal = Literal["good", "bad"]
-FeedbackSource = Literal["dropped_comment", "status_page", "github_reaction", "thread"]
+Signal = Literal["good", "bad", "edited"]
+# pending_review: I deleted (bad) or edited (edited) an agent comment before submitting.
+FeedbackSource = Literal["pending_review", "github_reaction", "thread"]
 
 
 @dataclass(frozen=True)
@@ -306,6 +310,7 @@ def _draft_from_row(row: sqlite3.Row) -> Draft:
         created_at=_convert(datetime, row["created_at"]),
         posted_review_url=row["posted_review_url"],
         posted_at=_convert(datetime, row["posted_at"]),
+        review_id=row["review_id"],
     )
 
 
@@ -332,6 +337,9 @@ def connect(path: str | Path) -> sqlite3.Connection:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
         if "config_sha" not in columns:  # added in schema version 2
             conn.execute("ALTER TABLE runs ADD COLUMN config_sha TEXT")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(drafts)")}
+        if "review_id" not in columns:  # added in schema version 3
+            conn.execute("ALTER TABLE drafts ADD COLUMN review_id INTEGER")
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn
 
@@ -540,7 +548,9 @@ def create_draft(
     payload: ReviewPayload,
     now: datetime,
 ) -> int:
-    """Save a pending draft and mark older pending drafts on the same PR superseded."""
+    """Save a pending draft and mark older drafts on the same PR that never reached GitHub
+    (pending or waiting) superseded. One already on GitHub is superseded when posting
+    deletes its pending review."""
     with conn:
         return _insert_draft(conn, run_id, repo, number, payload, now)
 
@@ -555,8 +565,14 @@ def _insert_draft(
 ) -> int:
     """create_draft without the commit, for use inside a caller's transaction."""
     conn.execute(
-        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status=?",
-        (DraftStatus.SUPERSEDED.value, repo, number, DraftStatus.PENDING.value),
+        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status IN (?,?)",
+        (
+            DraftStatus.SUPERSEDED.value,
+            repo,
+            number,
+            DraftStatus.PENDING.value,
+            DraftStatus.WAITING.value,
+        ),
     )
     cur = conn.execute(
         "INSERT INTO drafts (run_id, repo, number, commit_id, body, comments_json, status,"
@@ -580,17 +596,23 @@ def get_draft(conn: sqlite3.Connection, draft_id: int) -> Draft | None:
     return _draft_from_row(row) if row else None
 
 
+def get_draft_by_review_id(conn: sqlite3.Connection, review_id: int) -> Draft | None:
+    row = conn.execute("SELECT * FROM drafts WHERE review_id=?", (review_id,)).fetchone()
+    return _draft_from_row(row) if row else None
+
+
 def list_drafts(
     conn: sqlite3.Connection,
-    status: DraftStatus | None = DraftStatus.PENDING,
+    status: DraftStatus | Collection[DraftStatus] | None = DraftStatus.PENDING,
     repo: str | None = None,
     number: int | None = None,
 ) -> list[Draft]:
-    """Drafts newest first; status=None returns every status."""
+    """Drafts newest first, in one status or any of several; status=None returns all."""
     where, args = ["1=1"], []
     if status:
-        where.append("status=?")
-        args.append(status.value)
+        statuses = [status] if isinstance(status, DraftStatus) else list(status)
+        where.append(f"status IN ({','.join('?' * len(statuses))})")
+        args += [s.value for s in statuses]
     if repo:
         where.append("repo=?")
         args.append(repo)
@@ -602,27 +624,72 @@ def list_drafts(
 
 
 def _move_draft(
-    conn: sqlite3.Connection, draft_id: int, src: DraftStatus, dst: DraftStatus, **cols: Any
+    conn: sqlite3.Connection,
+    draft_id: int,
+    src: DraftStatus | tuple[DraftStatus, ...],
+    dst: DraftStatus,
+    **cols: Any,
 ) -> bool:
     """Set status dst (and cols) only if the draft is in src; True if it was.
 
     The WHERE on status makes every draft transition atomic across threads and processes.
     """
+    srcs = (src,) if isinstance(src, DraftStatus) else src
     sets = ",".join(["status=?", *(f"{k}=?" for k in cols)])
-    args = [dst.value, *(_to_db(v) for v in cols.values()), draft_id, src.value]
+    args = [dst.value, *(_to_db(v) for v in cols.values()), draft_id, *(s.value for s in srcs)]
+    sql = f"UPDATE drafts SET {sets} WHERE id=? AND status IN ({','.join('?' * len(srcs))})"
     with conn:
-        cur = conn.execute(f"UPDATE drafts SET {sets} WHERE id=? AND status=?", args)
+        cur = conn.execute(sql, args)
     return cur.rowcount == 1
 
 
 def claim_draft_for_posting(conn: sqlite3.Connection, draft_id: int) -> bool:
-    """pending -> posting. Only the caller that gets True may call GitHub."""
-    return _move_draft(conn, draft_id, DraftStatus.PENDING, DraftStatus.POSTING)
+    """pending or waiting -> posting. Only the caller that gets True may call GitHub."""
+    return _move_draft(
+        conn, draft_id, (DraftStatus.PENDING, DraftStatus.WAITING), DraftStatus.POSTING
+    )
 
 
 def release_draft(conn: sqlite3.Connection, draft_id: int) -> bool:
-    """posting -> pending, after GitHub rejected the review."""
+    """posting -> pending, after a failed attempt; the next poll retries it."""
     return _move_draft(conn, draft_id, DraftStatus.POSTING, DraftStatus.PENDING)
+
+
+def mark_draft_waiting(conn: sqlite3.Connection, draft_id: int) -> bool:
+    """posting -> waiting: I have my own pending review on the PR, so it can't go up yet."""
+    return _move_draft(conn, draft_id, DraftStatus.POSTING, DraftStatus.WAITING)
+
+
+def mark_draft_rejected(conn: sqlite3.Connection, draft_id: int) -> bool:
+    """posting -> rejected: GitHub refused the review, so retrying can't help."""
+    return _move_draft(conn, draft_id, DraftStatus.POSTING, DraftStatus.REJECTED)
+
+
+def _sent(review_url: str, body: str, comments: list[DraftComment]) -> dict[str, Any]:
+    return {
+        "posted_review_url": review_url,
+        "body": body,
+        "comments_json": _comments_to_json(comments),
+    }
+
+
+def mark_draft_on_github(
+    conn: sqlite3.Connection,
+    draft_id: int,
+    review_id: int,
+    review_url: str,
+    body: str,
+    comments: list[DraftComment],
+) -> bool:
+    """posting -> on_github: created as my pending review, recording what was sent."""
+    return _move_draft(
+        conn,
+        draft_id,
+        DraftStatus.POSTING,
+        DraftStatus.ON_GITHUB,
+        review_id=review_id,
+        **_sent(review_url, body, comments),
+    )
 
 
 def mark_draft_posted(
@@ -633,27 +700,41 @@ def mark_draft_posted(
     comments: list[DraftComment],
     now: datetime,
 ) -> bool:
-    """posting -> posted, recording what was actually sent (after my edits)."""
+    """posting -> posted (auto mode), recording what was actually sent."""
     return _move_draft(
         conn,
         draft_id,
         DraftStatus.POSTING,
         DraftStatus.POSTED,
-        posted_review_url=review_url,
         posted_at=now,
-        body=body,
-        comments_json=_comments_to_json(comments),
+        **_sent(review_url, body, comments),
     )
 
 
+def mark_draft_submitted(
+    conn: sqlite3.Connection, draft_id: int, review_url: str, now: datetime
+) -> bool:
+    """on_github -> posted: I submitted the pending review."""
+    return _move_draft(
+        conn,
+        draft_id,
+        DraftStatus.ON_GITHUB,
+        DraftStatus.POSTED,
+        posted_review_url=review_url,
+        posted_at=now,
+    )
+
+
+def mark_draft_superseded(conn: sqlite3.Connection, draft_id: int) -> bool:
+    """on_github -> superseded, once a newer draft's posting deleted its pending review."""
+    return _move_draft(conn, draft_id, DraftStatus.ON_GITHUB, DraftStatus.SUPERSEDED)
+
+
 def mark_draft_discarded(conn: sqlite3.Connection, draft_id: int) -> bool:
-    """pending -> discarded; False if the draft was already posted, discarded, or claimed."""
-    return _move_draft(conn, draft_id, DraftStatus.PENDING, DraftStatus.DISCARDED)
-
-
-def count_pending_drafts(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COUNT(*) FROM drafts WHERE status=?", (DraftStatus.PENDING.value,))
-    return row.fetchone()[0]
+    """Any live state but posting -> discarded: I deleted the pending review, or the PR
+    closed. False if the draft is claimed or already final."""
+    live = (DraftStatus.PENDING, DraftStatus.WAITING, DraftStatus.ON_GITHUB)
+    return _move_draft(conn, draft_id, live, DraftStatus.DISCARDED)
 
 
 # --- finding feedback --------------------------------------------------------------

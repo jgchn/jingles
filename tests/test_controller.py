@@ -1,4 +1,5 @@
-"""controller.main wires everything, serves /healthz, and exits cleanly on SIGTERM."""
+"""controller.main wires everything, serves only /healthz and the sandbox API, and exits
+cleanly on SIGTERM."""
 
 import os
 import signal
@@ -28,8 +29,10 @@ WEBHOOK_URL = "https://hooks.slack.com/triggers/T0TEST/1/dummy"
 
 @pytest.mark.parametrize("mode", ["webhook", "app"])
 def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode: str) -> None:
-    web, sandbox = _free_port(), _free_port()
-    cluster = cfg.cluster.model_copy(update={"web_port": web, "sandbox_api_port": sandbox})
+    health_port, sandbox = _free_port(), _free_port()
+    cluster = cfg.cluster.model_copy(
+        update={"health_port": health_port, "sandbox_api_port": sandbox}
+    )
     slack = cfg.slack.model_copy(update={"mode": mode})
     cfg = cfg.model_copy(update={"cluster": cluster, "slack": slack})
     for name in ("GITHUB_TOKEN", "LITELLM_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):
@@ -39,7 +42,13 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
     monkeypatch.setattr(controller.kube_config, "load_incluster_config", lambda: None)
     monkeypatch.setattr(controller.client, "BatchV1Api", FakeBatch)
     monkeypatch.setattr(controller.client, "CoreV1Api", lambda: None)
-    monkeypatch.setattr(controller, "GitHubClient", lambda token, owner: FakeGitHub())
+    clients: list[str | None] = []
+
+    def github_client(token, *, owner, **kwargs):
+        clients.append(token)
+        return FakeGitHub()
+
+    monkeypatch.setattr(controller, "GitHubClient", github_client)
     sender, started = FakeSender(rich=mode == "app"), []
     monkeypatch.setattr(controller, "WebhookSender", lambda url: sender)
     if mode == "webhook":
@@ -56,7 +65,10 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                health.append(httpx.get(f"http://127.0.0.1:{web}/healthz").text)
+                base = f"http://127.0.0.1:{health_port}"
+                health.extend(
+                    [httpx.get(f"{base}/healthz").text, httpx.get(f"{base}/").status_code]
+                )
                 break
             except httpx.TransportError:
                 time.sleep(0.1)
@@ -72,7 +84,8 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
         prober.join()
         for s, h in handlers.items():
             signal.signal(s, h)
-    assert health == ["ok"]
+    assert health == ["ok", 404]  # nothing but /healthz
+    assert clients == ["dummy", None]  # the control issue is read anonymously
     assert not sender.sent  # nothing alerted on a clean start
     assert started == ([1] if mode == "app" else [])  # Socket Mode only in app mode
     assert cfg.cluster.db_path.exists()

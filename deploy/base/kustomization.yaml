@@ -1,6 +1,6 @@
 # Base manifests with defaults and placeholders. Never edited or applied directly:
 # deploy/configure.sh renders deploy/generated/, an overlay that fills in jingles.env
-# (namespace, image, config, LiteLLM egress, Route host, and the Secrets). See ../README.md.
+# (namespace, image, config, LiteLLM egress, and the Secrets). See ../README.md.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: jchen
@@ -17,7 +17,6 @@ resources:
   - pvc.yaml
   - controller.yaml
   - services.yaml
-  - route.yaml
   - networkpolicies.yaml
 
 # The launcher mounts this ConfigMap by its literal name (cluster.config_map), so no hash

@@ -1,0 +1,49 @@
+name: Pages
+
+# The public PR board (DESIGN.md 6.1): scripts/build_pages.py reads public GitHub data and
+# writes one static page. GITHUB_TOKEN only raises the API rate limit. One-time setup:
+# Settings, Pages, Source "GitHub Actions" (deploy/README.md).
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - run: python -m pip install -q "httpx==0.29.0"
+      - run: python scripts/build_pages.py _site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JINGLES_OWNER: jgchn
+          JINGLES_REPOS: inference-sim/inference-sim,inference-sim/accuracy-dashboard,inference-sim/blis-config-search
+          JINGLES_TEAMS: ""  # your teams as org/slug, comma-separated (membership isn't public)
+          JINGLES_TIMEZONE: America/New_York
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

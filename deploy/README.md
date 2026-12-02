@@ -10,16 +10,19 @@ Every deploy detail, secrets included, goes in one file, `deploy/jingles.env`. `
 | `image/constraints.txt` | Exact versions of the jingles package's own deps |
 | `jingles.env.example` | Every deploy value with its meaning; copy to `jingles.env` (gitignored) |
 | `configure.sh` | Renders `jingles.env` into `generated/`; client-side only, never prints secrets, applies nothing |
+| `transcript.sh <run-id>` | Prints a run's transcript from the controller's PVC (`oc exec ... cat`); read-only |
 | `base/` | The manifests with placeholders; the overlay patches them, so leave them alone |
 | `base/serviceaccounts.yaml`, `base/rbac.yaml` | `jingles-controller` (Jobs, pods, pod logs in the namespace) and `jingles-agent` (no permissions, no token) |
 | `base/pvc.yaml` | `jingles-data`, 50Gi RWX |
-| `base/controller.yaml` | Deployment: controller plus oauth-proxy sidecar |
-| `base/services.yaml`, `base/route.yaml` | Status page via the proxy (edge TLS Route); `jingles-controller-internal:8081` for the sandbox API, not routed |
-| `base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, GitHub, LiteLLM, sandbox API. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Controller: 4180 from the router, 8081 from agents |
+| `base/controller.yaml` | Deployment: the controller, one container; `/healthz` on 8080 for the probes, sandbox API on 8081 |
+| `base/services.yaml` | `jingles-controller-internal:8081` for the sandbox API, not routed; the only Service |
+| `base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, GitHub, LiteLLM, sandbox API. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Controller: 8081 from agents only |
 | `verify/` | Jobs that prove sandbox pods have no secrets and no network |
 | `generated/` | Output of `configure.sh` (gitignored); `secrets/` holds real secrets |
 
-Port 8080 (the status page) is never exposed: the controller binds it to 127.0.0.1, so only the oauth-proxy sidecar reaches it, and the kubelet probes go through the proxy's `/healthz` on 4180. The Services publish only 4180 (oauth-proxy) and 8081 (sandbox API), and the NetworkPolicy admits only the router to 4180 and agent pods to 8081.
+Nothing on the cluster accepts inbound traffic except the kubelet probes and the agents' sandbox API: there is no Route, no status page, and no OAuth proxy. Port 8080 serves only `/healthz`; the one Service publishes only 8081, and the ingress NetworkPolicy admits only agent pods to it. The probes come from the pod's own node, which OVN-Kubernetes (the OpenShift 4 default) and OpenShift SDN always admit regardless of NetworkPolicy, so 8080 needs no rule. On a CNI that applies policies to node traffic, the pod won't go Ready; then add an ingress rule to `jingles-controller-ingress` allowing your node CIDR (an `ipBlock`) to TCP 8080.
+
+Drafts live on GitHub as your pending reviews (DESIGN.md 4.6): open the PR's **Files changed** tab, edit or delete the agent's comments, and submit, or delete the pending review to discard it. Pause, resume, an on-demand digest, and re-review are comments on the control issue (`CONTROL_ISSUE`, DESIGN.md 5.4). Run counts and spend are in the digest's status line. A run's transcript: `deploy/transcript.sh <run-id>` (the id is in `/pr status <url>` in app mode, or `oc get jobs` labels).
 
 Only the controller holds the read/write GitHub token (`jingles-github`); it posts every review. Agent pods get the read-only token (`jingles-github-read`), the LiteLLM key (in the `llm-proxy` sidecar only, never the agent container), and subPath mounts of their own worktree, run dir, the repo mirror, and the agent config version the run pinned (`claude-config/<sha>`, synced from this repo's `config/agents/` every 5 minutes; the last two read-only), never the database. Dependency caches are per run (`cache/runs/<run_id>/` on the PVC), written only by that run's deps Job from an `emptyDir` copy of the worktree, and deleted when the run finishes; the shared `cache/go` and `cache/npm` of older versions are unused and can be removed.
 
@@ -30,7 +33,7 @@ oc login ...                  # as yourself
 oc project <namespace>
 ```
 
-Tools: `oc` (or `kubectl`), `podman` (or `docker`), `openssl`, and `make venv` run once.
+Tools: `oc` (or `kubectl`), `podman` (or `docker`), and `make venv` run once.
 
 ## 1. The image
 
@@ -53,7 +56,7 @@ The build compiles golangci-lint from source and takes several minutes the first
 
 Pick `SLACK_MODE` in `jingles.env`.
 
-**Webhook mode** (the default; no app install needed), DESIGN.md 5.6: in Slack, **Workflows**, **New workflow**, start it **From a webhook** with one Text variable `message`, add a step that sends a message to yourself containing that variable, **Publish**, and copy the webhook URL (`https://hooks.slack.com/triggers/...`) into `SLACK_WEBHOOK_URL`. Chime then only sends; pause, resume, and an on-demand digest are buttons on the status page overview.
+**Webhook mode** (the default; no app install needed), DESIGN.md 5.6: in Slack, **Workflows**, **New workflow**, start it **From a webhook** with one Text variable `message`, add a step that sends a message to yourself containing that variable, **Publish**, and copy the webhook URL (`https://hooks.slack.com/triggers/...`) into `SLACK_WEBHOOK_URL`. Chime then only sends; pause, resume, and an on-demand digest are control issue comments.
 
 **App mode** (`SLACK_MODE=app`, adds `/pr` commands), DESIGN.md 5.5:
 
@@ -71,11 +74,11 @@ chmod 600 deploy/jingles.env
 $EDITOR deploy/jingles.env
 ```
 
-Every `REPLACE_ME` must be filled, including `STORAGE_CLASS` (a ReadWriteMany class, `oc get storageclass`); the other lines have working defaults. The Slack keys depend on `SLACK_MODE`: webhook mode needs `SLACK_WEBHOOK_URL`; app mode needs `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_DM_USER` instead. Secret `jingles-slack` gets only the chosen mode's keys. The comments in the file say what each value is. `jingles.env` and `generated/` are gitignored and excluded from the image build: never commit or share them.
+Every `REPLACE_ME` must be filled, including `STORAGE_CLASS` (a ReadWriteMany class, `oc get storageclass`); the other lines have working defaults. `CONTROL_ISSUE` (default `jgchn/jingles#1`) is the public issue whose comments by `GITHUB_USER` are commands; create it if it doesn't exist, or set it empty to disable. An older `jingles.env` with the status page keys (`STATUS_PAGE_HOST`, `ALLOWED_USER`, `IDENTITY_HEADER`, `OAUTH_PROXY_COOKIE_SECRET`) still renders: `configure.sh` ignores them with a note, so delete them. The Slack keys depend on `SLACK_MODE`: webhook mode needs `SLACK_WEBHOOK_URL`; app mode needs `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_DM_USER` instead. Secret `jingles-slack` gets only the chosen mode's keys. The comments in the file say what each value is. `jingles.env` and `generated/` are gitignored and excluded from the image build: never commit or share them.
 
 Two GitHub tokens, both fine-grained PATs with resource owner `inference-sim` and only the watched repos selected (DESIGN.md 8):
 
-- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller posts reviews, reads team memberships, and fetches the repo mirrors with it.
+- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller creates, reads, and deletes your pending reviews (and posts COMMENT reviews in `auto` mode), reads team memberships, and fetches the repo mirrors with it. It never reads the control issue, which is fetched without a token.
 - `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods): Pull requests read, Issues read, Contents read, Metadata read. Nothing an agent does can write to GitHub.
 
 Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions are v2 fixer needs, not v0.
@@ -89,8 +92,8 @@ make deploy-config
 It fails with a list of any missing or `REPLACE_ME` values, and on unknown keys (typos). On success it writes:
 
 - `generated/config.yaml`: `config.yaml` for ConfigMap `jingles-config`, validated by `jingles.config`.
-- `generated/secrets/` (mode 700, files 600): one file per Secret value; the generated kustomization's `secretGenerator` builds the five Secrets from them, so rendering needs no `oc` or `kubectl` and never contacts a cluster.
-- `generated/kustomization.yaml`: namespace, image, the LiteLLM and deps egress rules, the oauth-proxy `--openshift-sar` namespace, the RoleBinding subject namespace, the Route host, and the StorageClass.
+- `generated/secrets/` (mode 700, files 600): one file per Secret value; the generated kustomization's `secretGenerator` builds the four Secrets from them, so rendering needs no `oc` or `kubectl` and never contacts a cluster.
+- `generated/kustomization.yaml`: namespace, image, the LiteLLM and deps egress rules, the RoleBinding subject namespace, and the StorageClass.
 - `generated/verify/`: the isolation checks with the same namespace and image.
 
 Re-run it after any change to `jingles.env`.
@@ -104,7 +107,7 @@ oc get networkpolicy
 
 Check the GitHub ranges in `jingles-agent-egress` against `curl -s https://api.github.com/meta | jq '.web,.api,.git'`, and `DEPS_EGRESS_CIDRS` (rendered into `jingles-deps-egress`) against `dig +short proxy.golang.org sum.golang.org storage.googleapis.com registry.npmjs.org` (or point it at the cluster's egress proxy if there is one). To change the GitHub ranges, edit `base/networkpolicies.yaml`, keeping the LiteLLM rule fourth.
 
-NetworkPolicies add up: an existing policy that selects every pod and allows traffic widens the jingles policies. An ingress policy such as `allow-from-same-namespace` lets every pod in the namespace reach the controller's 4180 and 8081, so narrow it to exclude pods labeled `app.kubernetes.io/name=jingles` or remove it. Any policy with `policyTypes: [Egress]` and an empty `podSelector` must be removed or narrowed too.
+NetworkPolicies add up: an existing policy that selects every pod and allows traffic widens the jingles policies. An ingress policy such as `allow-from-same-namespace` lets every pod in the namespace reach the controller's 8080 and 8081, so narrow it to exclude pods labeled `app.kubernetes.io/name=jingles` or remove it. Any policy with `policyTypes: [Egress]` and an empty `podSelector` must be removed or narrowed too.
 
 ## 6. Apply
 
@@ -117,17 +120,11 @@ Re-running is safe. The ConfigMap has a fixed name, so after a config change run
 
 ## 7. Verify
 
-Status page: open `https://<STATUS_PAGE_HOST>` and log in with your cluster account. The oauth-proxy stops anyone who can't `get` the `jingles-controller` Service; the controller returns 403 to anyone whose identity is not in `allowed_users`.
-
-### The identity header
-
-The controller trusts exactly one request header, `status_page.identity_header` (`IDENTITY_HEADER` in `jingles.env`, default `X-Forwarded-User`), and compares it, case-insensitively, against `status_page.allowed_users` (`ALLOWED_USER`, your OpenShift username as `oc whoami` prints it). The oauth-proxy runs with `--pass-user-headers=true`, so for every authenticated request it sets `X-Forwarded-User` to the logged-in username itself, replacing any copy the client sent.
-
-Client-sent `X-Forwarded-*` headers must never reach the upstream on their own. That holds because the controller listens on 8080 only on 127.0.0.1, which only the sidecar shares, so the proxy is the only client the upstream ever sees; never expose 8080 through a Service, Route, or port-forward. The one path the proxy passes through without authenticating is `/healthz`, which serves no data. If you get 403, check the username with `oc whoami`, set `ALLOWED_USER` to it, then re-render, re-apply, and restart.
+Controller: `oc rollout status deployment/jingles-controller` reports ready once `/healthz` answers. Within a minute of the first poll, comment `/digest` on the control issue: Chime sends a digest (with the status line) and confirms "Digest sent for your comment on <link>". The first poll after a fresh database only records where the issue's history ends, so comment after the controller has started.
 
 ### Sandbox isolation (DESIGN.md 11, item 4)
 
-`jingles-verify-sandbox` runs with the sandbox label and must find no secret env vars, no service account token, no secret mounts, no DNS, and no route to GitHub, the internet, the Kubernetes API, the sandbox API, or the status page proxy. `jingles-verify-agent` is the control: with the agent label it must resolve and reach GitHub, but not reach 1.1.1.1 or the Kubernetes API, so a passing sandbox check means the policy works rather than the network being down.
+`jingles-verify-sandbox` runs with the sandbox label and must find no secret env vars, no service account token, no secret mounts, no DNS, and no route to GitHub, the internet, the Kubernetes API, or the sandbox API. `jingles-verify-agent` is the control: with the agent label it must resolve and reach GitHub, but not reach 1.1.1.1 or the Kubernetes API, so a passing sandbox check means the policy works rather than the network being down.
 
 ```bash
 oc apply -k deploy/generated/verify
@@ -155,11 +152,14 @@ These were not testable off-cluster; check each on first deploy:
 - [ ] The GitHub ranges in `jingles-agent-egress` still match `api.github.com/meta`.
 - [ ] The cluster supports native sidecars (Kubernetes 1.29+, OpenShift 4.16+): an agent pod's `llm-proxy` init container keeps running (`restartPolicy: Always`) and the agent container starts after its startup probe passes.
 - [ ] `LITELLM_IP` is the address agent pods actually connect to (no extra load balancer IPs, no egress proxy in between).
-- [ ] Kubelet probes reach the oauth-proxy's `/healthz` on 4180 under the ingress policy and it passes them to the controller (the pod goes Ready; if not, the cluster's probes come from outside the router namespace and need an allow rule).
+- [ ] Kubelet probes reach `/healthz` on 8080 under the ingress policy (the pod goes Ready; if not, the CNI filters node traffic and needs the node CIDR allowed to 8080, see above).
 - [ ] A deps Job (`oc get jobs -l jingles.io/role=deps` during a run) completes: `DEPS_EGRESS_CIDRS` covers the Go proxy and npm registry.
 - [ ] The PVC is writable by the arbitrary UID OpenShift assigns (the controller creates `/data/jingles.db` on first start).
-- [ ] The router namespace carries `policy-group.network.openshift.io/ingress` or `network.openshift.io/policy-group=ingress` (`oc get ns --show-labels | grep ingress`), so the status page Route works.
-- [ ] The oauth-proxy sends your identity in `IDENTITY_HEADER` with the value in `ALLOWED_USER` (see above).
+- [ ] A pending review the controller creates shows up only for you on the PR's Files changed tab, and submitting it moves the draft out of the digest's "Drafts waiting on GitHub".
+
+## 8. GitHub Pages (the public PR board)
+
+`.github/workflows/pages.yml` builds the board every 30 minutes (and from **Actions**, **Pages**, **Run workflow**) with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. The workflow's env lists the owner, repos, and time zone; set `JINGLES_TEAMS` to your teams (`org/slug`, comma-separated) so team review requests count toward your turnaround, since team membership isn't public. Coming from an older deploy, `oc delete route/jingles service/jingles-controller secret/jingles-oauth-proxy` removes what the overlay no longer manages.
 
 ## Removing everything
 

@@ -150,13 +150,27 @@ class SlackConfig(_Model):
         return parse_time_range(self.quiet_hours) if self.quiet_hours else None
 
 
-class StatusPageConfig(_Model):
-    enabled: bool = True
-    allowed_users: list[str] = []
-    url: str = ""  # public Route URL, used for links in Slack messages
-    # Header the OAuth proxy sets to the logged-in user (--pass-user-headers): the OpenShift
-    # username, as `oc whoami` prints it. allowed_users lists usernames.
-    identity_header: str = "X-Forwarded-User"
+_CONTROL_ISSUE_RE = re.compile(r"^[\w.-]+/[\w.-]+#\d+$")
+
+
+class ControlConfig(_Model):
+    # Public issue whose comments carry my commands (/pause, /resume, /digest, /rereview),
+    # as "owner/repo#number"; empty disables it. Read anonymously (DESIGN.md 5.4).
+    issue: str = "jgchn/jingles#1"
+
+    @field_validator("issue")
+    @classmethod
+    def _check_issue(cls, v: str) -> str:
+        if v and not _CONTROL_ISSUE_RE.match(v):
+            raise ValueError(f"control.issue must be owner/repo#number, got {v!r}")
+        return v
+
+    @property
+    def repo_and_number(self) -> tuple[str, int] | None:
+        if not self.issue:
+            return None
+        repo, number = self.issue.split("#")
+        return repo, int(number)
 
 
 class TeamMember(_Model):
@@ -179,7 +193,7 @@ class ClusterConfig(_Model):
     data_dir: Path = Path("/data")  # PVC mount path in every pod
     agent_service_account: str = "jingles-agent"
     controller_internal_url: str = "http://jingles-controller-internal:8081"
-    web_port: int = 8080
+    health_port: int = 8080  # /healthz for the kubelet probes; nothing else is served there
     sandbox_api_port: int = 8081
     job_ttl: Duration = timedelta(hours=1)
     # Public repo whose config/agents/ holds the agent files, CLAUDE.md, and cluster prompt.
@@ -233,7 +247,7 @@ class Config(_Model):
     digest: DigestConfig = DigestConfig()
     weekly: WeeklyConfig = WeeklyConfig()
     slack: SlackConfig
-    status_page: StatusPageConfig = StatusPageConfig()
+    control: ControlConfig = ControlConfig()
     team: dict[str, TeamMember] = {}  # keyed by GitHub login
     cluster: ClusterConfig = ClusterConfig()
 

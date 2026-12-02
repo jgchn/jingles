@@ -47,11 +47,17 @@ class RunStatus(StrEnum):
 
 
 class DraftStatus(StrEnum):
-    PENDING = "pending"
-    POSTING = "posting"  # claimed by a Post click; GitHub call in flight
-    POSTED = "posted"
-    DISCARDED = "discarded"
-    SUPERSEDED = "superseded"
+    """A saved review's way onto GitHub (DESIGN.md 4.6). Live: PENDING, WAITING, POSTING,
+    ON_GITHUB; the rest are final."""
+
+    PENDING = "pending"  # saved; not on GitHub yet (a failed attempt is retried next poll)
+    WAITING = "waiting"  # manual: I have my own pending review on the PR; retried next poll
+    POSTING = "posting"  # claimed; a GitHub call is in flight
+    ON_GITHUB = "on_github"  # manual: my PENDING review on GitHub, waiting for me to submit it
+    POSTED = "posted"  # submitted (auto mode, or I submitted the pending review)
+    DISCARDED = "discarded"  # I deleted the pending review, or the PR closed first
+    SUPERSEDED = "superseded"  # a newer run's draft replaced it
+    REJECTED = "rejected"  # GitHub refused the review (e.g. a comment line not in the diff)
 
 
 class Trigger(StrEnum):
@@ -65,7 +71,7 @@ class Trigger(StrEnum):
     CI_FAILED = "ci_failed"
     CONFLICT = "conflict"
     FOLLOW_UP = "follow_up"  # reviewer -> fixer -> reviewer loop, or a dirty re-run
-    MANUAL = "manual"  # Slack command or status page Re-review
+    MANUAL = "manual"  # /pr command or a /rereview comment on the control issue
 
 
 class Outcome(StrEnum):
@@ -343,7 +349,7 @@ def parse_review(raw: Any, commit_id: str) -> ReviewPayload:
 
 @dataclass(frozen=True)
 class Draft:
-    """A saved review waiting for one-click posting (DESIGN.md 6.1.1). Mirrors the drafts table."""
+    """A saved review on its way to GitHub (DESIGN.md 4.6). Mirrors the drafts table."""
 
     id: int
     run_id: int
@@ -354,8 +360,31 @@ class Draft:
     comments: tuple[DraftComment, ...]
     status: DraftStatus
     created_at: datetime
-    posted_review_url: str | None = None
+    posted_review_url: str | None = None  # the pending review's URL until I submit it
     posted_at: datetime | None = None
+    review_id: int | None = None  # the GitHub review it became, tracked by id (not marker)
+
+
+@dataclass(frozen=True)
+class Review:
+    """One PR review as GitHub lists it. state: PENDING (unsubmitted, visible only to its
+    author), COMMENTED, APPROVED, CHANGES_REQUESTED, or DISMISSED."""
+
+    id: int
+    author: str
+    state: str
+    body: str
+    html_url: str
+
+
+@dataclass(frozen=True)
+class IssueComment:
+    """One comment on an issue (the control issue, DESIGN.md 5.4)."""
+
+    id: int
+    author: str
+    body: str
+    html_url: str
 
 
 @dataclass(frozen=True)
@@ -474,5 +503,27 @@ class GitHubAPI(Protocol):
     ) -> str: ...
 
     def find_review(self, repo: str, number: int, marker: str) -> str | None:
-        """html_url of a review on the PR whose body contains marker, else None."""
+        """html_url of my review on the PR whose last line is marker, else None."""
+        ...
+
+    def my_pending_review(self, repo: str, number: int) -> Review | None:
+        """My unsubmitted (PENDING) review on the PR; GitHub allows at most one."""
+        ...
+
+    def create_pending_review(
+        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
+    ) -> Review:
+        """Create a review with no event, so it stays PENDING until I submit it."""
+        ...
+
+    def get_review(self, repo: str, number: int, review_id: int) -> Review | None:
+        """The review, or None if it no longer exists (I deleted the pending review)."""
+        ...
+
+    def delete_pending_review(self, repo: str, number: int, review_id: int) -> None:
+        """Delete a pending review; one that is already gone is not an error."""
+        ...
+
+    def list_review_comments(self, repo: str, number: int, review_id: int) -> list[DraftComment]:
+        """The review's inline comments (line falls back to original_line)."""
         ...

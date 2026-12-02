@@ -13,8 +13,9 @@ queue until there is one.
 
 Before a run's Job starts, the controller syncs the repo mirror the agent checks out from.
 When a reviewer run finishes, the launcher reads its review.json, validates it with
-types.parse_review, and saves it as a draft; in auto posting mode it posts the draft
-right away with posting.post_draft. Agents never post.
+types.parse_review, saves it as a draft, and delivers it right away with
+posting.deliver_draft: my pending review in manual mode, a COMMENT review in auto mode.
+Agents never post.
 """
 
 import json
@@ -80,7 +81,6 @@ from jingles.types import (
     RunResult,
     RunStatus,
     parse_review,
-    split_agent_marker,
     utcnow,
 )
 
@@ -265,7 +265,7 @@ class JobLauncher:
         github: GitHubAPI | None = None,
         sync_mirror: SyncMirror | None = None,
     ) -> None:
-        """github posts auto-mode reviews (without it they wait on the Drafts tab);
+        """github delivers drafts (without it they wait for the poller's next sync);
         sync_mirror refreshes a repo's mirror before its runs start (the controller binds
         jobs.mirror.sync_mirror with its token; tests leave it out)."""
         self.cfg = cfg
@@ -277,7 +277,7 @@ class JobLauncher:
         self.github = github
         self.sync_mirror = sync_mirror
         self.clock: Callable[[], datetime] = utcnow  # tests replace this
-        # Guards the queue. on_finished and auto-posting run after it is released: the
+        # Guards the queue. on_finished and posting run after it is released: the
         # state machine holds its own lock while it enqueues, so holding both here would
         # deadlock against the poller.
         self._lock = threading.RLock()
@@ -399,8 +399,8 @@ class JobLauncher:
     def collect_finished(self) -> list[int]:
         """For running runs whose Job succeeded, failed, or vanished: read result.json
         from cluster.run_dir (or build RunResult(ok=False, error=...) when missing) and,
-        for reviewers, review.json; db.finish_run (which saves the draft), post it in auto
-        mode, then on_finished(run, result). Repeated crashes ->
+        for reviewers, review.json; db.finish_run (which saves the draft), deliver it to
+        GitHub, then on_finished(run, result). Repeated crashes ->
         alert(AlertKind.JOB_CRASHES, ...). Returns run ids.
         """
         with self._lock:
@@ -436,11 +436,11 @@ class JobLauncher:
         return db.get_run(conn, run.id), result, draft_id
 
     def _after_finish(self, finished: list[_Finished]) -> None:
-        """Without the lock: post auto-mode drafts, then on_finished for each run."""
+        """Without the lock: deliver drafts, then on_finished for each run."""
         conn = self._conn()
         for run, result, draft_id in finished:
-            if draft_id is not None and run.posting == "auto":
-                self._post(conn, run, draft_id, self.clock())
+            if draft_id is not None and self.github is not None:
+                self._deliver(conn, run, draft_id, self.clock())
             try:
                 self.on_finished(run, result)
             except Exception:
@@ -483,20 +483,16 @@ class JobLauncher:
             return replace(result, ok=False, error=f"invalid {REVIEW_FILE}: {e}")
         return replace(result, review=review)
 
-    def _post(self, conn: sqlite3.Connection, run: RunRecord, draft_id: int, now: datetime):
-        """Auto mode: post the run's draft as is. On failure it stays on the Drafts tab."""
-        draft = db.get_draft(conn, draft_id)
-        text, _ = split_agent_marker(draft.body)
+    def _deliver(self, conn: sqlite3.Connection, run: RunRecord, draft_id: int, now: datetime):
+        """Put the run's draft on GitHub. On failure the poller retries it (unless GitHub
+        refused it), and I get an alert."""
         try:
-            if self.github is None:
-                raise RuntimeError("no GitHub client configured")
-            posting.post_draft(conn, self.github, draft, text, draft.comments, now)
+            posting.deliver_draft(conn, self.github, db.get_draft(conn, draft_id), run.posting, now)
         except Exception as e:
-            log.exception("auto-posting draft %s failed", draft_id)
+            log.exception("delivering draft %s failed", draft_id)
             self.alert(
                 AlertKind.GITHUB_ERROR,
-                f"Posting the review of {run.repo}#{run.number} failed; it waits on the"
-                f" Drafts tab: {e}",
+                f"Putting the review of {run.repo}#{run.number} on GitHub failed: {e}",
             )
 
     def _check_crashes(self, conn: sqlite3.Connection) -> None:

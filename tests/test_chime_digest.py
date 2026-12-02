@@ -12,7 +12,12 @@ from jingles.types import (
     Outcome,
     PRState,
     ReviewPayload,
+    RunKind,
+    RunRequest,
+    Trigger,
 )
+
+STATUS = "Running: 0 active, 0 queued runs; $0.00 of $20.00 spent today."
 
 
 def _text(msg) -> str:
@@ -29,12 +34,15 @@ def test_sections_and_block_kit(conn, cfg, now):
     add_pr(conn, 5, state=PRState.DORMANT, last_activity_at=now - timedelta(days=4))
     db.upsert_issue(conn, make_issue(created_at=now - timedelta(hours=1)), now)
     run = add_finished_run(conn, 1, Outcome.CONTINUE, "2 blocking")
-    db.create_draft(conn, run, REPO, 1, ReviewPayload("a" * 40, "body"), now)
+    draft = db.create_draft(conn, run, REPO, 1, ReviewPayload("a" * 40, "body"), now)
+    db.claim_draft_for_posting(conn, draft)
+    db.mark_draft_on_github(conn, draft, 9, "https://github.com/x#pullrequestreview-9", "b", [])
 
     msg = build_digest(conn, cfg, FakeLLM(cfg), now)
     text = _text(msg)
 
     assert msg.blocks[0]["text"]["text"] == "*Good morning! Repo update for Wed Dec 2*"
+    assert msg.blocks[1]["text"]["text"] == STATUS
     assert all(b["type"] == "section" for b in msg.blocks)
     assert (
         "*Needs your review* (1)\n• <https://github.com/inference-sim/inference-sim/pull/1|"
@@ -48,15 +56,28 @@ def test_sections_and_block_kit(conn, cfg, now):
     assert "*New issues since yesterday* (1)" in text
     assert "Summary of Simulator crashes when batch size is zero. @frank" in text
     assert "*Gone quiet* (1)" in text and "No updates for 4 days." in text
-    assert "<https://jingles-jchen.apps.example.com/drafts|1 review waiting to post>" in text
+    assert (
+        "*Drafts waiting on GitHub* (1)\n• <https://github.com/inference-sim/inference-sim/pull/1|"
+        "inference-sim#1> PR 1. Pending review, ready to submit." in text
+    )
     assert "PR 4" not in text
     assert msg.text.startswith("Good morning! Repo update for Wed Dec 2: Needs your review (1)")
 
 
 def test_empty_sections_omitted(conn, cfg, now):
     msg = build_digest(conn, cfg, FakeLLM(cfg), now)
-    assert _text(msg).endswith("Nothing new today.")
-    assert "Needs your review" not in _text(msg) and "waiting to post" not in _text(msg)
+    assert _text(msg).endswith(f"{STATUS}\nNothing new today.")
+    assert "Needs your review" not in _text(msg) and "Drafts waiting" not in _text(msg)
+
+
+def test_status_line_counts_runs_spend_and_pause(conn, cfg, now):
+    req = RunRequest(REPO, 1, RunKind.REVIEWER, Trigger.NEW_PR, "a" * 40, "manual")
+    db.mark_run_started(conn, db.create_run(conn, req, "m", now), "job", now)
+    db.create_run(conn, req, "m", now)
+    db.create_run(conn, req, "m", now)
+    db.set_paused(conn, True)
+    msg = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True)
+    assert "Paused: 1 active, 2 queued runs; $0.00 of $20.00 spent today." in msg.text
 
 
 def test_snoozed_and_closed_prs_left_out(conn, cfg, now):
@@ -133,14 +154,16 @@ def test_plain_digest_has_same_sections_without_block_kit(conn, cfg, now):
     add_pr(conn, 5, state=PRState.DORMANT, last_activity_at=now - timedelta(days=4))
     db.upsert_issue(conn, make_issue(created_at=now - timedelta(hours=1)), now)
     run = add_finished_run(conn, 1, Outcome.CONTINUE, "2 blocking")
-    db.create_draft(conn, run, REPO, 1, ReviewPayload("a" * 40, "body"), now)
+    draft = db.create_draft(conn, run, REPO, 1, ReviewPayload("a" * 40, "body"), now)
+    db.claim_draft_for_posting(conn, draft)
+    db.mark_draft_waiting(conn, draft)
 
     msg = build_digest(conn, cfg, FakeLLM(cfg, fail=True), now, plain=True)
 
     assert msg.blocks == []
     url = f"https://github.com/{REPO}/pull"
     header = "*Good morning! Repo update for Wed Dec 2*"
-    assert msg.text.startswith(f"{header}\n\n*Needs your review* (1)\n• ")
+    assert msg.text.startswith(f"{header}\n{STATUS}\n\n*Needs your review* (1)\n• ")
     assert f"• inference-sim#1 {url}/1 Fix &lt;b&gt;&amp;co. Agent review: Continue" in msg.text
     headers = [line for line in msg.text.splitlines() if line.startswith("*")]
     assert headers[1:] == [
@@ -149,8 +172,12 @@ def test_plain_digest_has_same_sections_without_block_kit(conn, cfg, now):
         "*New PRs since yesterday* (1)",
         "*New issues since yesterday* (1)",
         "*Gone quiet* (1)",
+        "*Drafts waiting on GitHub* (1)",
     ]
-    assert "1 review waiting to post: https://jingles-jchen.apps.example.com/drafts" in msg.text
+    assert (
+        f"• inference-sim#1 {url}/1 Fix &lt;b&gt;&amp;co. Waiting: you have your own pending"
+        " review." in msg.text
+    )
     assert "<http" not in msg.text and "|" not in msg.text
 
 
@@ -164,4 +191,4 @@ def test_plain_sender_gets_plain_digest(conn, cfg, now):
 
 def test_plain_empty_digest(conn, cfg, now):
     text = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True).text
-    assert text == "*Good morning! Repo update for Wed Dec 2*\n\nNothing new today."
+    assert text == f"*Good morning! Repo update for Wed Dec 2*\n{STATUS}\n\nNothing new today."

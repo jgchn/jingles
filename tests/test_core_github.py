@@ -329,3 +329,96 @@ def test_persistent_server_error_raises() -> None:
     with pytest.raises(GitHubError) as e:
         gh.list_open_prs(REPO)
     assert e.value.status == 500
+
+
+# --- pending reviews and the control issue -----------------------------------------
+
+
+def _review(id: int, state: str, login: str = "jgchn", body: str = "b") -> dict:
+    url = f"https://github.com/{REPO}/pull/7#pullrequestreview-{id}"
+    return {"id": id, "user": user(login), "state": state, "body": body, "html_url": url}
+
+
+def test_create_pending_review_sends_no_event() -> None:
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json=_review(5, "PENDING", body="body"))
+
+    gh, _ = client(handler)
+    review = gh.create_pending_review(REPO, 7, "abc", "body", [DraftComment("a.py", "x", line=3)])
+    assert (review.id, review.state, review.author) == (5, "PENDING", "jgchn")
+    [(method, path, payload)] = sent
+    assert (method, path) == ("POST", f"/repos/{REPO}/pulls/7/reviews")
+    assert payload == {
+        "commit_id": "abc",
+        "body": "body",
+        "comments": [{"path": "a.py", "body": "x", "line": 3}],
+    }
+
+
+def test_my_pending_review_is_mine_and_pending() -> None:
+    reviews = [_review(1, "COMMENTED"), _review(2, "PENDING", "mallory"), _review(3, "PENDING")]
+    gh, _ = client(lambda req: httpx.Response(200, json=reviews))
+    assert gh.my_pending_review(REPO, 7).id == 3
+    gh, _ = client(lambda req: httpx.Response(200, json=reviews[:2]))
+    assert gh.my_pending_review(REPO, 7) is None
+
+
+def test_get_review_and_a_deleted_one() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/reviews/9"):
+            return httpx.Response(200, json=_review(9, "APPROVED"))
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    gh, _ = client(handler)
+    assert gh.get_review(REPO, 7, 9).state == "APPROVED"
+    assert gh.get_review(REPO, 7, 10) is None
+
+
+@pytest.mark.parametrize(("status", "raises"), [(200, False), (404, False), (422, True)])
+def test_delete_pending_review(status: int, raises: bool) -> None:
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path))
+        return httpx.Response(status, json={})
+
+    gh, _ = client(handler)
+    if raises:  # a submitted review can't be deleted
+        with pytest.raises(GitHubError):
+            gh.delete_pending_review(REPO, 7, 9)
+    else:
+        gh.delete_pending_review(REPO, 7, 9)
+    assert seen == [("DELETE", f"/repos/{REPO}/pulls/7/reviews/9")]
+
+
+def test_list_review_comments_falls_back_to_original_line() -> None:
+    comments = [
+        {"path": "a.py", "body": "x", "line": 3, "side": "RIGHT", "position": 2},
+        {"path": "b.py", "body": "y", "line": None, "original_line": 8, "position": None},
+    ]
+    gh, _ = client(lambda req: httpx.Response(200, json=comments))
+    got = gh.list_review_comments(REPO, 7, 9)
+    assert [(c.path, c.line, c.position) for c in got] == [("a.py", 3, 2), ("b.py", 8, None)]
+
+
+def test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit() -> None:
+    headers = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        headers.append(req.headers)
+        if len(headers) > 1:
+            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
+        body = [{"id": 11, "user": user("jgchn"), "body": "/pause", "html_url": "u"}]
+        return httpx.Response(200, json=body)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    gh = GitHubClient(None, owner="jgchn", http=http, max_wait_s=0)
+    gh._sleep = lambda s: pytest.fail("must not wait")
+    [c] = gh.list_issue_comments("jgchn/jingles", 1)
+    assert (c.id, c.author, c.body) == (11, "jgchn", "/pause")
+    assert "authorization" not in headers[0]
+    with pytest.raises(GitHubError):
+        gh.list_issue_comments("jgchn/jingles", 2)

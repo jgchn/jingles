@@ -26,8 +26,8 @@ llm:
 review:
   trigger: review-requested      # plus my own PRs
   posting:
-    others_prs: manual           # draft on the status page, I click Post
-    my_prs: manual               # v0 shadow phase: nothing posts without a click
+    others_prs: manual           # my pending review on GitHub; I submit it there
+    my_prs: manual               # v0 shadow phase: nothing is submitted but by me
   include_team_requests: true
   stale_after: 48h
 fixer:
@@ -59,10 +59,8 @@ slack:
   team_channel: "#<channel>"
   quiet_hours: "20:00-08:00"
 
-status_page:
-  enabled: true
-  allowed_users: [your-openshift-username]   # `oc whoami`
-  url: https://jingles-jchen.apps.example.com
+control:
+  issue: "jgchn/jingles#1"       # my /pause, /resume, /digest, /rereview comments; "" disables
 
 team: {}                         # roster keyed by GitHub login: { alice: { slack_id: U..., areas: [...] } }
 
@@ -72,7 +70,7 @@ cluster:
   data_dir: /data
   agent_service_account: jingles-agent
   controller_internal_url: http://jingles-controller-internal:8081
-  web_port: 8080
+  health_port: 8080              # /healthz for the kubelet probes
   sandbox_api_port: 8081
   job_ttl: 1h
   claude_config_repo: https://github.com/jgchn/jingles  # its config/agents/ holds the agent files

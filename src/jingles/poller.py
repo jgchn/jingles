@@ -8,8 +8,9 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from jingles import db, statemachine
+from jingles import db, posting, statemachine
 from jingles.config import Config
+from jingles.control import ControlIssue
 from jingles.github import GitHubAuthError, GitHubError
 from jingles.types import AlertFn, AlertKind, GitHubAPI, Launcher, PRListItem, utcnow
 
@@ -22,9 +23,16 @@ FIRST_ISSUES_WINDOW = timedelta(days=1)  # without a digest yet, backfill one da
 
 class Poller:
     def __init__(
-        self, cfg: Config, db_path: Path, github: GitHubAPI, launcher: Launcher, alert: AlertFn
+        self,
+        cfg: Config,
+        db_path: Path,
+        github: GitHubAPI,
+        launcher: Launcher,
+        alert: AlertFn,
+        control: ControlIssue | None = None,
     ) -> None:
         self._cfg = cfg
+        self._control = control
         self._db_path = db_path
         self._github = github
         self._launcher = launcher
@@ -43,7 +51,8 @@ class Poller:
         - Re-fetch db rows still open on GitHub's list but missing from it (closed/merged).
         - statemachine.observe() each fetched snapshot.
         - list_issues since the last cycle; db.upsert_issue each.
-        - statemachine.sweep_dormant().
+        - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
+        - statemachine.sweep_dormant(), then the control issue's new commands.
         GitHubAuthError -> alert(AlertKind.GITHUB_AUTH, ...); other GitHubError ->
         alert(AlertKind.GITHUB_ERROR, ...); any other exception for a PR or repo is logged,
         and alert(AlertKind.POLLER, ...) once it fails FAILURES_BEFORE_ALERT cycles in a
@@ -59,6 +68,9 @@ class Poller:
                     self._poll_repo(conn, repo, teams, now)
             with self._guard("dormancy sweep"):
                 statemachine.sweep_dormant(conn, self._cfg, now)
+            if self._control:
+                with self._guard("control issue"):
+                    self._control.poll_once(conn, now)
         finally:
             conn.close()
 
@@ -96,6 +108,8 @@ class Poller:
                 statemachine.observe(conn, self._cfg, snap, teams, self._launcher, now)
                 self._seen_updated[(repo, number)] = snap.updated_at
         self._poll_issues(conn, repo, now)
+        with self._guard(f"{repo} drafts", auth_stops_repo=True):
+            posting.sync_drafts(conn, self._github, repo, now)
 
     def _needs_fetch(self, conn: sqlite3.Connection, item: PRListItem) -> bool:
         if self._cfg.is_mine(item.author):

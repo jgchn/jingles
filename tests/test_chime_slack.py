@@ -10,7 +10,15 @@ from jingles.chime import alerts as alerts_mod
 from jingles.chime.alerts import Alerter
 from jingles.chime.app import ChimeApp
 from jingles.chime.commands import REFUSAL, handle_command
-from jingles.types import AlertKind, Outcome, RunKind, RunRequest, RunResult, Trigger
+from jingles.types import (
+    AlertKind,
+    Outcome,
+    ReviewPayload,
+    RunKind,
+    RunRequest,
+    RunResult,
+    Trigger,
+)
 
 ME = "U0XXXXXXX"  # slack.dm_user in config.example.yaml
 
@@ -93,10 +101,7 @@ def test_status_counts_and_spend(conn, cfg):
     db.set_paused(conn, True)
 
     reply = _cmd(conn, cfg, "status")
-    assert "*Paused*" in reply
-    assert "Active Jobs: 1, queued: 1" in reply
-    assert "Today's spend: $2.50 of $20.00" in reply
-    assert "https://jingles-jchen.apps.example.com" in reply
+    assert reply == "Paused: 1 active, 1 queued runs; $2.50 of $20.00 spent today."
 
 
 def test_status_for_pr(conn, cfg):
@@ -110,7 +115,11 @@ def test_status_for_pr(conn, cfg):
     assert "Last verdict: CONTINUE (2 blocking)" in reply
     assert "Fixer rounds: 2/5" in reply
     assert "Last run: reviewer succeeded, Wed Dec 2 8:00 AM EST" in reply
-    assert f"/runs/{run}/transcript" in reply
+    assert f"Transcript: `deploy/transcript.sh {run}`" in reply
+    assert "Draft waiting on GitHub" not in reply
+    db.create_draft(conn, run, REPO, 1234, ReviewPayload("a" * 40, "body"), NOW)
+    reply = _cmd(conn, cfg, f"status {url}")
+    assert f"Draft waiting on GitHub: https://github.com/{REPO}/pull/1234" in reply
 
 
 def test_status_for_unknown_or_bad_url(conn, cfg):
