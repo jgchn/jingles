@@ -101,7 +101,7 @@ def test_status_counts_and_spend(conn, cfg):
     db.set_paused(conn, True)
 
     reply = _cmd(conn, cfg, "status")
-    assert reply == "Paused: 1 active, 1 queued runs; $2.50 of $20.00 spent today."
+    assert reply == "Paused: 1 active, 1 queued runs. $2.50 spent today (daily cap $20.00)."
 
 
 def test_status_for_pr(conn, cfg):

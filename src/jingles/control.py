@@ -65,7 +65,7 @@ class ControlIssue:
     def _handle(self, conn: sqlite3.Connection, c: IssueComment) -> None:
         words = (c.body.strip().splitlines() or [""])[0].split()
         cmd, args = (words[0], words[1:]) if words else ("", [])
-        link = f"your comment on {c.html_url}"
+        link = f"<{c.html_url}|your comment>"
         if cmd == "/pause":
             db.set_paused(conn, True)
             self._notify(f"Paused by {link}. Running Jobs will finish.")

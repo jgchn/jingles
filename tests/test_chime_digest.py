@@ -17,7 +17,7 @@ from jingles.types import (
     Trigger,
 )
 
-STATUS = "Running: 0 active, 0 queued runs; $0.00 of $20.00 spent today."
+STATUS = "Running: 0 active, 0 queued runs. $0.00 spent today (daily cap $20.00)."
 
 
 def _text(msg) -> str:
@@ -77,7 +77,7 @@ def test_status_line_counts_runs_spend_and_pause(conn, cfg, now):
     db.create_run(conn, req, "m", now)
     db.set_paused(conn, True)
     msg = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True)
-    assert "Paused: 1 active, 2 queued runs; $0.00 of $20.00 spent today." in msg.text
+    assert "Paused: 1 active, 2 queued runs. $0.00 spent today (daily cap $20.00)." in msg.text
 
 
 def test_snoozed_and_closed_prs_left_out(conn, cfg, now):
@@ -162,23 +162,22 @@ def test_plain_digest_has_same_sections_without_block_kit(conn, cfg, now):
 
     assert msg.blocks == []
     url = f"https://github.com/{REPO}/pull"
-    header = "*Good morning! Repo update for Wed Dec 2*"
-    assert msg.text.startswith(f"{header}\n{STATUS}\n\n*Needs your review* (1)\n• ")
-    assert f"• inference-sim#1 {url}/1 Fix &lt;b&gt;&amp;co. Agent review: Continue" in msg.text
-    headers = [line for line in msg.text.splitlines() if line.startswith("*")]
-    assert headers[1:] == [
-        "*Needs your review* (1)",
-        "*Your PRs* (1)",
-        "*New PRs since yesterday* (1)",
-        "*New issues since yesterday* (1)",
-        "*Gone quiet* (1)",
-        "*Drafts waiting on GitHub* (1)",
+    header = "Good morning! Repo update for Wed Dec 2"
+    assert msg.text.startswith(f"{header}\n{STATUS}\n\nNeeds your review (1)\n• ")
+    link = f"<{url}/1|inference-sim#1>"
+    assert f"• {link} Fix &lt;b&gt;&amp;co. Agent review: Continue" in msg.text
+    headers = [line for line in msg.text.splitlines() if line.endswith(")") and "•" not in line]
+    assert headers == [
+        "Needs your review (1)",
+        "Your PRs (1)",
+        "New PRs since yesterday (1)",
+        "New issues since yesterday (1)",
+        "Gone quiet (1)",
+        "Drafts waiting on GitHub (1)",
     ]
-    assert (
-        f"• inference-sim#1 {url}/1 Fix &lt;b&gt;&amp;co. Waiting: you have your own pending"
-        " review." in msg.text
-    )
-    assert "<http" not in msg.text and "|" not in msg.text
+    assert f"• {link} Fix &lt;b&gt;&amp;co. Waiting: you have your own pending review." in msg.text
+    assert "*" not in msg.text  # a Workflow Builder message shows bold markers literally
+    assert f" {url}" not in msg.text  # every URL is inside a <url|label> link
 
 
 def test_plain_sender_gets_plain_digest(conn, cfg, now):
@@ -186,9 +185,9 @@ def test_plain_sender_gets_plain_digest(conn, cfg, now):
     sender = FakeSender(rich=False)
     send_digest(conn, cfg, FakeLLM(cfg), sender, now, scheduled=False)
     [(text, blocks)] = sender.sent
-    assert blocks is None and "*Your PRs* (1)\n• inference-sim#2 https://" in text
+    assert blocks is None and "Your PRs (1)\n• <https://" in text and "|inference-sim#2>" in text
 
 
 def test_plain_empty_digest(conn, cfg, now):
     text = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True).text
-    assert text == f"*Good morning! Repo update for Wed Dec 2*\n{STATUS}\n\nNothing new today."
+    assert text == f"Good morning! Repo update for Wed Dec 2\n{STATUS}\n\nNothing new today."

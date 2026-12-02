@@ -10,8 +10,9 @@ way). Snoozed PRs are left out. Agent review text comes from the PR's latest fin
 A DORMANT PR is listed only under Gone quiet, so no PR appears twice. Empty sections
 are omitted. PRs over limits.max_pr_lines that weren't reviewed say "too large, skipped".
 
-Rich senders (app mode) get Block Kit with <url|label> links; plain senders (webhook
-mode) get the same sections as one text with *bold* headers and raw URLs.
+Rich senders (app mode) get Block Kit; plain senders (webhook mode) get the same sections
+as one text. Both use <url|label> links, which a Workflow Builder message renders as links;
+it shows *bold* literally, so plain headers have no markers.
 """
 
 import logging
@@ -74,8 +75,8 @@ def status_line(conn: sqlite3.Connection, cfg: Config, now: datetime) -> str:
     spend = db.spend_since(conn, midnight)
     state = "Paused" if db.is_paused(conn) else "Running"
     return (
-        f"{state}: {running} active, {queued} queued runs;"
-        f" ${spend:.2f} of ${cfg.limits.daily_budget_usd:.2f} spent today."
+        f"{state}: {running} active, {queued} queued runs."
+        f" ${spend:.2f} spent today (daily cap ${cfg.limits.daily_budget_usd:.2f})."
     )
 
 
@@ -173,7 +174,7 @@ class _Ctx:
     llm_down: bool = field(default=False)  # after one failure, fall back to titles
 
     def link(self, url: str, label: str) -> str:
-        return f"{label} {url}" if self.plain else f"<{url}|{label}>"
+        return f"<{url}|{label}>"
 
     def summary(self, item: PRRecord | IssueSnapshot) -> str:
         if not self.llm_down:
@@ -270,9 +271,9 @@ def _render(
 def _render_plain(
     cfg: Config, now: datetime, status: str, sections: list[tuple[str, list[str]]]
 ) -> DigestMessage:
-    """The same digest as one mrkdwn text; the sender splits it if it's long."""
-    paras = [f"*{_header(cfg, now)}*\n{status}"]
-    paras += ["\n".join([f"*{t}* ({len(lines)})", *lines]) for t, lines in sections if lines]
+    """The same digest as one text; the sender splits it if it's long."""
+    paras = [f"{_header(cfg, now)}\n{status}"]
+    paras += ["\n".join([f"{t} ({len(lines)})", *lines]) for t, lines in sections if lines]
     if len(paras) == 1:
         paras.append("Nothing new today.")
     return DigestMessage(text="\n\n".join(paras), blocks=[])

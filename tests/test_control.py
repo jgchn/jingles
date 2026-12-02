@@ -54,16 +54,16 @@ def test_reads_the_configured_issue(h: Harness, conn) -> None:
 def test_pause_and_resume_are_confirmed_with_a_link(h: Harness, conn) -> None:
     [msg] = h.poll(conn, _comment(2, "/pause\nheading out for the week"))
     assert db.is_paused(conn)
-    assert msg == f"Paused by your comment on {ISSUE_URL}#issuecomment-2. Running Jobs will finish."
+    assert msg == f"Paused by <{ISSUE_URL}#issuecomment-2|your comment>. Running Jobs will finish."
     assert h.poll(conn, _comment(3, "/resume")) == [
-        f"Resumed by your comment on {ISSUE_URL}#issuecomment-3."
+        f"Resumed by <{ISSUE_URL}#issuecomment-3|your comment>."
     ]
     assert not db.is_paused(conn)
 
 
 def test_digest_is_on_demand_and_keeps_the_window(h: Harness, conn) -> None:
     [msg] = h.poll(conn, _comment(2, "/digest"))
-    assert h.digests == [1] and msg.startswith("Digest sent for your comment on")
+    assert h.digests == [1] and msg.startswith("Digest sent for <")
     assert db.get_kv_time(conn, db.KV_LAST_DIGEST_AT) is None
 
 
@@ -101,7 +101,7 @@ def test_rereview_queues_a_manual_reviewer_run(h: Harness, conn) -> None:
         Trigger.MANUAL,
     )
     assert req.head_sha == pr.head_sha and req.posting == "manual"
-    assert msg.startswith(f"Re-review of {REPO}#42 queued by your comment on")
+    assert msg.startswith(f"Re-review of {REPO}#42 queued by <")
 
 
 @pytest.mark.parametrize(
@@ -137,4 +137,4 @@ def test_the_poller_reads_the_control_issue_every_cycle(cfg: Config, db_path, co
     poller.poll_once()  # baseline
     h.gh.issue_comments.append(_comment(5, "/pause"))
     poller.poll_once()
-    assert db.is_paused(conn) and h.sender.texts[0].startswith("Paused by your comment")
+    assert db.is_paused(conn) and h.sender.texts[0].startswith("Paused by <")
