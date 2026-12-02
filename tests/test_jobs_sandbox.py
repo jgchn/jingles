@@ -282,6 +282,21 @@ def test_copy_script_merges_node_modules_from_the_run_cache(tmp_path: Path) -> N
     assert (dst / "web" / "package.json").exists() and (dst / "web/node_modules/x").is_dir()
 
 
+def test_copy_script_leaves_the_destination_root_alone(tmp_path: Path) -> None:
+    """The emptyDir root isn't the pod UID's, so copying src/. onto it fails on the cluster;
+    here the sign is that the root keeps its own mtime instead of taking src's."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "a").mkdir(parents=True)
+    (src / ".hidden").write_text("x")
+    dst.mkdir()
+    os.utime(src, (0, 0))
+    before = dst.stat().st_mtime
+    env = {"WORKTREE_SRC": str(src), "WORKTREE": str(dst)}
+    assert _sh(sandbox_api.COPY_SCRIPT, tmp_path, env).returncode == 0
+    assert (dst / "a").is_dir() and (dst / ".hidden").read_text() == "x"
+    assert dst.stat().st_mtime != 0 and dst.stat().st_mtime >= before - 1
+
+
 @pytest.mark.parametrize(
     ("lock", "refused"),
     [

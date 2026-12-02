@@ -91,10 +91,13 @@ exit $status
 """.replace("NOTE_PREFIX", NOTE_PREFIX)
 # The sandbox's and deps Job's init container: the PR worktree (read-only on the PVC) into
 # the pod's emptyDir, then (sandbox only) the run's node_modules from its cache.
+# Each top-level entry is copied into $WORKTREE, never "src/." onto it: $WORKTREE is an
+# emptyDir mount root the pod's arbitrary UID doesn't own, so `cp -a src/. dst/` fails
+# setting dst's times and mode.
 COPY_SCRIPT = r"""
-cp -a "$WORKTREE_SRC/." "$WORKTREE/"
+find "$WORKTREE_SRC" -mindepth 1 -maxdepth 1 -exec cp -a {} "$WORKTREE/" \;
 if [ -n "${RUN_CACHE:-}" ] && [ -d "$RUN_CACHE/node_modules" ]; then
-  cp -a "$RUN_CACHE/node_modules/." "$WORKTREE/"
+  find "$RUN_CACHE/node_modules" -mindepth 1 -maxdepth 1 -exec cp -a {} "$WORKTREE/" \;
 fi
 """
 
@@ -294,7 +297,8 @@ def _wait(batch: BatchV1Api, name: str, ns: str, limit_s: float) -> _k8s.JobStat
 
 
 def _pod_result(core: CoreV1Api, name: str, ns: str, container: str) -> tuple[int | None, str]:
-    """(container exit code, at most MAX_OUTPUT_BYTES of its log's tail) of the Job's pod."""
+    """(container exit code, at most MAX_OUTPUT_BYTES of its log's tail) of the Job's pod,
+    or of its first failed init container."""
     pods = core.list_namespaced_pod(ns, label_selector=f"job-name={name}").items
     if not pods:
         return None, ""
@@ -303,6 +307,12 @@ def _pod_result(core: CoreV1Api, name: str, ns: str, container: str) -> tuple[in
     for status in (pod.status and pod.status.container_statuses) or ():
         if status.state and status.state.terminated:
             code = status.state.terminated.exit_code
+    # A failed init container (the worktree copy) means the main one never ran: report it.
+    for status in (pod.status and pod.status.init_container_statuses) or ():
+        term = status.state and status.state.terminated
+        if term and term.exit_code != 0:
+            code, container = term.exit_code, status.name
+            break
     try:
         # Bounded server-side, so a chatty test can't exhaust the controller's memory.
         log_text = core.read_namespaced_pod_log(
