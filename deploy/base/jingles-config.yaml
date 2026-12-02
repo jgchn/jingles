@@ -28,8 +28,10 @@ llm:
 review:
   trigger: review-requested      # plus my own PRs
   posting:
-    others_prs: manual           # my pending review on GitHub; I submit it there
-    my_prs: manual               # v0 shadow phase: nothing is submitted but by me
+    # auto: the controller posts a COMMENT review as me right away (never approve or
+    # request changes); manual: it leaves my pending review on GitHub for me to submit.
+    others_prs: auto
+    my_prs: auto
   include_team_requests: true
   stale_after: 48h
 fixer:

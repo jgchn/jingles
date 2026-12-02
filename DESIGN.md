@@ -272,7 +272,7 @@ A submitted review still ending with its marker is the agent's for change detect
 
 A draft whose PR closed is discarded. A new reviewer run on the PR replaces an older draft (one not on GitHub yet at once, one on GitHub when its pending review is deleted). A review GitHub refuses (for example a comment line outside the diff) is marked rejected and alerts once; any other failure leaves the draft to the next poll.
 
-Default: `manual` for all PRs in v0. `auto` for my own PRs comes with the fixer loop (v2), which can't wait for a click each round; reviews on my own PR don't speak for me to anyone else.
+Default in the code: `manual` for all PRs. The deployed config uses `auto` for both after the first live reviews held up (2026-12-02), so reviews post as COMMENT reviews without a click; the fixer loop (v2) needs `auto` on my own PRs anyway.
 
 ## 5. Chime (Slack bot)
 
@@ -564,8 +564,8 @@ llm:
 review:
   trigger: review-requested      # plus my own PRs
   posting:                       # the controller writes to GitHub either way; agents never do
-    others_prs: manual           # my pending review on the PR; I submit it on GitHub
-    my_prs: manual               # v0; auto with the fixer loop (v2)
+    others_prs: auto             # COMMENT review as me right away; manual leaves it pending
+    my_prs: auto                 # the fixer loop (v2) needs auto here
   include_team_requests: true
   stale_after: 48h
 fixer:
