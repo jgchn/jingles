@@ -84,7 +84,8 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
         ("jingles-oauth-proxy", "session_secret", SECRETS["OAUTH_PROXY_COOKIE_SECRET"]),
     ]:
         assert base64.b64decode(docs[("Secret", name)]["data"][key]).decode() == value
-    assert (deploy / "generated/secrets.yaml").stat().st_mode & 0o077 == 0
+    secret_paths = [deploy / "generated/secrets", *(deploy / "generated/secrets").rglob("*")]
+    assert all(p.stat().st_mode & 0o077 == 0 for p in secret_paths)
     config = yaml.safe_load(docs[("ConfigMap", "jingles-config")]["data"]["config.yaml"])
     assert config["cluster"]["image"] == VALUES["IMAGE"] and config["namespace"] == "other-ns"
     assert config["status_page"]["allowed_users"] == ["me"]

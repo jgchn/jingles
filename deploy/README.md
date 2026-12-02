@@ -17,7 +17,7 @@ Every deploy detail, secrets included, goes in one file, `deploy/jingles.env`. `
 | `base/services.yaml`, `base/route.yaml` | Status page via the proxy (edge TLS Route); `jingles-controller-internal:8081` for the sandbox API, not routed |
 | `base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, GitHub, LiteLLM, sandbox API. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Controller: 4180 from the router, 8081 from agents |
 | `verify/` | Jobs that prove sandbox pods have no secrets and no network |
-| `generated/` | Output of `configure.sh` (gitignored); `secrets.yaml` holds real secrets |
+| `generated/` | Output of `configure.sh` (gitignored); `secrets/` holds real secrets |
 
 Port 8080 (the status page) is never exposed: the controller binds it to 127.0.0.1, so only the oauth-proxy sidecar reaches it, and the kubelet probes go through the proxy's `/healthz` on 4180. The Services publish only 4180 (oauth-proxy) and 8081 (sandbox API), and the NetworkPolicy admits only the router to 4180 and agent pods to 8081.
 
@@ -83,7 +83,7 @@ make deploy-config
 It fails with a list of any missing or `REPLACE_ME` values, and on unknown keys (typos). On success it writes:
 
 - `generated/config.yaml`: `config.yaml` for ConfigMap `jingles-config`, validated by `jingles.config`.
-- `generated/secrets.yaml` (mode 600): the five Secrets, rendered with `oc create secret ... --dry-run=client` against a throwaway kubeconfig, so the CLI never contacts a cluster.
+- `generated/secrets/` (mode 700, files 600): one file per Secret value; the generated kustomization's `secretGenerator` builds the five Secrets from them, so rendering needs no `oc` or `kubectl` and never contacts a cluster.
 - `generated/kustomization.yaml`: namespace, image, the LiteLLM and deps egress rules, the oauth-proxy `--openshift-sar` namespace, the RoleBinding subject namespace, the Route host, and the StorageClass.
 - `generated/verify/`: the isolation checks with the same namespace and image.
 
