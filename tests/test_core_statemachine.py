@@ -304,6 +304,29 @@ def test_ci_failure_runs_fixer_when_enabled(conn, fixer_cfg, fake_launcher) -> N
     assert kinds(fake_launcher)[-1] == (RunKind.FIXER, Trigger.CI_FAILED)
 
 
+def test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun(
+    conn, fixer_cfg, fake_launcher
+) -> None:
+    """A job that fails while the rest of CI runs starts no fixer yet: its workflow run
+    can't be re-run and its log isn't saved until the run finishes (issue #11)."""
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY)
+    failed, running = CheckRun("test", "completed", "failure"), CheckRun("e2e", "in_progress", None)
+    early = observe(conn, fixer_cfg, fake_launcher, mine(checks=(failed, running)), T2)
+    assert early.checks_state == "pending" and early.state == PRState.DONE
+    done = (failed, CheckRun("e2e", "completed", "success"))
+    later = T2 + timedelta(minutes=30)
+    assert observe(conn, fixer_cfg, fake_launcher, mine(checks=done), later).state == PRState.FIXING
+    assert kinds(fake_launcher)[-1] == (RunKind.FIXER, Trigger.CI_FAILED)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.BLOCKED, now=later)
+    # The failed job is re-run (by me or the fixer) and fails again: the fixer looks again.
+    rerun = (CheckRun("test", "in_progress", None), done[1])
+    observe(conn, fixer_cfg, fake_launcher, mine(checks=rerun), later + timedelta(minutes=1))
+    again = observe(conn, fixer_cfg, fake_launcher, mine(checks=done), later + timedelta(minutes=9))
+    assert again.state == PRState.FIXING
+    assert kinds(fake_launcher)[-1] == (RunKind.FIXER, Trigger.CI_FAILED)
+
+
 # --- transitions after a run (4.2) --------------------------------------------------
 
 

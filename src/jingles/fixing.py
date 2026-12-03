@@ -8,8 +8,10 @@ does the rest here, in this order:
 1. Push. The bundle is untrusted input: it is fetched into the controller's mirror with
    fsck on, under a temporary ref, and pushed only if its tip is the commit agent_run
    reported and descends from the PR head the run started from, which must still be the
-   PR head on GitHub, on a branch of the watched repo itself (not a fork). The push is a
-   plain fast-forward to refs/heads/<head_ref>: never a force-push.
+   PR head on GitHub, on a branch of the watched repo itself (not a fork), and if each
+   new commit's message passes commit_policy (the trailers prcheck X20 refuses). The push
+   is a plain fast-forward to refs/heads/<head_ref>: never a force-push, so a commit that
+   reached GitHub can't be taken back, and a bad one would fail CI on every later head.
 2. Replies and the PR comment, each through strip_comments with a hidden marker naming
    the run and reply as its last line. Ones whose marker GitHub already shows are skipped,
    so applying the same run again (after a crash) never posts twice.
@@ -22,6 +24,7 @@ reviewer and fixer for nothing, so its outcome becomes BLOCKED.
 
 import logging
 import os
+import re
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,6 +43,13 @@ MAX_BUNDLE_BYTES = 100 << 20
 PUSH_URL = "https://github.com/{repo}.git"  # the controller's token authenticates the push
 NO_CHANGE = "the fixer changed nothing"
 _LOG_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+# commit_policy, as inference-sim's prcheck (substrate/tools/prcheck/commits.go) has them.
+_TRAILER = re.compile(r"^([A-Za-z][A-Za-z-]*):\s*(.*)$")
+_TOOL = re.compile(
+    r"\b(claude|copilot|chatgpt|gpt-?\d|codex|cursor|gemini|aider|devin|anthropic|openai|bot)\b",
+    re.IGNORECASE,
+)
+_PERSON = re.compile(r"^[^<>]+ <[^<>@\s]+@[^<>\s]+>$")
 
 
 class FixError(Exception):
@@ -106,6 +116,32 @@ def apply_fix(
     return Applied(result, pushed, replies, reruns)
 
 
+def commit_policy(message: str) -> list[str]:
+    """What is wrong with a commit message's trailers, per prcheck X20: a Co-authored-by
+    naming a tool, a Signed-off-by that isn't a person, more than one Assisted-by line, or
+    an empty one. The trailers are the last paragraph, when every line of it is a
+    "Key: value" line."""
+    paras = message.replace("\r\n", "\n").rstrip("\n").split("\n\n")
+    matches = [_TRAILER.match(line) for line in paras[-1].split("\n")] if len(paras) > 1 else []
+    trailers = [(m[1].lower(), m[2].strip()) for m in matches] if all(matches) else []
+    bad = [
+        f"Co-authored-by: {value} names a tool"
+        for key, value in trailers
+        if key == "co-authored-by" and _TOOL.search(value)
+    ]
+    bad += [
+        f"Signed-off-by: {value} is not a person"
+        for key, value in trailers
+        if key == "signed-off-by" and (_TOOL.search(value) or not _PERSON.match(value))
+    ]
+    assisted = [value for key, value in trailers if key == "assisted-by"]
+    if len(assisted) > 1:
+        bad.append(f"{len(assisted)} Assisted-by lines")
+    if "" in assisted:
+        bad.append("an empty Assisted-by line")
+    return bad
+
+
 def write_ci_logs(github: GitHubAPI, repo: str, head_sha: str, run_dir: Path) -> int:
     """Before a fixer run: save each failed CI job's log tail as run_dir/ci-logs/<job>.log,
     since the agent can't reach the log storage itself. Returns how many were written."""
@@ -163,6 +199,7 @@ def _push(cfg: Config, token: str, run: RunRecord, commit: str, snap: PRSnapshot
             _git(mirror, "merge-base", "--is-ancestor", run.head_sha, ref)
         except FixError:
             raise FixError(f"{commit[:7]} does not descend from {run.head_sha[:7]}") from None
+        _check_messages(mirror, ref, run.head_sha, snap.base_ref)
         url = PUSH_URL.format(repo=run.repo)
         _git(mirror, "push", "-q", url, f"{ref}:refs/heads/{snap.head_ref}", token=token)
     finally:
@@ -172,6 +209,18 @@ def _push(cfg: Config, token: str, run: RunRecord, commit: str, snap: PRSnapshot
             log.warning("could not delete %s in %s", ref, mirror)
     log.info("pushed %s to %s:%s for run %s", commit[:7], run.repo, snap.head_ref, run.id)
     return commit
+
+
+def _check_messages(mirror: Path, ref: str, head_sha: str, base_ref: str) -> None:
+    """Refuse the push if a commit ref adds over the PR head and its base branch (what
+    prcheck reads: base..head) breaks commit_policy."""
+    log_args = ["log", "-z", "--format=%H%n%B", ref, "--not", head_sha, f"refs/heads/{base_ref}"]
+    bad = []
+    for entry in filter(None, _git(mirror, *log_args).split("\0")):
+        sha, _, message = entry.strip("\n").partition("\n")
+        bad += [f"{sha[:7]}: {problem}" for problem in commit_policy(message)]
+    if bad:
+        raise FixError(f"commit messages break the repo's trailer policy (X20): {'; '.join(bad)}")
 
 
 def _post_replies(github: GitHubAPI, run: RunRecord, fix: FixPayload, snap: PRSnapshot) -> int:

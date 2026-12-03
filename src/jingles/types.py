@@ -232,13 +232,15 @@ class PRSnapshot:
 
     @property
     def checks_state(self) -> ChecksState | None:
-        """Aggregate CI state; None when the head has no checks."""
+        """Aggregate CI state; None when the head has no checks. A failed check reads
+        "pending" until every check has finished, so CI_FAILED waits for the workflow runs
+        to complete: only then are all failures known, their logs saved, and a re-run allowed."""
         if not self.checks:
             return None
-        if any(c.conclusion in _FAILED_CONCLUSIONS for c in self.checks):
-            return "failure"
         if any(c.status != "completed" for c in self.checks):
             return "pending"
+        if any(c.conclusion in _FAILED_CONCLUSIONS for c in self.checks):
+            return "failure"
         return "success"
 
 

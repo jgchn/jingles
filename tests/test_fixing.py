@@ -226,3 +226,57 @@ def test_write_ci_logs(tmp_path: Path) -> None:
     assert fixing.write_ci_logs(github, REPO, "a" * 40, tmp_path) == 1
     assert (tmp_path / CI_LOGS_DIR / "CI___test__go_1.24.log").read_text() == "FAIL x\n"
     assert fixing.write_ci_logs(github, REPO, "b" * 40, tmp_path / "none") == 0
+
+
+def commit_with(repo: Path, name: str, message: str) -> str:
+    (repo / name).write_text(message)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+TOOL_COAUTHOR = "Fix b\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
+
+
+def test_commit_with_a_tool_trailer_is_not_pushed(s: Setup) -> None:
+    commit(s.worktree, "b.go", "package b // fixed\n")
+    bad = commit_with(s.worktree, "c.go", TOOL_COAUTHOR)
+    assert s.fix_commit() == bad
+    applied = apply(s, result(bad))
+    assert not applied.result.ok and applied.alert and s.origin_branch() == s.head
+    assert f"{bad[:7]}: Co-authored-by: Claude Opus 5.5" in applied.result.error
+    assert "X20" in applied.result.error
+
+
+def test_base_branch_commits_are_not_checked(s: Setup) -> None:
+    """Merging the base brings in commits the repo already accepted, as prcheck reads base..head."""
+    seed = s.origin.parent / "seed"
+    git(seed, "checkout", "-q", "main")
+    commit_with(seed, "c.go", TOOL_COAUTHOR)
+    git(seed, "push", "-q", str(s.origin), "main")
+    s.sync_mirror()
+    s.worktree, _ = agent_run.prepare_worktree(s.cfg, REPO, NUMBER)
+    git(s.worktree, "merge", "-q", "--no-edit", "origin/main")
+    merged = s.fix_commit()
+    assert apply(s, result(merged)).pushed_sha == merged
+
+
+@pytest.mark.parametrize(
+    ("message", "problem"),
+    [
+        ("Add\n\nBody.\n\nAssisted-by: Claude Code\nSigned-off-by: Ada <a@b.c>\n", None),
+        ("Add a thing\n", None),
+        ("Add\n\nCo-authored-by: Ada P <ada@example.com>\n", None),
+        # Not a trailer block: one line of the last paragraph isn't "Key: value".
+        ("Add\n\nCo-authored-by: Claude <noreply@anthropic.com>\nand more\n", None),
+        ("Add\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n", "names a tool"),
+        ("Add\r\n\r\nco-authored-by: GitHub Copilot <x@y.z>\r\n", "names a tool"),
+        ("Add\n\nSigned-off-by: Claude <noreply@anthropic.com>\n", "is not a person"),
+        ("Add\n\nSigned-off-by: Ada\n", "is not a person"),
+        ("Add\n\nAssisted-by: Claude Code\nAssisted-by: Claude Code\n", "2 Assisted-by lines"),
+        ("Add\n\nAssisted-by:\n", "an empty Assisted-by line"),
+    ],
+)
+def test_commit_policy(message: str, problem: str | None) -> None:
+    bad = fixing.commit_policy(message)
+    assert len(bad) == (problem is not None) and all(problem in b for b in bad)

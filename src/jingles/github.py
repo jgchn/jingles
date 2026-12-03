@@ -308,10 +308,11 @@ class GitHubClient:
 
     def failed_job_logs(self, repo: str, head_sha: str) -> dict[str, str]:
         """Job name -> the last LOG_TAIL_BYTES of its log, for every failed job of the
-        latest attempt of each failed Actions run on head_sha. The log download redirects
-        to a short-lived signed URL, fetched without the token."""
+        latest attempt of each Actions run on head_sha that failed or hasn't finished (a
+        job can fail while the rest of its run goes on). The log download redirects to a
+        short-lived signed URL, fetched without the token."""
         logs = {}
-        for run in self._failed_runs(repo, head_sha):
+        for run in self._failed_runs(repo, head_sha, unfinished=True):
             jobs = self._paginate(
                 f"/repos/{repo}/actions/runs/{run['id']}/jobs",
                 {"filter": "latest", "per_page": 100},
@@ -338,13 +339,21 @@ class GitHubClient:
             reruns += 1
         return reruns
 
-    def _failed_runs(self, repo: str, head_sha: str) -> list[dict[str, Any]]:
+    def _failed_runs(
+        self, repo: str, head_sha: str, *, unfinished: bool = False
+    ) -> list[dict[str, Any]]:
+        """Actions runs on head_sha that failed, plus the unfinished ones if unfinished.
+        GitHub re-runs only finished runs, so rerun_failed_jobs leaves those out."""
         runs = self._paginate(
             f"/repos/{repo}/actions/runs",
             {"head_sha": head_sha, "per_page": 100},
             items_key="workflow_runs",
         )
-        return [r for r in runs if r.get("conclusion") in _FAILED]
+        return [
+            r
+            for r in runs
+            if r.get("conclusion") in _FAILED or (unfinished and r.get("status") != "completed")
+        ]
 
     def close(self) -> None:
         if self._owns_http:
