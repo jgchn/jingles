@@ -60,8 +60,9 @@ NOTE_PREFIX = "jingles-note: "  # deps output lines passed on to the agent
 # Runs in the deps Job on its emptyDir copy of the worktree, so nothing it does reaches
 # the PVC except the run's cache. Nothing from the PR executes: `go mod download` runs no
 # package code and npm skips lifecycle scripts. Project .npmrc files are deleted (npm
-# reads only the empty $TMPDIR/npmrc-user and npmrc-global), and a project (a dir with package.json) is
-# skipped unless it has a lockfile and every lockfile npm reads there is registry-only.
+# reads only the empty $TMPDIR/npmrc-user and npmrc-global), and a project (a dir with
+# package.json) is skipped unless it has a lockfile and every lockfile npm reads there is
+# registry-only.
 # node_modules goes to the run cache, where the run's sandboxes pick it up.
 DEPS_SCRIPT = r"""
 : >"$TMPDIR/npmrc-user"
