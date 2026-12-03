@@ -1,8 +1,12 @@
 name: Image
 
+# Build the image, run the tests inside it under cluster-like conditions
+# (scripts/image-check.sh), and push it to ghcr only if they pass, and only from main.
+# Branches and pull requests build and check without pushing.
+
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -15,20 +19,31 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - name: Build for the check
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: jingles:check
+      - name: Check the image as the cluster runs it
+        run: scripts/image-check.sh jingles:check
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      # The same build again, from the builder's cache, so what's pushed is what was checked.
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/amd64
           push: true
-          # :main only from main; a manual run on another branch pushes just the sha tag.
           tags: |
             ghcr.io/jgchn/jingles:${{ github.sha }}
-            ${{ github.ref == 'refs/heads/main' && 'ghcr.io/jgchn/jingles:main' || '' }}
+            ghcr.io/jgchn/jingles:main
           labels: |
             org.opencontainers.image.source=https://github.com/jgchn/jingles
             org.opencontainers.image.revision=${{ github.sha }}

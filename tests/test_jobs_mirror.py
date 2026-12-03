@@ -1,5 +1,10 @@
 """jobs.mirror: the controller clones or fetches mirrors; no network in tests."""
 
+import subprocess
+import sys
+
+import pytest
+
 from conftest import REPO
 from jingles.config import Config
 from jingles.jobs import mirror
@@ -33,3 +38,25 @@ def test_fetches_an_existing_mirror(cfg: Config, monkeypatch) -> None:
     (path / "HEAD").write_text("ref: refs/heads/main\n")
     mirror.sync_mirror(cfg, REPO, "tok")
     assert calls[0]["args"][-5:] == ["-C", str(path), "fetch", "--prune", "origin"]
+
+
+def test_git_runs_with_low_memory_settings_under_a_cap(cfg: Config, monkeypatch) -> None:
+    calls = _record(monkeypatch)
+    mirror.sync_mirror(cfg, REPO, "tok")
+    args = calls[0]["args"]
+    assert args[:4] == mirror._CAPPED and args[4] == "git"
+    for setting in ("pack.threads=1", "core.deltaBaseCacheLimit=32m", "core.packedGitLimit=256m"):
+        assert setting in args
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ulimit -v is enforced on Linux only")
+def test_the_cap_turns_a_runaway_child_into_a_failure() -> None:
+    """Past GIT_MEMORY_KIB the child's allocation fails; the controller isn't OOM-killed."""
+    hog = [sys.executable, "-c", "x = bytearray(2 * 1024**3)"]
+    proc = subprocess.run([*mirror._CAPPED, *hog], capture_output=True)
+    assert proc.returncode != 0 and b"MemoryError" in proc.stderr
+
+
+def test_the_cap_wrapper_passes_arguments_through() -> None:
+    proc = subprocess.run([*mirror._CAPPED, "echo", "a b", "c"], capture_output=True, text=True)
+    assert proc.returncode == 0 and proc.stdout == "a b c\n"

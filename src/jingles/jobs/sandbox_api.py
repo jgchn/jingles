@@ -95,11 +95,14 @@ exit $status
 # the pod's emptyDir, then (sandbox only) the run's node_modules from its cache.
 # Each top-level entry is copied into $WORKTREE, never "src/." onto it: $WORKTREE is an
 # emptyDir mount root the pod's arbitrary UID doesn't own, so `cp -a src/. dst/` fails
-# setting dst's times and mode.
+# setting dst's times and mode. `-exec ... +` (not `\;`) makes find exit nonzero when a cp
+# fails, so `sh -e` stops instead of testing a partial copy; `sh -c` keeps it portable to
+# BSD cp, which has no -t.
 COPY_SCRIPT = r"""
-find "$WORKTREE_SRC" -mindepth 1 -maxdepth 1 -exec cp -a {} "$WORKTREE/" \;
+copy_into() { find "$1" -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' "$2" {} +; }
+copy_into "$WORKTREE_SRC" "$WORKTREE/"
 if [ -n "${RUN_CACHE:-}" ] && [ -d "$RUN_CACHE/node_modules" ]; then
-  find "$RUN_CACHE/node_modules" -mindepth 1 -maxdepth 1 -exec cp -a {} "$WORKTREE/" \;
+  copy_into "$RUN_CACHE/node_modules" "$WORKTREE/"
 fi
 """
 

@@ -1,0 +1,121 @@
+"""Checks that run inside the built image under cluster-like conditions (owner: integrator).
+
+Skipped unless JINGLES_IMAGE_TEST=1. CI's image job (.github/workflows/ci.yml, via
+scripts/image-check.sh) runs this file in the image as an arbitrary non-root UID in group 0,
+with a read-only root filesystem and the controller's memory limit, and sets
+JINGLES_UNOWNED_DIR to a root-owned, world-writable mount: a stand-in for an emptyDir root
+the pod's UID can write into but doesn't own. Each check runs the exact command and env the
+Job builders give the cluster, with real git, npm, and go against the network, so the
+problems that unit tests' stubs hide show up here: a mount root the UID doesn't own, npm
+config rules, and git's memory on a large repo.
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import NOW, REPO_ROOT
+from jingles import db
+from jingles.config import Config
+from jingles.db import RunRecord
+from jingles.jobs import mirror, sandbox_api
+from jingles.types import RunKind, RunRequest, SandboxRequest, Trigger
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("JINGLES_IMAGE_TEST") != "1", reason="runs in the image (scripts/image-check.sh)"
+)
+
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "deps-project"
+LARGE_REPO = "inference-sim/accuracy-dashboard"  # 50 MB delta-compressed snapshots
+
+
+@pytest.fixture
+def unowned() -> Path:
+    """The emptyDir-root stand-in, emptied after each test."""
+    root = Path(os.environ["JINGLES_UNOWNED_DIR"])
+    assert root.stat().st_uid != os.getuid(), "the stand-in must not be owned by this UID"
+    # It's emptied after each test, so only a dedicated empty mount will do.
+    assert not any(root.iterdir()), f"{root} must start empty"
+    yield root
+    for entry in root.iterdir():
+        shutil.rmtree(entry) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
+
+
+@pytest.fixture
+def run(cfg: Config, conn) -> RunRecord:
+    req = RunRequest(
+        "inference-sim/inference-sim", 7, RunKind.REVIEWER, Trigger.MANUAL, "a" * 40, "m"
+    )
+    return db.get_run(conn, db.create_run(conn, req, "m", NOW))
+
+
+def _env(container) -> dict[str, str]:
+    return {e.name: e.value for e in container.env or []}
+
+
+def _run(container, env_overrides: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
+    """A Job container's own command and env, run here, with paths remapped."""
+    env = {"PATH": os.environ["PATH"], **_env(container), **env_overrides}
+    return subprocess.run(
+        container.command, cwd=cwd, env=env, capture_output=True, text=True, timeout=600
+    )
+
+
+def _copy(cfg: Config, run: RunRecord, src: Path, dst: Path) -> subprocess.CompletedProcess:
+    """The sandbox's copy-worktree init container, from build_sandbox_job."""
+    job = sandbox_api.build_sandbox_job(cfg, run, SandboxRequest(argv=("true",)), "check")
+    (copy,) = job.spec.template.spec.init_containers
+    return _run(copy, {"WORKTREE_SRC": str(src), "WORKTREE": str(dst)}, cwd=dst)
+
+
+def test_worktree_copy_into_an_unowned_mount_root(cfg, run, unowned, tmp_path) -> None:
+    src = tmp_path / "src"
+    shutil.copytree(FIXTURE, src)
+    (src / ".hidden").write_text("x")
+    proc = _copy(cfg, run, src, unowned)
+    assert proc.returncode == 0, proc.stderr
+    assert (unowned / "web" / "package.json").exists() and (unowned / ".hidden").exists()
+
+
+def test_worktree_copy_fails_on_an_unreadable_entry(cfg, run, unowned, tmp_path) -> None:
+    src = tmp_path / "src"
+    (src / "a").mkdir(parents=True)
+    (src / "b").write_text("x")
+    (src / "b").chmod(0)
+    try:
+        proc = _copy(cfg, run, src, unowned)
+    finally:
+        (src / "b").chmod(0o600)
+    assert proc.returncode != 0
+
+
+def test_deps_prefetch_with_real_npm_and_go(cfg, run, unowned, tmp_path) -> None:
+    """build_deps_job's init container and deps script, as the cluster runs them."""
+    job = sandbox_api.build_deps_job(cfg, run, "check")
+    (copy,) = job.spec.template.spec.init_containers
+    (deps,) = job.spec.template.spec.containers
+    assert (
+        _run(copy, {"WORKTREE_SRC": str(FIXTURE), "WORKTREE": str(unowned)}, unowned).returncode
+        == 0
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    remap = {
+        k: v.replace(sandbox_api.SCRATCH, str(scratch), 1)
+        for k, v in _env(deps).items()
+        if v.startswith(sandbox_api.SCRATCH)
+    }
+    proc = _run(deps, remap, cwd=unowned)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    cache = Path(_env(deps)["RUN_CACHE"])
+    assert (cache / "node_modules" / "web" / "node_modules" / "is-number" / "package.json").exists()
+    assert list((cache / "go").glob("github.com/google/go-cmp@v0.6.0"))
+
+
+def test_mirror_clone_of_a_large_repo_fits_in_memory(cfg) -> None:
+    """The controller's sync_mirror, inside the controller's memory limit."""
+    mirror.sync_mirror(cfg, LARGE_REPO, token="")
+    assert (cfg.cluster.mirror_dir(LARGE_REPO) / "HEAD").exists()

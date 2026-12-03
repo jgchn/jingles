@@ -284,6 +284,27 @@ def test_copy_script_merges_node_modules_from_the_run_cache(tmp_path: Path) -> N
     assert (dst / "web" / "package.json").exists() and (dst / "web/node_modules/x").is_dir()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads unreadable files")
+def test_copy_script_fails_when_an_entry_cannot_be_copied(tmp_path: Path) -> None:
+    """A partial copy must stop the init container, not run tests on half a tree."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "a").mkdir(parents=True)
+    secret = src / "b"
+    secret.write_text("x")
+    secret.chmod(0)
+    dst.mkdir()
+    env = {"WORKTREE_SRC": str(src), "WORKTREE": str(dst)}
+    # sh -ec, as the init container runs it (asserted in
+    # test_sandbox_copies_worktree_and_node_modules_read_only).
+    try:
+        proc = subprocess.run(
+            ["sh", "-ec", sandbox_api.COPY_SCRIPT], env={**os.environ, **env}, capture_output=True
+        )
+    finally:
+        secret.chmod(0o600)
+    assert proc.returncode != 0
+
+
 def test_copy_script_leaves_the_destination_root_alone(tmp_path: Path) -> None:
     """The emptyDir root isn't the pod UID's, so copying src/. onto it fails on the cluster;
     here the sign is that the root keeps its own mtime instead of taking src's."""
