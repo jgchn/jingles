@@ -18,15 +18,19 @@ from jingles.jobs import ENV_GH_TOKEN_FILE
 
 API_URL = "https://api.github.com"
 USAGE_EXIT = 2
-USAGE = "usage: jingles-gh-get repos/OWNER/REPO/(pulls|issues|commits|contents)/...[?page=N]"
+USAGE = (
+    "usage: jingles-gh-get repos/OWNER/REPO/(pulls|issues|commits|check-runs|contents)/...[?page=N]"
+)
 
 _NAME = r"[A-Za-z0-9_.-]+"
 _NUM = r"[1-9][0-9]{0,9}"
+_ID = r"[1-9][0-9]{0,19}"  # check run ids are past 10 digits
 _SHA = r"[0-9a-f]{7,40}"
 _PREFIX = rf"/?repos/(?P<repo>{_NAME}/{_NAME})/"
 _PAGED = (
     rf"{_PREFIX}(?:pulls/{_NUM}(?:/files|/comments|/reviews)?"
-    rf"|issues/{_NUM}(?:/comments)?|commits/{_SHA}(?:/check-runs)?)"
+    rf"|issues/{_NUM}(?:/comments)?|commits/{_SHA}(?:/check-runs)?"
+    rf"|check-runs/{_ID}(?:/annotations)?)"
 )
 # (route, allowed query parameter, whether that parameter is required)
 _SHAPES = (

@@ -445,15 +445,20 @@ def test_reply_and_pr_comment() -> None:
 
 
 def _actions(req: httpx.Request, seen: list) -> httpx.Response | None:
-    """Two runs on the head: run 1 failed on its first attempt, run 2 succeeded."""
+    """Runs on the head: CI failed on its first attempt, Lint succeeded, E2E failed on
+    its second attempt, and Slow is still going, with a job that failed already."""
     seen.append((req.method, req.url.path, req.headers.get("authorization")))
     path = req.url.path
     if path == f"/repos/{REPO}/actions/runs":
         assert req.url.params["head_sha"] == "abc"
         runs = [
-            {"id": 1, "name": "CI", "conclusion": "failure", "run_attempt": 1},
-            {"id": 2, "name": "Lint", "conclusion": "success", "run_attempt": 1},
-            {"id": 3, "name": "E2E", "conclusion": "failure", "run_attempt": 2},
+            {"id": i, "name": name, "status": status, "conclusion": conclusion, "run_attempt": n}
+            for i, name, status, conclusion, n in [
+                (1, "CI", "completed", "failure", 1),
+                (2, "Lint", "completed", "success", 1),
+                (3, "E2E", "completed", "failure", 2),
+                (4, "Slow", "in_progress", None, 1),
+            ]
         ]
         return httpx.Response(200, json={"workflow_runs": runs})
     return None
@@ -478,7 +483,7 @@ def test_failed_job_logs_follow_the_redirect_without_the_token() -> None:
 
     gh, _ = client(handler)
     logs = gh.failed_job_logs(REPO, "abc")
-    assert set(logs) == {"CI / test", "E2E / test"}
+    assert set(logs) == {"CI / test", "E2E / test", "Slow / test"}
     assert logs["CI / test"].endswith("FAIL TestRoute\n") and len(logs["CI / test"]) == 64 * 1024
     assert ("GET", "/log", None) in seen  # the signed URL never gets the token
 
