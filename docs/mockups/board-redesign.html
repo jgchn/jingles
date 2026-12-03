@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jingles Board Mockups</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: tab bar picks one of three board layouts; each is a single column of turnaround, toolbar, then PRs.
+     Tokens match the live board (scripts/pages_template.html) so a winner drops straight in. */
+  :root {
+    --bg: #f6f8f8; --surface: #ffffff; --fg: #17201f; --muted: #5b6b69; --line: #dde4e3;
+    --accent: #0f766e; --accent-soft: #e2f2ef; --mine: #5b4bc4; --mine-soft: #ece9fb;
+    --ready: #1a7f37; --ready-soft: #dcf3e2; --cont: #9a6700; --cont-soft: #fbefd0;
+    --reject: #c2362b; --reject-soft: #fbe1de; --none: #6b7775; --none-soft: #eceff0;
+    --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+    --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #0f1514; --surface: #161e1d; --fg: #e4ecea; --muted: #93a4a1; --line: #263231;
+    --accent: #4fd1c1; --accent-soft: #123532; --mine: #a99cff; --mine-soft: #262145;
+    --ready: #5bd17a; --ready-soft: #133a20; --cont: #e3b341; --cont-soft: #3a2e0e;
+    --reject: #ff7b70; --reject-soft: #431b18; --none: #9aa7a5; --none-soft: #222c2b; color-scheme: dark; } }
+  :root[data-theme="dark"] {
+    --bg: #0f1514; --surface: #161e1d; --fg: #e4ecea; --muted: #93a4a1; --line: #263231;
+    --accent: #4fd1c1; --accent-soft: #123532; --mine: #a99cff; --mine-soft: #262145;
+    --ready: #5bd17a; --ready-soft: #133a20; --cont: #e3b341; --cont-soft: #3a2e0e;
+    --reject: #ff7b70; --reject-soft: #431b18; --none: #9aa7a5; --none-soft: #222c2b; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.5; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding-block: 20px 48px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: grid; gap: 20px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+  .i.sm { width: 13px; height: 13px; vertical-align: -2px; }
+  button, select, input { font: inherit; color: inherit; }
+  .num, .mono { font-family: var(--font-mono); font-size: 12px; }
+  .muted { color: var(--muted); }
+  .tab-nums { font-variant-numeric: tabular-nums; }
+
+  /* picker */
+  .picker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .picker h1 { font-family: var(--font-display); font-size: 22px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  .picker h1 span { color: var(--accent); }
+  .tabs { display: inline-flex; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 2px; }
+  .tabs button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 500; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+  .tabs button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+  .note { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .note .pill { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; border: 1px dashed var(--line); border-radius: 4px; padding: 1px 6px; }
+  .pitch { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; display: grid; gap: 6px; }
+  .pitch b { font-family: var(--font-display); font-weight: 600; font-size: 15px; }
+  .pitch ul { margin: 0; padding-left: 18px; color: var(--muted); display: grid; gap: 2px; }
+
+  /* shared bits */
+  .chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+  .v-ready { background: var(--ready-soft); color: var(--ready); }
+  .v-cont, .v-ci { background: var(--cont-soft); color: var(--cont); }
+  .v-reject { background: var(--reject-soft); color: var(--reject); }
+  .v-none { background: var(--none-soft); color: var(--none); }
+  .ci { display: inline-flex; gap: 5px; align-items: center; font-size: 13px; }
+  .ci.pass { color: var(--ready); } .ci.fail { color: var(--reject); } .ci.pending { color: var(--cont); } .ci.none { color: var(--none); }
+  .you-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--mine); background: var(--mine-soft); border-radius: 4px; padding: 1px 6px; }
+  .draft { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; display: inline-flex; gap: 3px; align-items: center; }
+  .prlink { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+  .prlink:hover { color: var(--accent); }
+  .prlink .i { color: var(--muted); margin-left: 3px; opacity: 0.7; }
+  .repo-btn { border: 1px solid var(--line); background: var(--bg); border-radius: 5px; padding: 1px 6px; cursor: pointer; font-family: var(--font-mono); font-size: 11.5px; display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
+  .repo-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .repo-ext { color: var(--muted); display: inline-flex; padding: 2px; }
+  .repo-ext:hover { color: var(--accent); }
+  .clock { display: inline-flex; gap: 5px; align-items: center; font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .clock.ok { color: var(--ready); } .clock.warn { color: var(--cont); } .clock.late { color: var(--reject); } .clock.idle { color: var(--muted); font-weight: 400; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  .k { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .big { font-family: var(--font-display); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .trend-down { color: var(--ready); } .trend-up { color: var(--reject); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .search { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; color: var(--muted); flex: 1 1 200px; min-width: 0; }
+  .search input { border: 0; background: none; outline: none; color: var(--fg); width: 100%; min-width: 0; }
+  .seg { display: inline-flex; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 2px; gap: 2px; }
+  .seg button { border: 0; background: none; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
+  .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+  .seg .n { font-variant-numeric: tabular-nums; font-size: 11.5px; opacity: 0.8; }
+  .sel { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0 0 0 9px; color: var(--muted); }
+  .sel select { border: 0; background: none; padding: 5px 8px 5px 0; cursor: pointer; color: var(--fg); }
+  .active-filter { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; background: var(--accent-soft); color: var(--accent); border: 0; border-radius: 999px; padding: 3px 9px; cursor: pointer; }
+  .empty { padding: 20px 16px; color: var(--muted); text-align: center; }
+  h2 { font-family: var(--font-display); font-weight: 500; font-size: 17px; margin: 0; display: flex; gap: 8px; align-items: center; }
+  h2 .count { font-family: var(--font-body); font-size: 12px; font-weight: 600; background: var(--none-soft); color: var(--muted); border-radius: 999px; padding: 0 8px; }
+
+  /* A: focus */
+  .a-turn { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 0; overflow: hidden; }
+  .a-turn > div { padding: 14px 16px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+  .a-turn > div + div { border-left: 1px solid var(--line); }
+  .a-turn .big { font-size: 34px; }
+  .a-turn .mid { font-size: 22px; }
+  .a-turn .big small, .a-turn .mid small { font-family: var(--font-body); font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+  .hist { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; align-items: end; height: 54px; }
+  .hist div { background: var(--accent); opacity: 0.85; border-radius: 3px 3px 0 0; min-height: 2px; }
+  .hist div.over { background: var(--reject); }
+  .hist-l { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; font-size: 10.5px; color: var(--muted); text-align: center; }
+  .oncall { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 13px; padding: 9px 16px; border-top: 1px solid var(--line); grid-column: 1 / -1; background: var(--cont-soft); color: var(--cont); }
+  .a-sec { display: grid; gap: 8px; }
+  .a-sec.me h2 .i { color: var(--accent); } .a-sec.mine h2 .i { color: var(--mine); }
+  .a-list { overflow: hidden; }
+  .a-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) 150px 110px 170px; gap: 12px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--line); }
+  .a-row:first-child { border-top: 0; }
+  .a-row .state { color: var(--muted); display: flex; }
+  .a-row .t { display: grid; gap: 3px; min-width: 0; }
+  .a-row .meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .a-row .vd { display: grid; gap: 2px; justify-items: start; }
+  .a-row .vd small { font-size: 12px; color: var(--muted); }
+  .a-list.mine { border-color: var(--mine-soft); }
+  .a-list.mine .a-row .state { color: var(--mine); }
+  .a-list.me .a-row .state { color: var(--accent); }
+
+  /* B: table */
+  .b-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .b-kpi { padding: 12px 14px; display: grid; gap: 4px; min-width: 0; }
+  .b-kpi .big { font-size: 24px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .b-kpi .big small { font-family: var(--font-body); font-size: 12px; font-weight: 500; }
+  .b-kpi svg.spark { width: 100%; height: 30px; display: block; }
+  .b-kpi .d { font-size: 12px; color: var(--muted); }
+  .b-kpi.you { box-shadow: inset 3px 0 0 var(--accent); }
+  .b-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .b-side { padding: 12px; display: grid; gap: 14px; }
+  .b-side fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .b-side legend { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 4px; }
+  .b-side label { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+  .b-side label:hover { background: var(--bg); }
+  .b-side label .n { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .b-side input { accent-color: var(--accent); margin: 0; }
+  .b-main { display: grid; gap: 10px; min-width: 0; }
+  .b-tablewrap { overflow-x: auto; }
+  table.b { width: 100%; border-collapse: collapse; min-width: 760px; font-variant-numeric: tabular-nums; }
+  table.b th { text-align: left; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: var(--bg); padding: 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.b th button { all: unset; cursor: pointer; display: flex; gap: 4px; align-items: center; padding: 8px 12px; width: 100%; box-sizing: border-box; }
+  table.b th button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  table.b th[aria-sort] button { color: var(--fg); }
+  table.b th .arrow { opacity: 0.35; }
+  table.b th[aria-sort] .arrow { opacity: 1; color: var(--accent); }
+  table.b td { padding: 10px 12px; border-top: 1px solid var(--line); vertical-align: middle; }
+  table.b tbody tr:first-child td { border-top: 0; }
+  table.b tr.is-mine td:first-child { box-shadow: inset 3px 0 0 var(--mine); }
+  table.b tr.is-me td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  table.b tbody tr:hover td { background: var(--bg); }
+  .b-title { display: grid; gap: 2px; min-width: 240px; }
+  .b-title .sub { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .b-repo { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 3px; height: 14px; border-radius: 2px; display: inline-block; }
+
+  /* C: lanes */
+  .c-clock { padding: 14px 16px; display: grid; gap: 10px; }
+  .c-clock-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: baseline; }
+  .c-clock-head .stats { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); }
+  .c-clock-head .stats b { color: var(--fg); font-family: var(--font-display); font-size: 16px; font-weight: 600; margin-right: 4px; }
+  .c-clock-scroll { overflow-x: auto; }
+  .c-clock svg { width: 100%; min-width: 560px; height: auto; display: block; overflow: visible; }
+  .c-clock svg a:focus-visible { outline: none; }
+  .c-clock svg a:focus-visible circle, .c-clock svg a:focus-visible rect { stroke: var(--fg); stroke-width: 2; }
+  .c-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .c-repos { display: flex; flex-wrap: wrap; gap: 6px; }
+  .c-repos button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+  .c-repos button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .c-repos .n { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+  .switch input { accent-color: var(--mine); margin: 0; }
+  .c-lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .c-lane { display: grid; gap: 8px; min-width: 0; }
+  .c-lane-h { display: flex; align-items: center; gap: 6px; font-family: var(--font-display); font-weight: 500; font-size: 14.5px; padding: 0 2px; }
+  .c-lane-h .count { margin-left: auto; font-family: var(--font-body); font-size: 12px; font-weight: 600; background: var(--none-soft); color: var(--muted); border-radius: 999px; padding: 0 8px; }
+  .c-lane-h small { font-family: var(--font-body); font-weight: 400; color: var(--muted); font-size: 12px; }
+  .c-lane.me .c-lane-h .i { color: var(--accent); }
+  .c-lane.them .c-lane-h .i { color: var(--muted); }
+  .c-lane.ci .c-lane-h .i { color: var(--cont); }
+  .c-lane.done .c-lane-h .i { color: var(--ready); }
+  .c-card { padding: 10px 12px; display: grid; gap: 7px; min-width: 0; }
+  .c-card.mine { border-color: var(--mine); box-shadow: inset 0 0 0 1px var(--mine-soft); }
+  .c-card .top { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .c-card .foot { display: flex; justify-content: space-between; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+  .c-card .who { display: inline-flex; gap: 4px; align-items: center; font-family: var(--font-mono); font-size: 11.5px; }
+  .c-empty { border: 1px dashed var(--line); border-radius: 8px; padding: 14px; text-align: center; color: var(--muted); font-size: 13px; }
+
+  /* D: combined */
+  .s-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .d-lane { display: grid; gap: 8px; }
+  .d-lane.me h2 > .i { color: var(--accent); } .d-lane.them h2 > .i, .d-lane.ci h2 > .i { color: var(--muted); }
+  .d-lane.done h2 > .i { color: var(--ready); }
+  .s-row { display: grid; grid-template-columns: minmax(0, 1fr) 170px 190px; gap: 16px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--line); }
+  .s-row:first-child { border-top: 0; }
+  .s-row .t { display: grid; gap: 3px; min-width: 0; }
+  .s-row.r-mine { box-shadow: inset 3px 0 0 var(--mine); }
+  .s-row.r-review { box-shadow: inset 3px 0 0 var(--accent); }
+  .s-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .s-meta .repo-btn { border-color: transparent; background: none; padding: 0; }
+  .s-v { display: grid; gap: 2px; justify-items: start; font-size: 12.5px; }
+  .s-v small { font-size: 12px; color: var(--muted); }
+  .d-empty { padding: 10px 16px; color: var(--muted); font-size: 13px; }
+  @media (max-width: 900px) { .s-kpis { grid-template-columns: 1fr; } .s-row { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
+
+  @media (max-width: 900px) {
+    .a-turn { grid-template-columns: 1fr; }
+    .a-turn > div + div { border-left: 0; border-top: 1px solid var(--line); }
+    .a-row { grid-template-columns: 22px minmax(0, 1fr); }
+    .a-row > .clk, .a-row > .cicell, .a-row > .vd { grid-column: 2; }
+    .b-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .b-grid { grid-template-columns: 1fr; }
+    .b-side { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+    .c-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) { .c-lanes { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9 16H3z"/><path d="M12 10v4M12 17v.01"/></symbol>
+  <symbol id="i-pending" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="3.2 3"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
+  <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 19.5V4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5zm0 0A1.5 1.5 0 0 0 6.5 21H19v-3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9M6 7.5c0 3 3 4.5 9.5 4.5"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M5 12h4l3-7 3 7h4M7 19h10"/></symbol>
+  <symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></symbol>
+</svg>
+
+<div class="wrap">
+  <div class="picker">
+    <h1>Jingles <span>PR board</span> mockups</h1>
+    <div class="tabs" role="tablist" aria-label="Mockup">
+      <button type="button" role="tab" id="tab-combined" data-view="combined"><svg class="i"><use href="#i-spark"/></svg>Combined</button>
+      <button type="button" role="tab" id="tab-focus" data-view="focus"><svg class="i"><use href="#i-target"/></svg>A · Focus</button>
+      <button type="button" role="tab" id="tab-table" data-view="table"><svg class="i"><use href="#i-sort"/></svg>B · Table</button>
+      <button type="button" role="tab" id="tab-lanes" data-view="lanes"><svg class="i"><use href="#i-hand"/></svg>C · Lanes</button>
+    </div>
+  </div>
+  <div class="note"><span class="pill">Example data</span>PRs, logins, and numbers are made up; the 24h target is a placeholder setting. All PR and repo links open in a new tab.</div>
+  <div class="pitch" id="pitch"></div>
+  <main id="view"></main>
+</div>
+
+<script>
+(function () {
+  var OWNER = "jgchn", TARGET = 24;
+  // lane: whose move it is. me = I owe a review or a fix/merge, them = waiting on author or reviewers.
+  var PRS = [
+    { repo: "inference-sim/inference-sim", n: 418, title: "Model KV-cache eviction under bursty arrivals", author: "mkwon", opened: 30, clock: 26, role: "review", lane: "me", reviewers: ["jgchn", "sim-core"], ci: "pass", v: "none", detail: "Requested via sim-core", upd: 3 },
+    { repo: "inference-sim/accuracy-dashboard", n: 97, title: "Plot p99 TTFT error bands per model", author: "priya-r", opened: 9, clock: 7.5, role: "review", lane: "me", reviewers: ["jgchn"], ci: "pending", v: "none", detail: "Requested directly", upd: 1 },
+    { repo: "inference-sim/blis-config-search", n: 63, title: "Prune search space with roofline bounds", author: "tlee", opened: 2.2, clock: 1.4, role: "review", lane: "me", reviewers: ["jgchn", "dchao"], ci: "pass", v: "none", detail: "Requested directly", upd: 0.4 },
+    { repo: "inference-sim/inference-sim", n: 421, title: "Batch scheduler: honor max-num-seqs during chunked prefill", author: OWNER, opened: 20, clock: 20, role: "mine", lane: "them", reviewers: ["mkwon", "samo"], ci: "pass", v: "none", detail: "No review yet", upd: 2 },
+    { repo: "inference-sim/accuracy-dashboard", n: 95, title: "Cache Pages build artifacts between runs", author: OWNER, opened: 52, clock: 5, role: "mine", lane: "me", reviewers: ["priya-r"], ci: "fail", v: "cont", detail: "1 failing check, 2 open threads", upd: 5 },
+    { repo: "inference-sim/blis-config-search", n: 60, title: "Emit Pareto frontier as CSV", author: OWNER, opened: 75, clock: 8, role: "mine", lane: "done", reviewers: ["tlee"], ci: "pass", v: "ready", detail: "Approved by tlee", upd: 8 },
+    { repo: "inference-sim/inference-sim", n: 424, title: "Speculative decoding acceptance model", author: OWNER, opened: 4, clock: 4, role: "mine", lane: "ci", draft: true, reviewers: [], ci: "pending", v: "none", detail: "Draft, CI running", upd: 0.2 },
+    { repo: "inference-sim/inference-sim", n: 409, title: "Refactor arrival process generators", author: "dchao", opened: 120, clock: 40, role: "other", lane: "them", reviewers: ["jgchn"], ci: "pass", v: "cont", detail: "2 blocking comments", upd: 30 },
+    { repo: "inference-sim/inference-sim", n: 415, title: "Add H200 hardware profile", author: "samo", opened: 44, clock: 12, role: "other", lane: "done", reviewers: ["jgchn", "sim-core"], ci: "pass", v: "ready", detail: "Reviewed in 2.1h", upd: 12 },
+    { repo: "inference-sim/accuracy-dashboard", n: 92, title: "Switch charts to a log-scale latency axis", author: "priya-r", opened: 96, clock: 0.8, role: "other", lane: "ci", reviewers: ["jgchn"], ci: "pending", v: "ci", detail: "e2e still running", upd: 0.8 },
+    { repo: "inference-sim/blis-config-search", n: 58, title: "Replace grid search with a Bayesian optimizer", author: "renata-v", opened: 210, clock: 70, role: "other", lane: "them", reviewers: ["jgchn"], ci: "fail", v: "reject", detail: "Duplicates #55", upd: 70 },
+    { repo: "inference-sim/inference-sim", n: 411, title: "Docs: explain tokens-per-second calibration", author: "tlee", opened: 66, clock: 20, role: "other", lane: "them", reviewers: ["dchao"], ci: "pass", v: "none", detail: "Not requested from jgchn", upd: 20 },
+    { repo: "inference-sim/accuracy-dashboard", n: 98, title: "Bump plotly to 2.35", author: "dependabot", opened: 14, clock: 14, role: "other", lane: "them", reviewers: [], ci: "pass", v: "none", detail: "No reviewer requested", upd: 14 }
+  ];
+  var REPOS = ["inference-sim/inference-sim", "inference-sim/accuracy-dashboard", "inference-sim/blis-config-search"];
+  var V = { ready: ["Ready to merge", "i-check"], cont: ["Changes needed", "i-chat"], ci: ["Waiting on CI", "i-hourglass"], reject: ["Recommend rejecting", "i-x"], none: ["Not reviewed yet", "i-eye"] };
+  var CI = { pass: ["Passing", "i-check"], fail: ["Failing", "i-x"], pending: ["Running", "i-pending"], none: ["No checks", "i-pending"] };
+  var ROLE = { review: "Needs my review", mine: "My PRs", other: "Others" };
+  var HIST = [["<1h", 5], ["1-4h", 8], ["4-8h", 5], ["8-24h", 3], ["1-2d", 2], [">2d", 1]];
+  var SPARK_ME = [5.1,4.8,6.2,4.0,3.9,5.5,4.4,3.6,3.8,4.9,3.2,3.0,4.1,3.7,2.9,3.4,3.9,3.1,2.8,3.6,3.3,2.7,3.0,3.5,2.6,3.2,3.4,2.9,3.1,3.4];
+  var SPARK_MINE = [7.0,7.4,8.1,6.9,8.8,9.2,7.5,8.4,9.9,8.0,9.1,10.4,9.6,8.7,10.1,9.0,10.8,9.4,11.2,9.8,10.5,9.6,10.9,11.4,9.7,10.2,9.9,10.6,9.5,9.8];
+
+  function ic(n, cls) { return '<svg class="i' + (cls ? " " + cls : "") + '" aria-hidden="true"><use href="#' + n + '"/></svg>'; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function fmtH(h) { return h < 1 ? Math.round(h * 60) + "m" : h < 10 ? h.toFixed(1) + "h" : h < 48 ? Math.round(h) + "h" : (h / 24).toFixed(1) + "d"; }
+  function short(repo) { return repo.split("/")[1]; }
+  function prUrl(p) { return "https://github.com/" + p.repo + "/pull/" + p.n; }
+  function prLink(p, cls) { return '<a class="prlink ' + (cls || "") + '" title="Opens in a new tab" href="' + prUrl(p) + '" target="_blank" rel="noopener noreferrer">' + esc(p.title) + ic("i-ext", "sm") + '</a>'; }
+  function repoCtl(repo) {
+    return '<span class="b-repo"><button type="button" class="repo-btn" data-repo="' + repo + '" title="Show only ' + short(repo) + '">' + ic("i-repo", "sm") + short(repo) + '</button>' +
+      '<a class="repo-ext" href="https://github.com/' + repo + '" target="_blank" rel="noopener noreferrer" title="Open ' + short(repo) + ' on GitHub" aria-label="Open ' + short(repo) + ' on GitHub">' + ic("i-ext", "sm") + "</a></span>";
+  }
+  function vchip(p) { var v = V[p.v]; return '<span class="chip v-' + p.v + '">' + ic(v[1], "sm") + v[0] + "</span>"; }
+  function cicell(p) { var c = CI[p.ci]; return '<span class="ci ' + p.ci + '">' + ic(c[1], "sm") + c[0] + "</span>"; }
+  function clockCls(p) { if (p.lane !== "me") return "idle"; return p.clock >= TARGET ? "late" : p.clock >= TARGET * 0.5 ? "warn" : "ok"; }
+  function clockTxt(p) {
+    if (p.role === "review") return fmtH(p.clock) + " waiting on you";
+    if (p.lane === "me" && p.v === "cont") return fmtH(p.clock) + " since feedback";
+    if (p.lane === "done") return "ready " + fmtH(p.clock);
+    if (p.role === "mine" && p.v === "none") return fmtH(p.clock) + " awaiting review";
+    return fmtH(p.clock) + " with " + (p.lane === "ci" ? "CI" : "author");
+  }
+  function clock(p) { return '<span class="clock ' + clockCls(p) + '">' + ic(p.clock >= TARGET && p.lane === "me" ? "i-alert" : "i-clock", "sm") + clockTxt(p) + "</span>"; }
+  function youTag() { return '<span class="you-tag">' + ic("i-user", "sm") + "You</span>"; }
+  function draftTag(p) { return p.draft ? '<span class="draft">' + ic("i-pen", "sm") + "Draft</span>" : ""; }
+
+  var SORTS = {
+    clock: function (a, b) { return b.clock - a.clock; },
+    age: function (a, b) { return b.opened - a.opened; },
+    updated: function (a, b) { return a.upd - b.upd; },
+    repo: function (a, b) { return a.repo.localeCompare(b.repo) || b.n - a.n; },
+    number: function (a, b) { return b.n - a.n; },
+    verdict: function (a, b) { return "reject cont ci none ready".indexOf(a.v) - "reject cont ci none ready".indexOf(b.v); },
+    ci: function (a, b) { return "fail pending pass none".indexOf(a.ci) - "fail pending pass none".indexOf(b.ci); },
+    author: function (a, b) { return a.author.localeCompare(b.author); }
+  };
+  var SORT_LABEL = { clock: "Waiting longest", age: "Oldest opened", updated: "Recently updated", repo: "Repo" };
+
+  var st = { view: "combined", layout: "rows", q: "", role: "all", repo: "all", sort: "clock", dir: 1,
+    facets: { role: {}, repo: {}, v: {}, ci: {} }, mineOnly: false };
+
+  function matches(p) {
+    if (st.q && (p.title + " #" + p.n + " " + p.author + " " + p.repo).toLowerCase().indexOf(st.q.toLowerCase()) < 0) return false;
+    if (st.repo !== "all" && p.repo !== st.repo) return false;
+    return true;
+  }
+  function sorted(list, key, dir) { var f = SORTS[key]; return list.slice().sort(function (a, b) { return (dir || 1) * f(a, b); }); }
+  function searchBox() { return '<label class="search">' + ic("i-search") + '<input id="q" type="search" placeholder="Search title, #number, author" value="' + esc(st.q) + '" aria-label="Search PRs"></label>'; }
+  function repoSelect() {
+    return '<label class="sel">' + ic("i-repo") + '<select id="repo" aria-label="Repo"><option value="all">All repos</option>' +
+      REPOS.map(function (r) { return '<option value="' + r + '"' + (st.repo === r ? " selected" : "") + ">" + short(r) + "</option>"; }).join("") + "</select></label>";
+  }
+  function sortSelect() {
+    return '<label class="sel">' + ic("i-sort") + '<select id="sort" aria-label="Sort by">' +
+      Object.keys(SORT_LABEL).map(function (k) { return '<option value="' + k + '"' + (st.sort === k ? " selected" : "") + ">" + SORT_LABEL[k] + "</option>"; }).join("") + "</select></label>";
+  }
+  function repoActive() { return st.repo === "all" ? "" : '<button type="button" class="active-filter" id="clear-repo">' + ic("i-repo", "sm") + short(st.repo) + " " + ic("i-x", "sm") + "</button>"; }
+
+  /* ---------- A: Focus ---------- */
+  function viewFocus() {
+    var max = Math.max.apply(null, HIST.map(function (h) { return h[1]; }));
+    var late = PRS.filter(function (p) { return p.role === "review" && p.clock >= TARGET; });
+    var me = PRS.filter(function (p) { return p.role === "review"; });
+    var turn = '<section class="card a-turn" aria-label="Turnaround">' +
+      '<div><span class="k">' + ic("i-clock", "sm") + " Your review turnaround, last 30 days</span>" +
+      '<span class="big">3.4h<small>median · avg 6.1h · 24 reviews</small></span>' +
+      '<span class="trend-down" style="font-size:13px">' + ic("i-down", "sm") + " 1.2h faster than the previous 30 days</span>" +
+      '<div class="hist" aria-hidden="true">' + HIST.map(function (h, i) { return '<div class="' + (i >= 4 ? "over" : "") + '" style="height:' + (h[1] / max * 100) + '%" title="' + h[1] + " reviews in " + h[0] + '"></div>'; }).join("") + "</div>" +
+      '<div class="hist-l">' + HIST.map(function (h) { return "<span>" + h[0] + " · " + h[1] + "</span>"; }).join("") + "</div>" +
+      '<span class="k">21 of 24 within the 24h target (88%)</span></div>' +
+      '<div><span class="k">' + ic("i-pr", "sm") + " Your PRs: time to first review</span><span class=\"big mid\">9.8h<small>median · avg 14h</small></span>" +
+      '<span class="trend-up" style="font-size:13px">' + ic("i-up", "sm") + " 2.1h slower</span><span class=\"k\">11 PRs opened · fastest reviewer: tlee (1.9h)</span></div>" +
+      '<div><span class="k">' + ic("i-merge", "sm") + " Your PRs: time to merge</span><span class=\"big mid\">1.6d<small>median · avg 2.3d</small></span>" +
+      '<span class="trend-down" style="font-size:13px">' + ic("i-down", "sm") + " 0.4d faster</span><span class=\"k\">9 merged · 3 open now</span></div>" +
+      (late.length ? '<div class="oncall">' + ic("i-alert") + "<b>" + late.length + " review over target:</b> " + late.map(function (p) { return '<a href="' + prUrl(p) + '" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">' + short(p.repo) + " #" + p.n + " (" + fmtH(p.clock) + ")</a>"; }).join(", ") + " · " + me.length + " requests open in total</div>" : "") +
+      "</section>";
+    var all = PRS.filter(matches);
+    var counts = { all: all.length, review: 0, mine: 0, other: 0 };
+    all.forEach(function (p) { counts[p.role]++; });
+    var bar = '<div class="toolbar">' + searchBox() +
+      '<div class="seg" role="group" aria-label="Show">' + [["all", "All", "i-filter"], ["review", "Needs my review", "i-eye"], ["mine", "My PRs", "i-user"], ["other", "Others", "i-pr"]].map(function (o) {
+        return '<button type="button" data-role="' + o[0] + '" aria-pressed="' + (st.role === o[0]) + '">' + ic(o[2], "sm") + o[1] + ' <span class="n">' + counts[o[0]] + "</span></button>";
+      }).join("") + "</div>" + repoSelect() + sortSelect() + repoActive() + "</div>";
+    var groups = [["review", "me", "i-eye", "Waiting on your review"], ["mine", "mine", "i-user", "Your PRs"], ["other", "", "i-pr", "Other open PRs"]];
+    var secs = groups.filter(function (g) { return st.role === "all" || st.role === g[0]; }).map(function (g) {
+      var rows = sorted(all.filter(function (p) { return p.role === g[0]; }), st.sort);
+      return '<section class="a-sec ' + g[1] + '"><h2>' + ic(g[2]) + g[3] + ' <span class="count">' + rows.length + "</span></h2>" +
+        '<div class="card a-list ' + g[1] + '">' + (rows.length ? rows.map(function (p) {
+          return '<div class="a-row"><span class="state">' + ic(g[2]) + "</span>" +
+            '<div class="t">' + prLink(p) + '<div class="meta"><span class="num">#' + p.n + "</span>" + repoCtl(p.repo) +
+            (p.role === "mine" ? youTag() : '<span class="mono">' + ic("i-user", "sm") + " " + esc(p.author) + "</span>") + draftTag(p) + "</div></div>" +
+            '<div class="clk">' + clock(p) + "</div>" + '<div class="cicell">' + cicell(p) + "</div>" +
+            '<div class="vd">' + vchip(p) + "<small>" + esc(p.detail) + "</small></div></div>";
+        }).join("") : '<div class="empty">Nothing here with these filters.</div>') + "</div></section>";
+    }).join("");
+    return turn + bar + secs;
+  }
+
+  /* ---------- B: Table ---------- */
+  function spark(vals, color) {
+    var w = 200, h = 30, mx = Math.max.apply(null, vals) * 1.1, mn = 0;
+    var pts = vals.map(function (v, i) { return [i / (vals.length - 1) * w, h - (v - mn) / (mx - mn) * h]; });
+    var line = pts.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join("");
+    var last = pts[pts.length - 1];
+    return '<svg class="spark" viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="none" aria-hidden="true"><path d="' + line + "L" + w + " " + h + "L0 " + h + 'Z" fill="' + color + '" fill-opacity="0.12" stroke="none"/><path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.6" vector-effect="non-scaling-stroke"/><circle cx="' + last[0] + '" cy="' + last[1] + '" r="2.5" fill="' + color + '"/></svg>';
+  }
+  function viewTable() {
+    return kpiRow() + tableBody();
+  }
+  function kpiRow() {
+    return '<div class="b-kpis">' +
+      '<div class="card b-kpi you"><span class="k">' + ic("i-eye", "sm") + ' Your first review on others\' PRs</span><span class="big">3.4h <small class="trend-down">' + ic("i-down", "sm") + "1.2h</small></span>" + spark(SPARK_ME, "var(--accent)") + '<span class="d">Median, 30 days · 88% within 24h</span></div>' +
+      '<div class="card b-kpi"><span class="k">' + ic("i-pr", "sm") + " Your PRs: first review</span><span class=\"big\">9.8h <small class=\"trend-up\">" + ic("i-up", "sm") + "2.1h</small></span>" + spark(SPARK_MINE, "var(--mine)") + '<span class="d">Median, 30 days · 11 PRs</span></div>' +
+      '<div class="card b-kpi"><span class="k">' + ic("i-merge", "sm") + " Your PRs: time to merge</span><span class=\"big\">1.6d <small class=\"trend-down\">" + ic("i-down", "sm") + "0.4d</small></span><span class=\"d\">9 merged · avg 2.3d</span></div>" +
+      '<div class="card b-kpi"><span class="k">' + ic("i-hourglass", "sm") + " Waiting on you now</span><span class=\"big\">3 <small class=\"trend-up\">" + ic("i-alert", "sm") + "1 over 24h</small></span><span class=\"d\">Oldest: inference-sim #418, 26h</span></div></div>";
+  }
+  function tableBody() {
+    function facetOn(group, val) { return st.facets[group][val]; }
+    function anyOn(group) { return Object.keys(st.facets[group]).some(function (k) { return st.facets[group][k]; }); }
+    function pass(p, skip) {
+      if (st.q && (p.title + " #" + p.n + " " + p.author + " " + p.repo).toLowerCase().indexOf(st.q.toLowerCase()) < 0) return false;
+      var g = { role: p.role, repo: p.repo, v: p.v, ci: p.ci };
+      return Object.keys(g).every(function (k) { return k === skip || !anyOn(k) || facetOn(k, g[k]); });
+    }
+    function facet(group, legend, items) {
+      return "<fieldset><legend>" + legend + "</legend>" + items.map(function (it) {
+        var n = PRS.filter(function (p) { return pass(p, group) && (group === "role" ? p.role : group === "repo" ? p.repo : p[group]) === it[0]; }).length;
+        return '<label><input type="checkbox" data-facet="' + group + '" value="' + it[0] + '"' + (facetOn(group, it[0]) ? " checked" : "") + ">" + it[1] + '<span class="n">' + n + "</span></label>";
+      }).join("") + "</fieldset>";
+    }
+    var side = '<aside class="card b-side" aria-label="Filters">' +
+      facet("role", "Involvement", [["review", ic("i-eye", "sm") + " Needs my review"], ["mine", ic("i-user", "sm") + " My PRs"], ["other", ic("i-pr", "sm") + " Others"]]) +
+      facet("repo", "Repo", REPOS.map(function (r) { return [r, ic("i-repo", "sm") + " " + short(r)]; })) +
+      facet("v", "Jingles verdict", Object.keys(V).map(function (k) { return [k, ic(V[k][1], "sm") + " " + V[k][0]]; })) +
+      facet("ci", "CI", ["fail", "pending", "pass"].map(function (k) { return [k, ic(CI[k][1], "sm") + " " + CI[k][0]]; })) + "</aside>";
+    var rows = sorted(PRS.filter(function (p) { return pass(p); }), st.sort, st.dir);
+    var cols = [["number", "PR"], ["repo", "Repo"], ["author", "Author"], ["clock", "On the clock"], ["age", "Age"], ["ci", "CI"], ["verdict", "Verdict"]];
+    var anyFacet = Object.keys(st.facets).some(anyOn);
+    var table = '<div class="b-main"><div class="toolbar">' + searchBox() +
+      (anyFacet ? '<button type="button" class="active-filter" id="clear-facets">' + ic("i-filter", "sm") + "Clear filters " + ic("i-x", "sm") + "</button>" : "") +
+      '<span class="muted tab-nums" style="font-size:13px">' + rows.length + " of " + PRS.length + " open PRs</span></div>" +
+      '<div class="card b-tablewrap"><table class="b"><thead><tr>' + cols.map(function (c) {
+        var on = st.sort === c[0];
+        return "<th" + (on ? ' aria-sort="' + (st.dir === 1 ? "descending" : "ascending") + '"' : "") + '><button type="button" data-sort="' + c[0] + '">' + c[1] + '<span class="arrow">' + ic(on && st.dir === -1 ? "i-up" : "i-down", "sm") + "</span></button></th>";
+      }).join("") + "</tr></thead><tbody>" + (rows.length ? rows.map(function (p) {
+        return '<tr class="' + (p.role === "mine" ? "is-mine" : p.role === "review" ? "is-me" : "") + '"><td><div class="b-title">' + prLink(p) +
+          '<div class="sub"><span class="num">#' + p.n + "</span>" + (p.role === "mine" ? youTag() : "") + (p.role === "review" ? '<span class="chip v-cont" style="font-size:11px;padding:0 7px">' + ic("i-eye", "sm") + "Your review</span>" : "") + draftTag(p) + "</div></div></td>" +
+          "<td>" + repoCtl(p.repo) + '</td><td class="mono">' + esc(p.author) + "</td><td>" + clock(p) + '</td><td class="muted">' + fmtH(p.opened) + "</td><td>" + cicell(p) + "</td><td>" + vchip(p) + "</td></tr>";
+      }).join("") : '<tr><td colspan="7" class="empty">No PRs match these filters.</td></tr>') + "</tbody></table></div>" +
+      '<div class="legend"><span><i style="background:var(--accent)"></i>Needs your review</span><span><i style="background:var(--mine)"></i>Your PR</span><span>' + ic("i-repo", "sm") + "Repo name filters; " + ic("i-ext", "sm") + " opens it on GitHub</span><span>Click a column header to sort</span></div></div>";
+    return '<div class="b-grid">' + side + table + "</div>";
+  }
+
+  /* ---------- Combined: lanes by next action, Focus rows and toolbar, Table charts ---------- */
+  function viewCombined() {
+    var kpis = '<div class="s-kpis">' +
+      '<div class="card b-kpi you"><span class="k">Your reviews</span><span class="big">3.4h <small class="trend-down">' + ic("i-down", "sm") + "1.2h</small></span>" + spark(SPARK_ME, "var(--accent)") + '<span class="d">Median to first review · 88% within 24h</span></div>' +
+      '<div class="card b-kpi"><span class="k">Your PRs get reviewed in</span><span class="big">9.8h <small class="trend-up">' + ic("i-up", "sm") + "2.1h</small></span>" + spark(SPARK_MINE, "var(--mine)") + '<span class="d">Median over 11 PRs</span></div>' +
+      '<div class="card b-kpi"><span class="k">Your PRs merge in</span><span class="big">1.6d <small class="trend-down">' + ic("i-down", "sm") + "0.4d</small></span>" + '<span class="d">Median over 9 merged</span></div>' +
+      '</div><span class="muted" style="font-size:12px;margin-top:-8px">Last 30 days; arrows compare with the 30 days before.</span>';
+    var pool = PRS.filter(matches);
+    var counts = { all: pool.length, review: 0, mine: 0, other: 0 };
+    pool.forEach(function (p) { counts[p.role]++; });
+    var bar = '<div class="toolbar">' + searchBox() +
+      '<div class="seg" role="group" aria-label="Show">' + [["all", "All"], ["review", "To review"], ["mine", "Mine"], ["other", "Others"]].map(function (o) {
+        return '<button type="button" data-role="' + o[0] + '" aria-pressed="' + (st.role === o[0]) + '">' + o[1] + ' <span class="n">' + counts[o[0]] + "</span></button>";
+      }).join("") + "</div>" + repoSelect() + sortSelect() + repoActive() + "</div>";
+    var shown = pool.filter(function (p) { return st.role === "all" || p.role === st.role; });
+    var lanes = [["me", "i-hand", "Your move"], ["them", "i-hourglass", "Their move"], ["ci", "i-pending", "Waiting on CI"], ["done", "i-merge", "Ready to merge"]];
+    var body = lanes.map(function (l) {
+      var rows = sorted(shown.filter(function (p) { return p.lane === l[0]; }), st.sort);
+      if (!rows.length && l[0] !== "me") return "";
+      return '<section class="d-lane ' + l[0] + '"><h2>' + ic(l[1]) + l[2] + ' <span class="count">' + rows.length + "</span></h2>" +
+        '<div class="card a-list">' + (rows.length ? rows.map(function (p) {
+          var c = CI[p.ci];
+          return '<div class="s-row r-' + p.role + '"><div class="t">' + prLink(p) +
+            '<div class="s-meta"><span class="ci ' + p.ci + '" title="CI ' + c[0].toLowerCase() + '">' + ic(c[1], "sm") + '</span><span class="num">#' + p.n + "</span>" + repoCtl(p.repo) +
+            (p.role === "mine" ? youTag() : "<span>" + esc(p.author) + "</span>") + draftTag(p) + "</div></div>" +
+            "<div>" + clock(p) + "</div>" +
+            '<div class="s-v">' + (p.v === "none" ? '<span class="muted">' + esc(p.detail) + "</span>" : vchip(p) + "<small>" + esc(p.detail) + "</small>") + "</div></div>";
+        }).join("") : '<div class="d-empty">' + ic("i-check", "sm") + " You're all caught up.</div>") + "</div></section>";
+    }).join("");
+    return kpis + bar + body;
+  }
+
+  var PITCH = {
+    combined: ["Combined: lanes by next action, with Focus rows and Table charts", ["Three trend cards: how fast you review, how fast your PRs get reviewed, and how fast they merge.", "PRs grouped by whose move it is; empty lanes hide, and only Your move uses warning colors.", "One toolbar row: search, filter, repo, and sort."]],
+    focus: ["A · Focus: sorted by who needs you", ["Turnaround leads with your review median, a 30-day histogram against the 24h target, and a callout for anything over it.", "PRs split into Waiting on your review, Your PRs, and Others; each row shows a live clock colored green, amber, or red.", "Segmented filter with counts, repo dropdown, and sort; tap a repo chip on any row to narrow to it."]],
+    table: ["B · Table: one sortable list with facets", ["KPI row with 30-day sparklines for your review time and your PRs' wait time.", "Faceted sidebar (involvement, repo, verdict, CI) with live counts; every column header sorts both ways.", "Left edge stripes mark your PRs (violet) and PRs waiting on your review (teal)."]],
+    lanes: ["C · Lanes: whose move is it", ["An On the clock timeline plots every open request by hours waiting, with the 24h target shaded; each mark links to the PR.", "Cards sit in Your move, Their move, Waiting on CI, and Ready to merge lanes, so your bottlenecks are obvious.", "Repo pills with counts, an Only PRs I'm on switch, and sort within lanes."]]
+  };
+
+  var view = document.getElementById("view");
+  function render() {
+    document.querySelectorAll(".tabs button").forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.view === st.view)); });
+    var p = PITCH[st.view];
+    document.getElementById("pitch").innerHTML = "<b>" + p[0] + "</b><ul>" + p[1].map(function (s) { return "<li>" + s + "</li>"; }).join("") + "</ul>";
+    var hadFocus = document.activeElement && document.activeElement.id === "q";
+    view.innerHTML = '<div style="display:grid;gap:16px">' + (st.view === "combined" ? viewCombined() : st.view === "focus" ? viewFocus() : st.view === "table" ? viewTable() : viewLanes()) + "</div>";
+    if (hadFocus) { var q = document.getElementById("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  }
+  document.querySelector(".tabs").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-view]"); if (!b) return;
+    st.view = b.dataset.view; st.sort = "clock"; st.dir = 1;
+    try { history.replaceState(null, "", "#" + st.view); } catch (err) {}
+    render();
+  });
+  view.addEventListener("click", function (e) {
+    var t;
+    if ((t = e.target.closest("[data-role]"))) { st.role = t.dataset.role; render(); }
+    else if ((t = e.target.closest("[data-layout]"))) { st.layout = t.dataset.layout; render(); }
+    else if ((t = e.target.closest("[data-repo]"))) {
+      if (st.view === "table") { st.facets.repo = {}; st.facets.repo[t.dataset.repo] = true; } else st.repo = t.dataset.repo;
+      render();
+    }
+    else if ((t = e.target.closest("[data-repo-pill]"))) { st.repo = t.dataset.repoPill; render(); }
+    else if ((t = e.target.closest("[data-sort]"))) { var k = t.dataset.sort; st.dir = st.sort === k ? -st.dir : 1; st.sort = k; render(); }
+    else if (e.target.closest("#clear-repo")) { st.repo = "all"; render(); }
+    else if (e.target.closest("#clear-facets")) { st.facets = { role: {}, repo: {}, v: {}, ci: {} }; render(); }
+  });
+  view.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t.id === "repo") st.repo = t.value;
+    else if (t.id === "sort") st.sort = t.value;
+    else if (t.id === "mine-only") st.mineOnly = t.checked;
+    else if (t.dataset.facet) st.facets[t.dataset.facet][t.value] = t.checked;
+    else return;
+    render();
+  });
+  view.addEventListener("input", function (e) { if (e.target.id === "q") { st.q = e.target.value; render(); } });
+  var h = location.hash.slice(1);
+  if (PITCH[h]) st.view = h;
+  render();
+})();
+</script>
+</body>
+</html>
