@@ -205,8 +205,9 @@ def test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with(
     """Right after the fixer's push, refs/pull/N/head is still the commit before it."""
     path = cfg.cluster.mirror_dir(REPO)
     tree = _git("--git-dir", path, "rev-parse", f"{mirror}^{{tree}}")
-    pushed = _git("--git-dir", path, "commit-tree", "-p", mirror, "-m", "fix", tree)
-    other = _git("--git-dir", path, "commit-tree", "-m", "unrelated", tree)
+    ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    pushed = _git(*ident, "--git-dir", path, "commit-tree", "-p", mirror, "-m", "fix", tree)
+    other = _git(*ident, "--git-dir", path, "commit-tree", "-m", "unrelated", tree)
     wt, sha = agent_run.prepare_worktree(cfg, REPO, 7, pushed)
     assert sha == pushed and _git("-C", wt, "rev-parse", "HEAD") == pushed
     # A head that moved on past the request, or one not descended from refs/pull, loses.
