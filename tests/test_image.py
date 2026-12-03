@@ -49,7 +49,9 @@ def run(cfg: Config, conn) -> RunRecord:
     req = RunRequest(
         "inference-sim/inference-sim", 7, RunKind.REVIEWER, Trigger.MANUAL, "a" * 40, "m"
     )
-    return db.get_run(conn, db.create_run(conn, req, "m", NOW))
+    run = db.get_run(conn, db.create_run(conn, req, "m", NOW))
+    cfg.cluster.worktree_dir(run.repo, run.number).mkdir(parents=True)  # the builders need it
+    return run
 
 
 def _env(container) -> dict[str, str]:
@@ -110,9 +112,10 @@ def test_deps_prefetch_with_real_npm_and_go(cfg, run, unowned, tmp_path) -> None
     }
     proc = _run(deps, remap, cwd=unowned)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    cache = Path(_env(deps)["RUN_CACHE"])
-    assert (cache / "node_modules" / "web" / "node_modules" / "is-number" / "package.json").exists()
-    assert list((cache / "go").glob("github.com/google/go-cmp@v0.6.0"))
+    cache, out = Path(_env(deps)["RUN_CACHE"]), proc.stdout + proc.stderr
+    npm_pkg = cache / "node_modules" / "web" / "node_modules" / "is-number" / "package.json"
+    assert npm_pkg.exists(), out
+    assert list((cache / "go").glob("github.com/google/go-cmp@v0.6.0")), out
 
 
 def test_mirror_clone_of_a_large_repo_fits_in_memory(cfg) -> None:
