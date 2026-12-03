@@ -383,6 +383,47 @@ def test_fixer_loop(conn, fixer_cfg, fake_launcher) -> None:
     assert state(conn) == PRState.DONE and db.get_pr(conn, REPO, 1234).round_count == 2
 
 
+def _finish_fixer_push(conn, cfg, launcher, pushed: str, poll=None) -> None:
+    """The active fixer run, started on the stored head, finishes having pushed pushed;
+    poll(), if given, is a poller cycle between the push and on_run_finished."""
+    run = db.active_run(conn, REPO, 1234)
+    assert run.kind == RunKind.FIXER
+    db.mark_run_started(conn, run.id, f"job-{run.id}", LATER)
+    result = RunResult(run.id, True, Outcome.CONTINUE, head_sha=run.head_sha, fix_commit=pushed)
+    db.finish_run(conn, result, LATER)
+    db.settle_fix(conn, result, pushed)
+    if poll:
+        poll()
+    run = db.get_run(conn, run.id)
+    statemachine.on_run_finished(conn, cfg, run, result, launcher, lambda *_: None, LATER)
+
+
+def test_follow_up_after_a_push_targets_the_pushed_commit(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    # The poller hasn't seen the push yet: the stored head is still the fixer's start.
+    _finish_fixer_push(conn, fixer_cfg, fake_launcher, "b" * 40)
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
+    assert fake_launcher.requests[-1].head_sha == "b" * 40
+    assert db.active_run(conn, REPO, 1234).head_sha == "b" * 40
+    assert db.get_pr(conn, REPO, 1234).head_sha == "b" * 40
+    _start_active(conn)
+    # When the poller sees the pushed head, it isn't new commits for another run.
+    rec = observe(conn, fixer_cfg, fake_launcher, mine(head_sha="b" * 40), LATER)
+    assert not rec.dirty and len(fake_launcher.requests) == 3
+
+
+def test_push_never_rolls_back_a_newer_head(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    # Someone pushed again right after the fixer, and the poller saw it first.
+    newer = mine(head_sha="c" * 40)
+    poll = lambda: observe(conn, fixer_cfg, fake_launcher, newer, LATER)  # noqa: E731
+    _finish_fixer_push(conn, fixer_cfg, fake_launcher, "b" * 40, poll)
+    assert db.get_pr(conn, REPO, 1234).head_sha == "c" * 40
+    assert {r.head_sha for r in fake_launcher.requests[2:]} == {"c" * 40}
+
+
 def test_fixer_blocked(conn, fixer_cfg, fake_launcher) -> None:
     observe(conn, fixer_cfg, fake_launcher, mine())
     finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)

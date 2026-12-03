@@ -158,6 +158,7 @@ def test_build_agent_job_spec(cfg: Config, conn) -> None:
     env = {e.name: e for e in pod.containers[0].env}
     assert env["JINGLES_MODEL"].value == "opus-internal"
     assert env["JINGLES_RUN_TOKEN"].value == run.run_token
+    assert env["JINGLES_HEAD_SHA"].value == run.head_sha
     assert env["JINGLES_AGENT_CONFIG"].value == str(cfg.cluster.claude_config_dir / CONFIG_SHA)
     secrets = {e.value_from.secret_key_ref.name for e in env.values() if e.value_from}
     assert secrets == {"jingles-github-read"}

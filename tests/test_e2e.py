@@ -62,7 +62,9 @@ def test_team_request_to_submitted_pending_review(
     monkeypatch.setattr(agent_run, "CLAUDE_BIN", str(claude))
     monkeypatch.setattr(agent_run, "load_config", lambda: cfg)
     monkeypatch.setattr(
-        agent_run, "prepare_worktree", lambda cfg, repo, number: (worktree, pr.head_sha)
+        agent_run,
+        "prepare_worktree",
+        lambda cfg, repo, number, requested=None: (worktree, pr.head_sha),
     )
     install_agent_config(cfg)
 

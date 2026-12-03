@@ -57,6 +57,7 @@ from jingles.config import ENV_CONFIG, ENV_GITHUB_READ_TOKEN, ENV_LITELLM_KEY, C
 from jingles.db import RunRecord
 from jingles.jobs import (
     ENV_AGENT_CONFIG,
+    ENV_HEAD_SHA,
     ENV_KIND,
     ENV_MODEL,
     ENV_NUMBER,
@@ -191,6 +192,7 @@ def build_agent_job(cfg: Config, run: RunRecord) -> V1Job:
         _env(ENV_RUN_ID, str(run.id)),
         _env(ENV_REPO, run.repo),
         _env(ENV_NUMBER, str(run.number)),
+        _env(ENV_HEAD_SHA, run.head_sha),
         _env(ENV_KIND, run.kind.value),
         _env(ENV_MODEL, run.model),
         _env(ENV_POSTING, run.posting),
@@ -488,6 +490,7 @@ class JobLauncher:
                 return replace(result, fix=parse_fix(raw))
             return replace(result, review=parse_review(raw, result.head_sha or run.head_sha))
         except (OSError, ValueError) as e:  # JSONDecodeError and UnicodeError are ValueErrors
+            log.warning("run %s wrote an invalid %s: %s", run.id, name, e)
             return replace(result, ok=False, error=f"invalid {name}: {e}")
 
     def _apply(
