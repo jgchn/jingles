@@ -1,6 +1,11 @@
-# Jingles & Chime
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/jingles-wordmark-dark.svg">
+    <img src="assets/jingles-wordmark-light.svg" alt="Jingles & Chime" width="480">
+  </picture>
+</h1>
 
-Always-on PR review assistant for OpenShift. **Jingles** is a single controller process that polls GitHub for PRs that request my review (directly or through a team) and my own PRs, runs one Claude Code agent Job per PR, runs the agent's tests in network-isolated sandbox Jobs, and puts every review on GitHub as my pending review, which only I see until I submit it there. Nothing on the cluster accepts inbound traffic but the kubelet probes and the agents' sandbox API. **Chime** is its Slack bot: a daily digest with a status line, `/pr` commands, and alerts; pause, resume, digest, and re-review also work as comments on a public control issue. A GitHub Actions workflow publishes a public PR board with turnaround metrics to GitHub Pages.
+Always-on personal PR assistant. **Jingles** is a single controller process that polls GitHub for PRs that request my review (directly or through a team) and my own PRs, runs one Claude Code agent Job per PR, runs the agent's tests in network-isolated sandbox Jobs, and puts every review on GitHub as my pending review, which only I see until I submit it there. Nothing on the cluster accepts inbound traffic but the kubelet probes and the agents' sandbox API. **Chime** is its Slack bot: a daily digest with a status line, `/pr` commands, and alerts; pause, resume, digest, and re-review also work as comments on a public control issue. A GitHub Actions workflow publishes a public PR board with turnaround metrics to GitHub Pages.
 
 - Design: [DESIGN.md](DESIGN.md)
 - Module ownership and interfaces: [CONTRACT.md](CONTRACT.md)
@@ -20,6 +25,7 @@ Always-on PR review assistant for OpenShift. **Jingles** is a single controller 
 | `src/jingles/db.py` | SQLite (WAL) on the PVC; one connection per thread |
 | `deploy/` | Kustomize base, `configure.sh`, verification Jobs, `transcript.sh <run-id>` |
 | `scripts/build_pages.py` | The public PR board for GitHub Pages (`.github/workflows/pages.yml`) |
+| `assets/` | Chime logo (SVG, rounded and square PNGs, ringing GIF) and the Jingles & Chime wordmark (light and dark) |
 
 ## Local development
 
