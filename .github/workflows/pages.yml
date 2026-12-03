@@ -3,9 +3,18 @@ name: Pages
 # The public PR board (DESIGN.md 6.1): scripts/build_pages.py reads public GitHub data and
 # writes one static page. GITHUB_TOKEN only raises the API rate limit. One-time setup:
 # Settings, Pages, Source "GitHub Actions" (deploy/README.md).
+# It rebuilds on a schedule for fresh data, and on any push to main that changes the board,
+# since scheduled runs can be late or skipped.
 on:
   schedule:
     - cron: "*/30 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - scripts/build_pages.py
+      - scripts/pages_template.html
+      - scripts/pages_live.mjs
+      - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:

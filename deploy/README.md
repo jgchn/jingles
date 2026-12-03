@@ -161,7 +161,7 @@ These were not testable off-cluster; check each on first deploy:
 
 ## 8. GitHub Pages (the public PR board)
 
-`.github/workflows/pages.yml` builds the board every 30 minutes (and from **Actions**, **Pages**, **Run workflow**) with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. Configure it with repository variables (**Settings**, **Secrets and variables**, **Actions**, **Variables**), so a fork gets its own board at `<owner>.github.io/<repo>` without editing the workflow:
+`.github/workflows/pages.yml` builds the board every 30 minutes, on any push to `main` that changes the board, and from **Actions**, **Pages**, **Run workflow**, with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. Configure it with repository variables (**Settings**, **Secrets and variables**, **Actions**, **Variables**), so a fork gets its own board at `<owner>.github.io/<repo>` without editing the workflow:
 
 | Variable | Default | Meaning |
 |---|---|---|
