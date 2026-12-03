@@ -1,5 +1,6 @@
 """jobs.mirror: the controller clones or fetches mirrors; no network in tests."""
 
+import os
 import subprocess
 import sys
 
@@ -7,7 +8,7 @@ import pytest
 
 from conftest import REPO
 from jingles.config import Config
-from jingles.jobs import mirror
+from jingles.jobs import GIT_AUTH_ENV, mirror
 
 
 def _record(monkeypatch) -> list[dict]:
@@ -60,3 +61,18 @@ def test_the_cap_turns_a_runaway_child_into_a_failure() -> None:
 def test_the_cap_wrapper_passes_arguments_through() -> None:
     proc = subprocess.run([*mirror.CAPPED_GIT, "echo", "a b", "c"], capture_output=True, text=True)
     assert proc.returncode == 0 and proc.stdout == "a b c\n"
+
+
+def test_git_gets_the_token_under_the_cap() -> None:
+    """The credential helper runs inside the cap; gh's Go runtime couldn't start there."""
+    no_user_config = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = {**os.environ, **no_user_config, **GIT_AUTH_ENV, "GH_TOKEN": "tok"}
+    proc = subprocess.run(
+        [*mirror.CAPPED_GIT, "git", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "username=x-access-token\npassword=tok\n" in proc.stdout

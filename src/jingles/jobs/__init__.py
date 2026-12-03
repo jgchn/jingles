@@ -35,10 +35,12 @@ FIX_FILE = "fix.json"  # $FIX_OUT, a types.FixPayload
 BUNDLE_FILE = "fix.bundle"  # the fixer's new commits, bundled by agent_run for the controller
 CI_LOGS_DIR = "ci-logs"  # $JINGLES_CI_LOGS: <job>.log tails, written before a fixer run starts
 
-# Let git and gh authenticate to GitHub with GH_TOKEN, without writing credentials to disk.
+# Let git authenticate to GitHub with GH_TOKEN, without writing credentials to disk. The
+# helper is a shell function, not `gh auth git-credential`: git runs under CAPPED_GIT's
+# ulimit -v, which the Go runtime in gh can't start under on a many-core node.
 GIT_AUTH_ENV = {
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
-    "GIT_CONFIG_VALUE_0": "!gh auth git-credential",
+    "GIT_CONFIG_VALUE_0": '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
     "GIT_TERMINAL_PROMPT": "0",
 }
