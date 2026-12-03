@@ -507,7 +507,7 @@ Weekly, the `feedback` model reads the collected signals with their context and 
 - Concurrency: at most 8 agent Jobs and 8 sandbox Jobs at once (tune to the `jchen` quota); extra work queues.
 - Per-PR: one active agent Job; at most 5 fixer rounds.
 - No spend limit (removed 2026-12-02): the controller never holds runs back for cost. Each run's cost (Claude Code's `total_cost_usd`) is recorded, and the digest shows today's spend.
-- Max PR size: above roughly 3,000 changed lines (excluding generated files), summarize only and ask me before reviewing.
+- No PR size limit (removed 2026-12-03): large PRs are reviewed like any other, within the 30-minute agent timeout.
 - Timeouts: 30 minutes per agent Job, 15 minutes per sandbox test command.
 - With Opus for every role and auto-compaction instead of 1M context, a review likely costs roughly $1 to $3. With 5 to 10 qualifying PR updates a day, plan for a few hundred dollars a month at most. Measure in v0.
 
@@ -588,7 +588,6 @@ limits:
   sandbox_jobs: 8
   agent_timeout: 30m
   test_timeout: 15m
-  max_pr_lines: 3000
 
 digest:
   time: "08:00"

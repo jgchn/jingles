@@ -241,10 +241,6 @@ class PRSnapshot:
             return "pending"
         return "success"
 
-    @property
-    def changed_lines(self) -> int:
-        return self.additions + self.deletions
-
 
 @dataclass(frozen=True)
 class IssueSnapshot:
