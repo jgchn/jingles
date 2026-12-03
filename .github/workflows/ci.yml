@@ -1,7 +1,9 @@
 name: CI
 
+# Branch pushes run only through their pull request, so each PR commit is tested once.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
