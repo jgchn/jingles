@@ -37,6 +37,7 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
     cfg = cfg.model_copy(update={"cluster": cluster, "slack": slack})
     for name in ("GITHUB_TOKEN", "LITELLM_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):
         monkeypatch.setenv(name, "dummy")
+    monkeypatch.setenv("GITHUB_READ_TOKEN", "ro")
     monkeypatch.setenv("SLACK_WEBHOOK_URL", WEBHOOK_URL)
     monkeypatch.setattr(controller.config, "load_config", lambda: cfg)
     monkeypatch.setattr(controller.kube_config, "load_incluster_config", lambda: None)
@@ -85,7 +86,7 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
         for s, h in handlers.items():
             signal.signal(s, h)
     assert health == ["ok", 404]  # nothing but /healthz
-    assert clients == ["dummy", None]  # the control issue is read anonymously
+    assert clients == ["dummy", "ro"]  # the control issue is read with the read-only token
     assert not sender.sent  # nothing alerted on a clean start
     assert started == ([1] if mode == "app" else [])  # Socket Mode only in app mode
     assert cfg.cluster.db_path.exists()

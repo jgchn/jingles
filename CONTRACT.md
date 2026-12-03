@@ -84,7 +84,7 @@ Deliver (manifests only; nothing is applied):
 
 ### integrator (after the five owners)
 
-Owns the shared files and `controller.main()`: wire config, db, `GitHubClient(token, owner=cfg.owner)`, `posting.reconcile_posting` at startup, a `ControlIssue` on an anonymous `GitHubClient(None, ...)` passed to the `Poller`, `JobLauncher(on_finished=statemachine.on_run_finished bound with conn/cfg/launcher/alert/now, github=..., sync_mirror=jobs.mirror.sync_mirror bound with the token)`, `Alerter`, `Poller`, `Scheduler(fire_digest=send_digest(..., scheduled=True))`, the Slack sender for `slack.mode` (`WebhookSender`, or `ChimeApp`, whose Socket Mode connect retries with backoff), `/healthz` on `cluster.health_port`, and the sandbox API on `cluster.sandbox_api_port`; apply the shared-file changes owners reported.
+Owns the shared files and `controller.main()`: wire config, db, `GitHubClient(token, owner=cfg.owner)`, `posting.reconcile_posting` at startup, a `ControlIssue` on `controller.control_github` passed to the `Poller`, `JobLauncher(on_finished=statemachine.on_run_finished bound with conn/cfg/launcher/alert/now, github=..., sync_mirror=jobs.mirror.sync_mirror bound with the token)`, `Alerter`, `Poller`, `Scheduler(fire_digest=send_digest(..., scheduled=True))`, the Slack sender for `slack.mode` (`WebhookSender`, or `ChimeApp`, whose Socket Mode connect retries with backoff), `/healthz` on `cluster.health_port`, and the sandbox API on `cluster.sandbox_api_port`; apply the shared-file changes owners reported.
 
 ## How modules interact
 
@@ -102,7 +102,7 @@ JobLauncher.start_ready --> mirror.sync_mirror --> agent Job: jingles-agent-run 
 JobLauncher.collect_finished --> parse_review, db.finish_run (+ draft), posting.deliver_draft
                              --> on_finished(run, result) = statemachine.on_run_finished
 Poller.poll_once --> posting.sync_drafts (follow pending reviews by id, retry, feedback)
-                 --> ControlIssue.poll_once --anonymous GitHub--> pause/resume/digest/Launcher.enqueue
+                 --> ControlIssue.poll_once --read-only token--> pause/resume/digest/Launcher.enqueue
 chime: reads db (prs, runs, drafts, issues, summaries, kv); writes summaries and kv (paused, digest window, alert stamps)
 alerts: Poller and JobLauncher call AlertFn = chime.alerts.Alerter.send_alert
 ```
