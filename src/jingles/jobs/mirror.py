@@ -13,6 +13,17 @@ from jingles.config import Config
 from jingles.jobs import GIT_AUTH_ENV
 
 GIT_TIMEOUT_S = 600
+# Fetches run inside the controller's memory limit. A repo of large delta-compressed files
+# (accuracy-dashboard's 50 MB snapshots) made index-pack's default threads and delta cache
+# use more than 1 GiB, so the controller was OOM-killed mid-fetch and retried on every start.
+LOW_MEMORY_GIT = (
+    "-c",
+    "pack.threads=1",
+    "-c",
+    "core.deltaBaseCacheLimit=32m",
+    "-c",
+    "core.bigFileThreshold=16m",
+)
 
 
 def sync_mirror(cfg: Config, repo: str, token: str) -> None:
@@ -26,7 +37,7 @@ def sync_mirror(cfg: Config, repo: str, token: str) -> None:
         mirror.parent.mkdir(parents=True, exist_ok=True)
         args = ["clone", "--mirror", f"https://github.com/{repo}.git", str(mirror)]
     subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", *args],
+        ["git", "-c", "core.hooksPath=/dev/null", *LOW_MEMORY_GIT, *args],
         check=True,
         capture_output=True,
         text=True,

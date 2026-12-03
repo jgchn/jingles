@@ -69,7 +69,7 @@ spec:
             timeoutSeconds: 5
           resources:
             requests: { cpu: 250m, memory: 512Mi }
-            limits: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "1", memory: 2Gi }  # git fetches of large repos run here
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
