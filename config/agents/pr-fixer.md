@@ -42,7 +42,7 @@ Before committing, run through `sandbox-run` the tests of the packages or module
 ## 4. Commit and write the replies
 
 - Commit each logical fix with `jingles-git add <files>` and `jingles-git commit -m "<short imperative message>"`. Only committed changes are pushed; uncommitted edits are dropped. Never amend the PR's existing commits.
-- Never write trailers (`Co-authored-by`, `Signed-off-by`, `Assisted-by`) in a commit message, including in a merge commit's message: Jingles adds the one `Assisted-by` line, and refuses to push a commit with a tool as co-author or sign-off or a second `Assisted-by`.
+- Don't write `Co-authored-by` or `Signed-off-by` trailers in a commit message, including a merge commit's: end it with only the one `Assisted-by: Claude Code` line. Jingles refuses to push a commit with a tool as co-author or sign-off, or with a second `Assisted-by`.
 - Write one JSON object to `$FIX_OUT` with the Write tool, even when you only reply:
   ```json
   {
