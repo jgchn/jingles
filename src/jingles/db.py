@@ -168,6 +168,11 @@ def ping_kv_key(event: str, repo: str, number: int) -> str:
     return f"ping:{event}:{repo}#{number}"
 
 
+def ci_finished_kv_key(repo: str, number: int) -> str:
+    """kv key holding the head sha a CI_FINISHED reviewer rerun was last claimed for."""
+    return f"ci_finished:{repo}#{number}"
+
+
 def alert_kv_key(kind: AlertKind) -> str:
     """kv key holding the last time an alert of this kind was sent (hourly rate limit)."""
     return f"alert:{kind}"

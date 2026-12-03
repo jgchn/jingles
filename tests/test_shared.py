@@ -75,6 +75,7 @@ def test_load_config_from_env(monkeypatch, tmp_path) -> None:
     [
         (RunKind.REVIEWER, "notes\nVERDICT: CONTINUE (2 blocking)", Outcome.CONTINUE, "2 blocking"),
         (RunKind.REVIEWER, "**VERDICT: READY**", Outcome.READY, None),
+        (RunKind.REVIEWER, "`VERDICT: WAITING_ON_CI`", Outcome.WAITING_ON_CI, None),
         (
             RunKind.FIXER,
             "STATUS: BLOCKED (ambiguous conflict)\n",
