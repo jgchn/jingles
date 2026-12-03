@@ -158,7 +158,9 @@ def test_renders_overlay_without_printing_secrets(deploy: Path) -> None:
         }
     ]
     controller_env = {e["name"]: e for e in pod["containers"][0]["env"]}
-    assert "GITHUB_TOKEN" in controller_env and "GITHUB_READ_TOKEN" not in controller_env
+    assert controller_env["GITHUB_TOKEN"]["valueFrom"]["secretKeyRef"]["name"] == "jingles-github"
+    ref = controller_env["GITHUB_READ_TOKEN"]["valueFrom"]["secretKeyRef"]  # the control issue
+    assert ref == {"name": "jingles-github-read", "key": "GITHUB_READ_TOKEN"}
     for key in ("SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"):  # either mode works
         ref = controller_env[key]["valueFrom"]["secretKeyRef"]
         assert ref == {"name": "jingles-slack", "key": key, "optional": True}

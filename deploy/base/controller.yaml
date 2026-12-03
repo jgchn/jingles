@@ -38,6 +38,9 @@ spec:
             - name: GITHUB_TOKEN
               valueFrom:
                 secretKeyRef: { name: jingles-github, key: GITHUB_TOKEN }
+            - name: GITHUB_READ_TOKEN  # reads the control issue only
+              valueFrom:
+                secretKeyRef: { name: jingles-github-read, key: GITHUB_READ_TOKEN }
             - name: LITELLM_KEY
               valueFrom:
                 secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }

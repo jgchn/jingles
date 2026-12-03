@@ -27,7 +27,7 @@ from jingles.types import PostingMode
 ENV_CONFIG = "JINGLES_CONFIG"  # path to config.yaml
 DEFAULT_CONFIG_PATH = "/etc/jingles/config.yaml"
 ENV_GITHUB_TOKEN = "GITHUB_TOKEN"  # Secret jingles-github, read/write; controller only
-ENV_GITHUB_READ_TOKEN = "GITHUB_READ_TOKEN"  # Secret jingles-github-read; agent pods
+ENV_GITHUB_READ_TOKEN = "GITHUB_READ_TOKEN"  # Secret jingles-github-read; agent pods, control issue
 ENV_LITELLM_KEY = "LITELLM_KEY"  # Secret jingles-litellm
 ENV_SLACK_BOT_TOKEN = "SLACK_BOT_TOKEN"  # Secret jingles-slack, app mode
 ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack, app mode
