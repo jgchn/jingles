@@ -91,6 +91,8 @@ def make_pr(number: int = 1234, **overrides) -> PRSnapshot:
         is_draft=False,
         head_sha="a" * 40,
         base_ref="main",
+        head_ref=f"feature-{number}",
+        head_repo=REPO,
         requested_reviewers=(OWNER,),
         additions=120,
         deletions=30,
@@ -148,6 +150,10 @@ class FakeGitHub:
     reviews: dict[int, FakeReview] = field(default_factory=dict)
     issue_comments: list[IssueComment] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # Fixer writes: (repo, number, comment_id or None for a PR comment, body), in order.
+    replies: list[tuple[str, int, int | None, str]] = field(default_factory=list)
+    ci_logs: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    reruns: list[tuple[str, str]] = field(default_factory=list)
 
     def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
         self.prs[(pr.repo, pr.number)] = pr
@@ -229,6 +235,21 @@ class FakeGitHub:
     def list_issue_comments(self, repo: str, number: int) -> list[IssueComment]:
         self.calls.append(f"list_issue_comments {repo}#{number}")
         return list(self.issue_comments)
+
+    def reply_to_review_comment(self, repo: str, number: int, comment_id: int, body: str) -> str:
+        self.replies.append((repo, number, comment_id, body))
+        return f"https://github.com/{repo}/pull/{number}#discussion_r{len(self.replies)}"
+
+    def post_issue_comment(self, repo: str, number: int, body: str) -> str:
+        self.replies.append((repo, number, None, body))
+        return f"https://github.com/{repo}/pull/{number}#issuecomment-{len(self.replies)}"
+
+    def failed_job_logs(self, repo: str, head_sha: str) -> dict[str, str]:
+        return dict(self.ci_logs.get((repo, head_sha), {}))
+
+    def rerun_failed_jobs(self, repo: str, head_sha: str) -> int:
+        self.reruns.append((repo, head_sha))
+        return 1
 
 
 @dataclass

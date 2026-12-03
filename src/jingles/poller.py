@@ -12,7 +12,7 @@ from jingles import db, posting, statemachine
 from jingles.config import Config
 from jingles.control import ControlIssue
 from jingles.github import GitHubAuthError, GitHubError
-from jingles.types import AlertFn, AlertKind, GitHubAPI, Launcher, PRListItem, utcnow
+from jingles.types import AlertFn, AlertKind, GitHubAPI, Launcher, NotifyFn, PRListItem, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -30,8 +30,11 @@ class Poller:
         launcher: Launcher,
         alert: AlertFn,
         control: ControlIssue | None = None,
+        notify: NotifyFn | None = None,
     ) -> None:
+        """notify gets the state machine's pings about my PRs (chime.pings.Pinger.ping)."""
         self._cfg = cfg
+        self._notify = notify
         self._control = control
         self._db_path = db_path
         self._github = github
@@ -105,7 +108,9 @@ class Poller:
         for number in to_fetch:
             with self._guard(f"{repo}#{number}", auth_stops_repo=True):
                 snap = self._github.get_pr(repo, number)
-                statemachine.observe(conn, self._cfg, snap, teams, self._launcher, now)
+                statemachine.observe(
+                    conn, self._cfg, snap, teams, self._launcher, now, self._notify
+                )
                 self._seen_updated[(repo, number)] = snap.updated_at
         self._poll_issues(conn, repo, now)
         with self._guard(f"{repo} drafts", auth_stops_repo=True):

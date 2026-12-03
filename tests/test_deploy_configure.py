@@ -326,3 +326,19 @@ def test_image_digest_renders(deploy: Path) -> None:
     ]
     assert controller["image"] == f"registry.test:5000/team/jingles@{DIGEST}"
     assert controller["imagePullPolicy"] == "IfNotPresent"
+
+
+def test_fixer_is_off_by_default_and_on_enables_it_for_me(deploy: Path) -> None:
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["fixer"]["authors"] == []
+    _set(deploy, FIXER="on")
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["fixer"]["authors"] == ["jgchn"]
+
+
+def test_bad_fixer_value_fails(deploy: Path) -> None:
+    _set(deploy, FIXER="yes")
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "FIXER must be on or off" in proc.stderr

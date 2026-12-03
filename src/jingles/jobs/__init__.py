@@ -17,6 +17,8 @@ ENV_RUN_TOKEN_FILE = "JINGLES_RUN_TOKEN_FILE"  # file holding it, read by sandbo
 ENV_GH_TOKEN_FILE = "JINGLES_GH_TOKEN_FILE"  # file holding GITHUB_READ_TOKEN, for jingles-gh-get
 ENV_SANDBOX_URL = "JINGLES_SANDBOX_URL"  # cluster.controller_internal_url
 ENV_REVIEW_OUT = "REVIEW_OUT"  # the reviewer writes its review JSON here; the controller posts
+ENV_FIX_OUT = "FIX_OUT"  # the fixer writes its replies JSON here; the controller posts them
+ENV_CI_LOGS = "JINGLES_CI_LOGS"  # dir of failed CI job logs the controller fetched for the fixer
 # claude_config_dir/<runs.config_sha>, mounted read-only: agent files, CLAUDE.md, cluster prompt
 ENV_AGENT_CONFIG = "JINGLES_AGENT_CONFIG"
 ENV_WORKTREE = "JINGLES_WORKTREE"  # set by agent_run for claude; sandbox-run resolves cwd from it
@@ -29,6 +31,9 @@ ENV_WORKTREE = "JINGLES_WORKTREE"  # set by agent_run for claude; sandbox-run re
 TRANSCRIPT_FILE = "transcript.jsonl"  # claude --output-format stream-json, one event per line
 REVIEW_FILE = "review.json"  # $REVIEW_OUT, a types.ReviewPayload
 RESULT_FILE = "result.json"  # types.RunResult.to_dict()
+FIX_FILE = "fix.json"  # $FIX_OUT, a types.FixPayload
+BUNDLE_FILE = "fix.bundle"  # the fixer's new commits, bundled by agent_run for the controller
+CI_LOGS_DIR = "ci-logs"  # $JINGLES_CI_LOGS: <job>.log tails, written before a fixer run starts
 
 # Let git and gh authenticate to GitHub with GH_TOKEN, without writing credentials to disk.
 GIT_AUTH_ENV = {

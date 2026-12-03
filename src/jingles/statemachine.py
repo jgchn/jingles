@@ -5,6 +5,10 @@ The state machine is the only writer of prs.state, review_requested_ever, dirty,
 round_count; the poller calls observe(), the launcher calls on_run_finished(). Each
 public function holds _LOCK across its read-decide-write, so the poller and launcher
 threads can't overwrite each other's update of the same PR row.
+
+It also decides the pings about my PRs (DESIGN.md 5.1), sent through notify: ready to
+merge (the latest review of the current head says READY, CI is green, and there is no
+conflict; once per head), rejected by the reviewer, and the fixer loop blocked.
 """
 
 import hashlib
@@ -21,6 +25,7 @@ from jingles.db import PRRecord, RunRecord
 from jingles.types import (
     AlertFn,
     Launcher,
+    NotifyFn,
     Outcome,
     PRSnapshot,
     PRState,
@@ -32,14 +37,16 @@ from jingles.types import (
     Trigger,
 )
 
-# Triggers that only the fixer acts on (my PRs, v2); in v0 they are recorded but not run.
-_FIXER_TRIGGERS = frozenset({Trigger.CI_FAILED, Trigger.CONFLICT})
+# Triggers only the fixer acts on; on PRs without the fixer they are recorded but not run.
+_FIXER_ONLY = frozenset({Trigger.CI_FAILED, Trigger.CONFLICT})
 # One controller process; db.upsert_pr rewrites the whole row, so updates must not interleave.
 _LOCK = threading.Lock()
-# DONE and BLOCKED PRs wake only on these (4.2): comments alone don't reopen a finished review.
+# DONE and BLOCKED PRs wake only on these (4.2): comments alone don't reopen a finished
+# review, except on PRs whose fixer answers human comments (_fixer_triggers).
 _WAKES_FINISHED = frozenset(
-    {Trigger.NEW_COMMITS, Trigger.REVIEW_REQUESTED, Trigger.STATE_CHANGE} | _FIXER_TRIGGERS
+    {Trigger.NEW_COMMITS, Trigger.REVIEW_REQUESTED, Trigger.STATE_CHANGE} | _FIXER_ONLY
 )
+_FINISHED = (PRState.DONE, PRState.BLOCKED, PRState.DORMANT)
 
 
 def snapshot_hash(snap: PRSnapshot) -> str:
@@ -140,6 +147,7 @@ def observe(
     my_teams: list[str],
     launcher: Launcher,
     now: datetime,
+    notify: NotifyFn | None = None,
 ) -> PRRecord:
     """Apply one fetched snapshot: upsert the prs row and enqueue runs as needed.
 
@@ -150,10 +158,13 @@ def observe(
     - Snoozed PRs (snoozed_until > now) don't enqueue unless the snapshot changed.
     - PRs over limits.max_pr_lines are not enqueued automatically.
     - Posting mode comes from cfg.posting_mode(author).
+    - A DONE PR of mine whose READY review is now green and mergeable pings notify.
     Returns the stored record.
     """
     with _LOCK:
-        return _observe(conn, cfg, snap, my_teams, launcher, now)
+        rec = _observe(conn, cfg, snap, my_teams, launcher, now)
+        _ping_ready(conn, cfg, rec, notify)
+        return rec
 
 
 def _observe(
@@ -191,21 +202,29 @@ def on_run_finished(
     launcher: Launcher,
     alert: AlertFn,
     now: datetime,
+    notify: NotifyFn | None = None,
 ) -> None:
-    """Transition after a run (4.2). Called by the launcher after db.finish_run.
+    """Transition after a run (4.2). Called by the launcher after db.finish_run (and, for a
+    fixer, after its work was pushed and posted).
 
     Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; READY/REJECT/CLOSED -> DONE.
     Fixer: CONTINUE -> REVIEWING (enqueue FOLLOW_UP reviewer); DONE -> DONE; BLOCKED -> BLOCKED.
     Fixer runs increment round_count; past fixer.max_rounds -> BLOCKED.
     Failed run (result.ok False): state unchanged. If the PR is dirty, clear it and
     enqueue a FOLLOW_UP run of the right kind.
+    On my PRs, notify gets the ready, rejected, and blocked pings.
     """
     with _LOCK:
-        _on_run_finished(conn, cfg, run, result, launcher)
+        _on_run_finished(conn, cfg, run, result, launcher, notify)
 
 
 def _on_run_finished(
-    conn: sqlite3.Connection, cfg: Config, run: RunRecord, result: RunResult, launcher: Launcher
+    conn: sqlite3.Connection,
+    cfg: Config,
+    run: RunRecord,
+    result: RunResult,
+    launcher: Launcher,
+    notify: NotifyFn | None = None,
 ) -> None:
     pr = db.get_pr(conn, run.repo, run.number)
     # Closed PRs stay DONE; manual runs on untracked PRs don't start tracking them.
@@ -222,6 +241,16 @@ def _on_run_finished(
     if follow_up:
         launcher.enqueue(_request(cfg, pr, follow_up, Trigger.FOLLOW_UP))
     db.update_pr(conn, pr.repo, pr.number, state=state, round_count=rounds, dirty=False)
+    if notify is None or not cfg.is_mine(pr.author) or not result.ok:
+        return
+    if state == PRState.BLOCKED and pr.state != PRState.BLOCKED:
+        reason = result.detail if result.outcome == Outcome.BLOCKED else None
+        reason = reason or f"{rounds} of {cfg.fixer.max_rounds} fixer rounds used"
+        notify(f":warning: Fixer blocked on {_link(pr)}: {reason}.")
+    elif run.kind == RunKind.REVIEWER and result.outcome == Outcome.REJECT:
+        detail = f": {result.detail}" if result.detail else ""
+        notify(f":x: The agent review recommends rejecting {_link(pr)}{detail}.")
+    _ping_ready(conn, cfg, db.get_pr(conn, pr.repo, pr.number), notify)
 
 
 def sweep_dormant(conn: sqlite3.Connection, cfg: Config, now: datetime) -> list[tuple[str, int]]:
@@ -302,7 +331,8 @@ def _apply_triggers(
 
     state = rec.state
     if state in (PRState.DONE, PRState.BLOCKED):
-        triggers = [t for t in triggers if t in _WAKES_FINISHED]
+        wakes = _WAKES_FINISHED | (_fixer_triggers(cfg, snap.author) & {Trigger.HUMAN_COMMENT})
+        triggers = [t for t in triggers if t in wakes]
     newly_tracked = state == PRState.UNTRACKED
     kind = _run_kind(cfg, snap.author, triggers)
     if kind is None:
@@ -323,26 +353,44 @@ def _apply_triggers(
     if (snoozed and not changed) or too_big:
         return replace(rec, state=PRState.WAITING) if newly_tracked else rec
 
-    launcher.enqueue(_request(cfg, rec, kind, _primary(kind, triggers)))
+    launcher.enqueue(_request(cfg, rec, kind, _primary(cfg, snap.author, kind, triggers)))
+    if state in _FINISHED and any(t not in _FIXER_ONLY for t in triggers):
+        # A person woke the loop up (CI or a conflict alone doesn't): a fresh set of rounds.
+        rec = replace(rec, round_count=0)
     return replace(rec, state=PRState.FIXING if kind == RunKind.FIXER else PRState.REVIEWING)
 
 
+def _fixer_triggers(cfg: Config, author: str) -> frozenset[Trigger]:
+    """The triggers the fixer acts on for a PR by author (4.4); none without the fixer."""
+    if not cfg.fixer_enabled_for(author):
+        return frozenset()
+    f = cfg.fixer
+    return frozenset(
+        t
+        for t, on in (
+            (Trigger.CONFLICT, f.handle_merge_conflicts),
+            (Trigger.CI_FAILED, f.handle_ci_failures),
+            (Trigger.HUMAN_COMMENT, f.respond_to_human_comments),
+        )
+        if on
+    )
+
+
 def _run_kind(cfg: Config, author: str, triggers: list[Trigger]) -> RunKind | None:
-    """Which agent these triggers call for (4.1); fixer triggers need the fixer enabled."""
-    if cfg.fixer_enabled_for(author) and (
-        (Trigger.CI_FAILED in triggers and cfg.fixer.handle_ci_failures)
-        or (Trigger.CONFLICT in triggers and cfg.fixer.handle_merge_conflicts)
-    ):
+    """Which agent these triggers call for (4.1): the fixer if it acts on any of them,
+    else the reviewer unless they are all fixer-only."""
+    if _fixer_triggers(cfg, author).intersection(triggers):
         return RunKind.FIXER
-    if any(t not in _FIXER_TRIGGERS for t in triggers):
+    if any(t not in _FIXER_ONLY for t in triggers):
         return RunKind.REVIEWER
     return None
 
 
-def _primary(kind: RunKind, triggers: list[Trigger]) -> Trigger:
+def _primary(cfg: Config, author: str, kind: RunKind, triggers: list[Trigger]) -> Trigger:
     """The trigger recorded on the run: the first one that kind of agent acts on."""
-    fixer_kind = kind == RunKind.FIXER
-    return next(t for t in triggers if (t in _FIXER_TRIGGERS) == fixer_kind)
+    if kind == RunKind.FIXER:
+        return next(t for t in triggers if t in _fixer_triggers(cfg, author))
+    return next(t for t in triggers if t not in _FIXER_ONLY)
 
 
 def _next_state(
@@ -365,6 +413,32 @@ def _next_state(
     if out == Outcome.BLOCKED or rounds >= cfg.fixer.max_rounds:
         return PRState.BLOCKED, None
     return PRState.REVIEWING, RunKind.REVIEWER
+
+
+def _link(pr: PRRecord) -> str:
+    return f"<{pr.url}|{pr.repo.split('/')[-1]}#{pr.number}> {pr.title}"
+
+
+def _ping_ready(
+    conn: sqlite3.Connection, cfg: Config, pr: PRRecord | None, notify: NotifyFn | None
+) -> None:
+    """Ping once per head that my DONE PR is ready to merge: its latest review, of this
+    head, says READY, CI is green (or there is none), and GitHub reports no conflict."""
+    if notify is None or pr is None or not cfg.is_mine(pr.author) or pr.state != PRState.DONE:
+        return
+    if pr.gh_state != "open" or pr.checks_state not in (None, "success"):
+        return
+    if pr.mergeable != "MERGEABLE":
+        return
+    done = db.list_runs(conn, pr.repo, pr.number, [RunStatus.SUCCEEDED], limit=20)
+    review = next((r for r in done if r.kind == RunKind.REVIEWER), None)
+    if review is None or review.outcome != Outcome.READY or review.head_sha != pr.head_sha:
+        return
+    key = db.ping_kv_key("ready", pr.repo, pr.number)
+    if db.get_kv(conn, key) == pr.head_sha:
+        return
+    db.set_kv(conn, key, pr.head_sha)
+    notify(f":white_check_mark: Ready to merge: {_link(pr)}")
 
 
 def _request(cfg: Config, pr: PRRecord, kind: RunKind, trigger: Trigger) -> RunRequest:

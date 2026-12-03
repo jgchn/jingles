@@ -3,22 +3,21 @@
 The CLI runs with --permission-mode dontAsk, so any tool call not matched by `allow` is
 denied instead of prompting, and `deny` wins over `allow`. PR content is untrusted, so
 the agent gets no raw gh, git, or curl: GitHub reads go through jingles-gh-get (GET only,
-watched repos, read token), git through jingles-git (read-only subcommands), and code
-through sandbox-run. The reviewer never posts; the controller posts what it writes to
-$REVIEW_OUT. In rules, "//" starts an absolute path; Read rules also cover Grep and Glob.
+watched repos, read token), git through jingles-git, and code through sandbox-run.
+Neither agent posts or pushes: the controller posts the review the reviewer writes to
+$REVIEW_OUT, and pushes the fixer's local commits and posts the replies it writes to
+$FIX_OUT. The fixer may also edit its worktree (never .git) and commit with jingles-git.
+In rules, "//" starts an absolute path; Read rules also cover Grep and Glob.
 """
 
 from pathlib import Path
 
-from jingles.jobs import REVIEW_FILE
+from jingles.jobs import FIX_FILE, REVIEW_FILE
+from jingles.types import RunKind
 
 PERMISSION_MODE = "dontAsk"
 
 _WRAPPERS = ("Bash(jingles-gh-get *)", "Bash(jingles-git *)", "Bash(sandbox-run *)")
-
-# v2 designs the fixer's write path (push and reply wrappers). Not used until then: a
-# fixer run gets the reviewer's lists, so it can read and test but not change anything.
-_FIXER = ("Edit", "Write")
 
 _ALWAYS_DENY = (
     "Read(//proc/**)",
@@ -62,17 +61,26 @@ def _abs(path: Path) -> str:
     return "/" + str(path)
 
 
-def permissions(worktree: Path, run_dir: Path, data_dir: Path, secrets_dir: Path) -> dict:
-    """The settings.json `permissions` block for one run of either kind (see _FIXER);
-    $REVIEW_OUT is run_dir/REVIEW_FILE, and secrets_dir holds the wrappers' token files."""
+def _writable(kind: RunKind, worktree: Path, run_dir: Path) -> list[str]:
+    """Edit rules (Claude Code checks Write against Edit rules too; a Write(path) rule never
+    matches): the reviewer's $REVIEW_OUT, or the fixer's worktree and $FIX_OUT."""
+    if kind == RunKind.REVIEWER:
+        return [f"Edit({_abs(run_dir / REVIEW_FILE)})"]
+    return [f"Edit({_abs(worktree)}/**)", f"Edit({_abs(run_dir / FIX_FILE)})"]
+
+
+def permissions(
+    kind: RunKind, worktree: Path, run_dir: Path, data_dir: Path, secrets_dir: Path
+) -> dict:
+    """The settings.json `permissions` block for one run of kind; secrets_dir holds the
+    wrappers' token files. Nobody may edit the worktree's .git: jingles-git commits, and
+    the controller pushes only what descends from the PR head."""
     allow = [
         f"Read({_abs(worktree)}/**)",
         f"Read({_abs(run_dir)}/**)",
         "Read(~/.claude/**)",
         *_WRAPPERS,
-        # Claude Code checks Write (and Edit) against Edit rules; a Write(path) rule never
-        # matches. This is the only file the agent may create or change.
-        f"Edit({_abs(run_dir / REVIEW_FILE)})",
+        *_writable(kind, worktree, run_dir),
     ]
     deny = [
         *_ALWAYS_DENY,
@@ -80,6 +88,8 @@ def permissions(worktree: Path, run_dir: Path, data_dir: Path, secrets_dir: Path
         f"Read({_abs(secrets_dir)})",
         f"Read({_abs(secrets_dir)}/**)",
         *(f"Read(~/{p})" for p in _HOME_DENY),
+        f"Edit({_abs(worktree)}/.git)",
+        f"Edit({_abs(worktree)}/.git/**)",
     ]
     return {
         "allow": allow,
@@ -89,10 +99,10 @@ def permissions(worktree: Path, run_dir: Path, data_dir: Path, secrets_dir: Path
     }
 
 
-def allowed_tools() -> frozenset[str]:
-    """Tool names some allow rule matches: the most an agent file's `tools` may list.
-    Agent files come from synced config (jobs.claude_config), which can never widen this."""
-    allow = permissions(Path(), Path(), Path(), Path())["allow"]
+def allowed_tools(kind: RunKind) -> frozenset[str]:
+    """Tool names some allow rule for kind matches: the most its agent file's `tools` may
+    list. Agent files come from synced config (jobs.claude_config), which can never widen this."""
+    allow = permissions(kind, Path(), Path(), Path(), Path())["allow"]
     names = {rule.partition("(")[0] for rule in allow}
     if "Edit" in names:  # Edit rules govern the Write tool too
         names.add("Write")

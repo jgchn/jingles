@@ -1,11 +1,13 @@
 # Jingles & Chime: always-on PR assistant on the cluster
 
-Status: draft for discussion (revised 2026-12-02)
+Status: draft for discussion (revised 2026-12-02, rev 12)
 Owner: jgchn
 
 **Names:** *Jingles* is the system (controller, agent Jobs, the public PR board) and the shorthand used everywhere: repo `jingles`, cluster resources prefixed `jingles-`. *Chime* is the Slack bot that reports to me.
 
-Revision notes (rev 11): the status page is gone, and nothing on the cluster accepts inbound traffic except `/healthz` for the kubelet probes and the sandbox API for agent pods (no Route, no oauth-proxy, no status page Service). GitHub-native pieces replace it: in `manual` mode a draft becomes my own **pending review** on the PR, which I edit and submit (or delete) on GitHub, and the controller follows it by review id (section 4.6); pause, resume, on-demand digest, and re-review are comments on a public **control issue** (section 5.4); the digest gains a status line and a "Drafts waiting on GitHub" section (5.2); a scheduled workflow publishes a public **PR board** with turnaround metrics to GitHub Pages (6.1); and `deploy/transcript.sh <run-id>` prints a run's transcript.
+Revision notes (rev 12): v2, the fixer. The fixer still holds only the read-only token: it edits its worktree, commits locally with `jingles-git` (`add`, `rm`, `restore`, `commit`, `merge`, fixer runs only), and writes its thread replies, an optional PR comment, and a CI re-run request to `$FIX_OUT`. After claude exits, `jingles-agent-run` bundles the new commits; the controller fetches the bundle into its mirror with fsck on, checks that it descends from the PR head the run started from (still the head on GitHub, on a branch of the repo itself), fast-forwards the branch with its own token (never a force-push), then posts the replies with markers so a retry never posts twice, and re-runs failed CI jobs once. Before a fixer run the controller saves the failed CI jobs' log tails into the run dir, since agents can't reach the log storage. Human comments on my PRs start the fixer, wake a finished loop, and reset its round count; ready, rejected, and blocked pings go to Slack, held during quiet hours. The fixer is opt-in per deploy (`FIXER=on`), since the controller's token needs Contents and Actions write (sections 3.3, 4.4, 5.1, 8, 9).
+
+Rev 11: the status page is gone, and nothing on the cluster accepts inbound traffic except `/healthz` for the kubelet probes and the sandbox API for agent pods (no Route, no oauth-proxy, no status page Service). GitHub-native pieces replace it: in `manual` mode a draft becomes my own **pending review** on the PR, which I edit and submit (or delete) on GitHub, and the controller follows it by review id (section 4.6); pause, resume, on-demand digest, and re-review are comments on a public **control issue** (section 5.4); the digest gains a status line and a "Drafts waiting on GitHub" section (5.2); a scheduled workflow publishes a public **PR board** with turnaround metrics to GitHub Pages (6.1); and `deploy/transcript.sh <run-id>` prints a run's transcript.
 
 Rev 10: Chime gets a webhook mode, now the default, for workspaces where I can't install apps. A Slack Workflow Builder workflow started "From a webhook" DMs me its `message` variable; Chime POSTs plain-text digests (same sections, raw URLs, split into labeled parts under 3,500 characters) and alerts to it, retrying 429 and 5xx, and never logs the URL. There is no Socket Mode or slack_bolt in this mode, so `/pr` commands are app mode only; Pause, Resume, and Send digest now (which doesn't move the scheduled window) are on the status page in both modes (sections 5.4, 5.6, 6.1). The 5.5 manifest enables the Messages tab and fixes the `/pr` usage hint. GitHub tokens are fine-grained PATs owned by `inference-sim` with v0's minimal permissions (section 8).
 
@@ -71,14 +73,14 @@ Non-goals for v1: approving or merging PRs, posting to team channels without my 
  |   - Slack: workflow webhook DMs, or app over Socket Mode (/pr)    |
  |   - control issue commands (public, read without a token)        |
  |   - inbound: only /healthz (kubelet) and the sandbox API (agents) |
- |   - fetches repo mirrors; pending reviews (only GitHub writer)    |
+ |   - mirrors; reviews, fixer pushes and replies (only GitHub writer)|
  |   - launches one agent Job per PR run ----------+                 |
  |                                                 |                 |
  |  agent Job (one per PR run, many in parallel)   v                 |
  |   - claude -p ... --agent pr-reviewer | pr-fixer                  |
  |   - has: read-only GitHub token; LiteLLM key in a sidecar only    |
  |   - mounts its worktree and run dir; mirror read-only; no DB      |
- |   - writes the review to $REVIEW_OUT, never posts                 |
+ |   - writes $REVIEW_OUT or local commits + $FIX_OUT; never posts   |
  |   - runs tests only through `sandbox-run` ---------+              |
  |                                                    |              |
  |  deps Job (once per run, before its sandboxes)     v              |
@@ -146,9 +148,9 @@ Agent behavior is config, not code. Everything that shapes it lives in this repo
 | File | What it is |
 |---|---|
 | `pr-reviewer.md` | The cluster reviewer: my local agent's review standards, severity labels, body format, marker, and verdict line, with cluster mechanics (worktree already at `$JINGLES_WORKTREE`, `jingles-gh-get`, `jingles-git`, `sandbox-run`, review written to `$REVIEW_OUT`) |
-| `pr-fixer.md` | v2 draft; v0 never runs it, and it can't push yet |
+| `pr-fixer.md` | The cluster fixer: conflicts, then CI failures, then review feedback (4.4); commits with `jingles-git`, writes replies to `$FIX_OUT`, and ends with a STATUS line |
 | `CLAUDE.md` | The global writing rules (American English, no em dashes, one-line captions) |
-| `cluster-prompt.md` | Appended to the system prompt; `$JINGLES_WORKTREE` and `$REVIEW_OUT` are replaced with the run's paths. It says to write the review to `$REVIEW_OUT` in every posting mode |
+| `cluster-prompt.md` | Appended to the system prompt; `$JINGLES_WORKTREE`, `$REVIEW_OUT`, `$FIX_OUT`, and `$JINGLES_CI_LOGS` are replaced with the run's paths. It says agents never post or push: the reviewer writes to `$REVIEW_OUT`, the fixer commits locally and writes to `$FIX_OUT` |
 
 Updating them is a commit to `main`, with no new image or redeploy:
 
@@ -233,16 +235,19 @@ The fixer acts on three kinds of input, in this order of priority on each run:
 2. **CI failures.** Read the failing job logs (`gh run view --log-failed`), fix what the PR caused, run the tests, and push. If the failure looks unrelated to the PR (infra flake, runner timeout, a test that also fails on `main`), re-run the failed jobs once (`gh run rerun --failed`); if it fails again, report it instead of patching around it.
 3. **Review feedback.** Same as today: fix Blocking and Should fix findings, cheap Nits, and reply in threads.
 
-These require updating `pr-fixer.md` in the shared config repo, which also gives my local fixer the same abilities:
+`config/agents/pr-fixer.md` carries these steps: never rebase or force-push, merge the base branch to resolve conflicts, and end with `STATUS: CONTINUE` (it committed, replied, or asked for a re-run), `STATUS: DONE (ready|rejected|closed|nothing to do)`, or `STATUS: BLOCKED (<reason>)` so the controller can tell "stuck" apart from "done".
 
-- relax "never rebase" to "never rebase or force-push; merge the base branch to resolve conflicts"
-- add the CI-failure and conflict steps above
-- add a `STATUS: BLOCKED (<reason>)` outcome so the controller can tell "stuck" apart from "done"
+How the fixer's work reaches GitHub (the fixer never holds a token that can write):
+
+- **In the agent pod.** The fixer edits files in its worktree (never `.git`) and commits with `jingles-git add|rm|restore|commit|merge`, authored as `fixer.commit_name`/`commit_email` (default my login and its noreply address); options that read files outside the repo or run programs (`commit -F`, `-t`, `--author`, signing, `merge -s`, `--pathspec-from-file`) are refused. Base branches are there as `origin/<branch>`. It writes `{"replies": [{"comment_id", "body"}], "comment", "rerun_failed"}` to `$FIX_OUT`. When claude exits, `jingles-agent-run` bundles the commits HEAD gained over the PR head (minus what the base branches already have) into the run's `fix.bundle` and records the new HEAD in `result.json`.
+- **CI logs.** Agents can't reach Actions' log storage, so before a fixer Job starts the controller saves the last 64 KiB of each failed job's log on the head under the run's `ci-logs/` (`$JINGLES_CI_LOGS`).
+- **In the controller,** before the state machine sees the run: it validates `fix.json` (bad JSON fails the run), re-reads the PR, and pushes only if the PR head is still the commit the run started from and the branch lives in the repo itself (not a fork). The bundle is fetched into the controller's mirror under a temporary ref with fsck on, must end at the reported commit and descend from that head, and is pushed as a plain fast-forward to the PR branch with the controller's token. Then each reply goes into its thread and the comment onto the PR, through the same HTML comment stripping as reviews, each ending with its own marker (`<!-- pr-fixer run=N reply=I -->`); ones GitHub already shows are skipped, so re-applying after a crash never posts twice. Last, if the fixer asked and nothing was pushed, the failed jobs on the head are re-run once (only runs still on their first attempt, and only with `rerun_flaky_once`).
+- **Outcomes.** A head that moved or a closed PR fails the run quietly (the poller's next look starts what comes next); a refused push, a bad bundle, or a fork fails it with an alert. A fixer that says `CONTINUE` but pushed, replied, and re-ran nothing becomes `BLOCKED (the fixer changed nothing)`, so the loop can't spin. A run whose work a crash left unapplied (`runs.fix_state` still `pending`) is applied at the next startup.
 
 Loop control:
 
-- Round cap: 5 fixer runs per PR (reviews, CI, and conflict fixes all count), then `BLOCKED` with a Slack message.
-- The fixer addresses all comments on my PRs: the reviewer's and teammates' alike. New human comments trigger a fixer run (configurable via `respond_to_human_comments`).
+- Round cap: 5 fixer runs per PR (reviews, CI, and conflict fixes all count), then `BLOCKED` with a Slack message. A person waking a `DONE`, `BLOCKED`, or `DORMANT` PR (a push, a comment, a review request) starts a fresh set of rounds; CI failures and conflicts alone don't, so a fix that keeps breaking CI stays capped.
+- The fixer addresses all comments on my PRs: the reviewer's and teammates' alike. New human comments trigger a fixer run, and wake a `DONE` or `BLOCKED` loop (configurable via `respond_to_human_comments`; without it, comments go to the reviewer and don't wake a finished loop).
 - Suggested workflow: open as a **draft**, let the loop run, get the "ready" ping, then mark it ready for review and send the team message.
 
 ### 4.5 Posting as me
@@ -288,7 +293,7 @@ Every message below goes to my Slack DM with the bot. The only thing that ever a
 | My PR rejected by the reviewer, or loop `BLOCKED` | Immediately |
 | Infrastructure failure (LiteLLM or GitHub auth failing, repeated Job crashes) | Immediately, at most once per hour |
 
-Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest, except failures. CI and conflict fixes the fixer handles on its own don't generate pings.
+Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest, except failures: a held ping isn't sent later, since the digest's "Your PRs" shows the same state. The ready ping goes once per head, as soon as the latest review of that head says READY, CI is green (or there is none), and GitHub reports no conflict, whichever of those comes last. CI and conflict fixes the fixer handles on its own don't generate pings.
 
 ### 5.2 Digest format (draft)
 
@@ -528,9 +533,9 @@ Running tests on every PR, including forks and first-time contributors, while po
 - **Supply chain.** Every GitHub Actions step is pinned to a full commit SHA (with the version in a comment), and the deploy pins the image to a full commit sha tag or digest (`configure.sh` rejects `:main` and `:latest`), so neither a moved tag nor a new push changes what runs. Jobs use `imagePullPolicy: IfNotPresent` only for such immutable images.
 - **Defense in depth.** Agent Jobs get restricted egress: only DNS, GitHub, the LiteLLM proxy, and the controller's sandbox API; no package registries.
 - **DNS exfiltration (accepted v0 risk).** Agent and deps pods can resolve names, so a prompt-injected agent could leak what it can read (the PR, the read-only token) through DNS queries. Accepted for v0 unless the cluster has an egress proxy, in which case the agent and deps egress should go through it and DNS can be limited to cluster names.
-- **Tool permissions: allowlist, never bypass.** Headless agent runs never use `bypassPermissions`. The rendered `settings.json` carries an explicit `permissions.allow` list per agent, and the CLI runs in a mode that denies anything not on the list instead of prompting (`dontAsk`, to be verified against the installed CLI). Reviewer: `Read` (also `Grep` and `Glob`) of its worktree, run dir, and `~/.claude`; `Bash(jingles-gh-get *)` (GET of read endpoints of watched repos, read-only token); `Bash(jingles-git *)` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`); `Bash(sandbox-run *)`; and `Write` to `$REVIEW_OUT` only. It never posts, in either mode (4.6). Explicit `deny` entries cover raw `gh`, `git`, `curl`, `wget`, the web tools, and the rest of the PVC. Fixer (v2) adds `Edit`, `Write`, commits, pushes without `--force`, and comment replies through controller-side wrappers; until then a fixer run gets the reviewer's lists. The agent files' `tools` must stay within these lists (3.3). A denied tool fails the run with a clear reason in the transcript; I widen the list deliberately.
-- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before it reaches GitHub (in `manual` mode as a pending review only I see until I submit it); posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); the fixer only runs on my own PRs; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID, and control issue commands only my GitHub login.
-- **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions (pushes, CI logs, reruns) are v2 fixer needs, not v0. Org approval may be needed. Set an expiry and rotate. Fixer write access (pushes and thread replies) is a v2 design item: it can't simply reuse the agent pod's token.
+- **Tool permissions: allowlist, never bypass.** Headless agent runs never use `bypassPermissions`. The rendered `settings.json` carries an explicit `permissions.allow` list per agent, and the CLI runs in a mode that denies anything not on the list instead of prompting (`dontAsk`, to be verified against the installed CLI). Reviewer: `Read` (also `Grep` and `Glob`) of its worktree, run dir, and `~/.claude`; `Bash(jingles-gh-get *)` (GET of read endpoints of watched repos, read-only token); `Bash(jingles-git *)` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`); `Bash(sandbox-run *)`; and `Write` to `$REVIEW_OUT` only. It never posts, in either mode (4.6). Explicit `deny` entries cover raw `gh`, `git`, `curl`, `wget`, the web tools, and the rest of the PVC. The fixer gets the same reads and wrappers plus `Edit` (and so `Write`) of its worktree and `$FIX_OUT` instead of `$REVIEW_OUT`, with `.git` denied; `jingles-git`'s local writes work only in fixer runs. Neither agent pushes or posts: the controller does, after checking what the fixer left (4.4). The agent files' `tools` must stay within these lists (3.3). A denied tool fails the run with a clear reason in the transcript; I widen the list deliberately.
+- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before it reaches GitHub (in `manual` mode as a pending review only I see until I submit it); posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); the fixer only runs on my own PRs, and only what descends from the PR head it started from is pushed, as a fast-forward, by the controller; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID, and control issue commands only my GitHub login.
+- **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. With the fixer on (`FIXER=on`), the controller's token also needs Contents read and write (pushes), Actions read and write (CI logs, re-runs), and Workflows read and write if a fix may touch `.github/workflows`; the agent pods' token stays read-only, since agents never push (4.4). Org approval may be needed. Set an expiry and rotate.
 - **No inbound surface.** No Route, no OAuth proxy, no status page. The controller listens only on `/healthz` (`cluster.health_port`, 8080, which serves nothing else) for the kubelet probes and on the sandbox API (8081). Its ingress NetworkPolicy admits only agent pods to 8081; the probes come from the pod's node, which OVN-Kubernetes and OpenShift SDN always admit, so 8080 needs no rule there (a CNI that filters node traffic needs the node CIDR allowed to 8080). The only Service is `jingles-controller-internal` for the sandbox API.
 - **Control issue.** Read anonymously, so the controller's token is never sent with it; only comments by my login count, each once, and `/rereview` only reaches watched repos. Anyone can read the issue, so commands carry nothing private.
 - **PR board.** Built in GitHub Actions from public data with the workflow's own token; nothing on the cluster feeds it, so it can't leak drafts, costs, transcripts, or hostnames.
@@ -569,12 +574,14 @@ review:
   include_team_requests: true
   stale_after: 48h
 fixer:
-  authors: [jgchn]
+  authors: [jgchn]               # FIXER=on in jingles.env; empty disables the fixer
   max_rounds: 5
   handle_ci_failures: true
   handle_merge_conflicts: true   # merge base into branch, never rebase
   rerun_flaky_once: true
   respond_to_human_comments: true
+  commit_name: ""                # the fixer's commit author; empty means my login
+  commit_email: ""               # empty means <login>@users.noreply.github.com
 
 limits:
   agent_jobs: 8
@@ -618,7 +625,7 @@ Deploy-only values (image, StorageClass, secrets, the LiteLLM address, and `DEPS
 |---|---|---|
 | v0: shadow + Slack bot | Controller, poller, state machine, per-PR agent Jobs, test sandbox, LiteLLM wiring with configurable models. Slack bot: webhook (5.6) or app connection, failure alerts, the 8 AM daily digest (status line, review requests, new PRs and issues with summaries, gone quiet, drafts waiting on GitHub), and `/pr status`, `/pr pause`, `/pr resume`, `/pr digest` in app mode; control issue commands in either mode. Reviews become my pending reviews on GitHub (`manual` mode for all PRs; agents only hold a read-only token), which I edit and submit or delete there. Nothing is visible to anyone else until I submit. The public PR board on GitHub Pages. | A week of runs; most pending reviews submitted with few deleted comments; digest useful without tweaks; cost per run measured; sandbox verified to have no secrets or egress. |
 | v1: team message + optional auto-posting | Team message with Slack tags and Post button (needs the roster). Switch repos or PR types to `auto` posting where the drafts have proven reliable. | A week where I submitted nearly every pending review unchanged. |
-| v2: fixer | Updated `pr-fixer.md`; fixer loop on my PRs covering review feedback, CI failures, and merge conflicts; ready/blocked pings; round cap. | Two or three of my PRs go from draft to ready with no manual fixes. |
+| v2: fixer (built; on with `FIXER=on`) | Updated `pr-fixer.md`; fixer loop on my PRs covering review feedback, CI failures, and merge conflicts, with the controller pushing and replying for it (4.4); ready, rejected, and blocked pings; round cap. | Two or three of my PRs go from draft to ready with no manual fixes. |
 | v3: interactive | Remaining `/pr` commands, Review this button, Friday weekly summary, review quality feedback loop. | As needed. |
 
 The Slack webhook URL (section 5.6), or in app mode the tokens and member ID (section 5.5), are needed before v0 can go live; everything else in v0 can be built without them.

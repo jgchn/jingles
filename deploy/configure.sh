@@ -16,7 +16,7 @@ REQUIRED=(NAMESPACE IMAGE STORAGE_CLASS GITHUB_TOKEN GITHUB_READ_TOKEN GITHUB_US
 SLACK_WEBHOOK_KEYS=(SLACK_WEBHOOK_URL)
 SLACK_APP_KEYS=(SLACK_BOT_TOKEN SLACK_APP_TOKEN SLACK_DM_USER)
 OPTIONAL=(SLACK_MODE SLACK_TEAM_CHANNEL LITELLM_MODEL_ALIAS CLAUDE_CONFIG_REPO CLAUDE_CONFIG_REF
-  CONTROL_ISSUE)
+  CONTROL_ISSUE FIXER)
 # Keys of the removed status page: ignored with a note, so an older jingles.env still renders.
 RETIRED=" STATUS_PAGE_HOST ALLOWED_USER IDENTITY_HEADER OAUTH_PROXY_COOKIE_SECRET "
 KNOWN=" ${REQUIRED[*]} ${SLACK_WEBHOOK_KEYS[*]} ${SLACK_APP_KEYS[*]} ${OPTIONAL[*]} "
@@ -92,6 +92,7 @@ if [ -n "${JCFG_CONTROL_ISSUE:-}" ]; then
   [[ $JCFG_CONTROL_ISSUE =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] ||
     die "CONTROL_ISSUE must be owner/repo#number, or empty to disable it"
 fi
+case "${JCFG_FIXER:-off}" in on | off) ;; *) die "FIXER must be on or off" ;; esac
 # Only immutable images: a full commit sha tag (what CI pushes) or a digest, so a new push
 # can't change a running deploy and imagePullPolicy IfNotPresent is safe.
 image=$(v IMAGE)
@@ -150,6 +151,8 @@ if alias := os.environ.get("JCFG_LITELLM_MODEL_ALIAS"):
 cfg["slack"]["mode"] = env("SLACK_MODE")
 cfg["slack"]["dm_user"] = env("SLACK_DM_USER") if env("SLACK_MODE") == "app" else ""
 cfg["slack"]["team_channel"] = os.environ.get("JCFG_SLACK_TEAM_CHANNEL", "")
+# The fixer pushes to my PRs, so it needs GITHUB_TOKEN with Contents and Actions write.
+cfg["fixer"]["authors"] = [env("GITHUB_USER")] if os.environ.get("JCFG_FIXER") == "on" else []
 if "JCFG_CONTROL_ISSUE" in os.environ:  # optional; set but empty disables the control issue
     cfg["control"]["issue"] = env("CONTROL_ISSUE")
 cfg["cluster"]["image"] = env("IMAGE")

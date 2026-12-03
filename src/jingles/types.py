@@ -93,7 +93,6 @@ class AlertKind(StrEnum):
     SANDBOX = "sandbox"
     CLAUDE_CONFIG = "claude_config"  # agent config sync or validation failing; last good kept
     COST_UNKNOWN = "cost_unknown"  # a run finished without a cost, so today's spend undercounts
-    BLOCKED = "blocked"  # v2: a fixer loop hit fixer.max_rounds; unused in v0
     POLLER = "poller"  # a PR or repo keeps failing to poll for a reason other than GitHub
 
 
@@ -219,6 +218,8 @@ class PRSnapshot:
     is_draft: bool
     head_sha: str
     base_ref: str
+    head_ref: str = ""  # the PR branch, in head_repo
+    head_repo: str = ""  # "owner/name" the branch lives in; "" if that repo was deleted
     requested_reviewers: tuple[str, ...] = ()  # pending user logins
     requested_teams: tuple[str, ...] = ()  # pending teams, "org/slug"
     review_requests: tuple[ReviewRequestEvent, ...] = ()  # from the timeline, oldest first
@@ -347,6 +348,64 @@ def parse_review(raw: Any, commit_id: str) -> ReviewPayload:
 
 
 @dataclass(frozen=True)
+class FixReply:
+    """One threaded reply to an inline review comment (the thread's first comment id)."""
+
+    comment_id: int
+    body: str
+
+
+@dataclass(frozen=True)
+class FixPayload:
+    """What the fixer writes to $FIX_OUT (DESIGN.md 4.4): replies and requests for the
+    controller to carry out. Its commits travel separately, as a git bundle agent_run
+    makes after claude exits. Build one from untrusted agent output with parse_fix."""
+
+    replies: tuple[FixReply, ...] = ()
+    comment: str = ""  # one PR conversation comment, e.g. answers to non-inline feedback
+    rerun_failed: bool = False  # CI failure looks unrelated to the PR: re-run it once
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "replies": [asdict(r) for r in self.replies],
+            "comment": self.comment,
+            "rerun_failed": self.rerun_failed,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "FixPayload":
+        return parse_fix(d)
+
+
+MAX_FIX_REPLIES = 100
+MAX_COMMENT_CHARS = 65_000  # GitHub refuses comment bodies over 65,536 characters
+
+
+def parse_fix(raw: Any) -> FixPayload:
+    """Validate the fixer's $FIX_OUT JSON. Unknown fields are dropped; raises ValueError on
+    a malformed reply, a body that is too long, or more than MAX_FIX_REPLIES replies."""
+    if not isinstance(raw, dict):
+        raise ValueError("fix must be a JSON object")
+    replies, comment = raw.get("replies"), raw.get("comment")
+    replies, comment = [] if replies is None else replies, "" if comment is None else comment
+    rerun = raw.get("rerun_failed", False)
+    if not isinstance(replies, list) or not isinstance(comment, str) or type(rerun) is not bool:
+        raise ValueError("fix replies must be a list, comment a string, rerun_failed a bool")
+    if len(replies) > MAX_FIX_REPLIES:
+        raise ValueError(f"more than {MAX_FIX_REPLIES} replies")
+    parsed = []
+    for r in replies:
+        if not (isinstance(r, dict) and type(r.get("comment_id")) is int and r["comment_id"] > 0):
+            raise ValueError(f"bad fix reply: {r!r}")
+        if not isinstance(r.get("body"), str) or not r["body"].strip():
+            raise ValueError(f"bad fix reply: {r!r}")
+        parsed.append(FixReply(r["comment_id"], r["body"]))
+    if any(len(t) > MAX_COMMENT_CHARS for t in [comment, *(r.body for r in parsed)]):
+        raise ValueError(f"a fix reply or comment is longer than {MAX_COMMENT_CHARS} characters")
+    return FixPayload(tuple(parsed), comment, rerun)
+
+
+@dataclass(frozen=True)
 class Draft:
     """A saved review on its way to GitHub (DESIGN.md 4.6). Mirrors the drafts table."""
 
@@ -421,10 +480,15 @@ class RunResult:
     exit_code: int | None = None
     error: str | None = None
     head_sha: str | None = None  # the commit agent_run checked out and the agent reviewed
+    # Fixer: the worktree's HEAD after claude exited, when it moved past head_sha (the
+    # commits are in the run's fix.bundle); fix is set by the launcher from fix.json.
+    fix_commit: str | None = None
+    fix: FixPayload | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["review"] = self.review.to_dict() if self.review else None
+        d["fix"] = self.fix.to_dict() if self.fix else None
         return d
 
     @classmethod
@@ -441,6 +505,8 @@ class RunResult:
             exit_code=d.get("exit_code"),
             error=d.get("error"),
             head_sha=d.get("head_sha"),
+            fix_commit=d.get("fix_commit"),
+            fix=FixPayload.from_dict(d["fix"]) if d.get("fix") else None,
         )
 
 
@@ -476,6 +542,10 @@ LABEL_RUN_ID = "jingles.io/run-id"  # value: str(run id)
 
 AlertFn = Callable[[AlertKind, str], None]
 """send_alert(kind, message): bound by the controller to chime.alerts.Alerter.send_alert."""
+
+NotifyFn = Callable[[str], None]
+"""ping(message): my PR is ready, blocked, or rejected (DESIGN.md 5.1). Bound by the
+controller to chime.pings.Pinger.ping, which holds pings during quiet hours."""
 
 
 class Launcher(Protocol):
@@ -525,4 +595,21 @@ class GitHubAPI(Protocol):
 
     def list_review_comments(self, repo: str, number: int, review_id: int) -> list[DraftComment]:
         """The review's inline comments (line falls back to original_line)."""
+        ...
+
+    def reply_to_review_comment(self, repo: str, number: int, comment_id: int, body: str) -> str:
+        """Reply in the thread of inline comment comment_id; returns the reply's html_url."""
+        ...
+
+    def post_issue_comment(self, repo: str, number: int, body: str) -> str:
+        """A PR conversation comment; returns its html_url."""
+        ...
+
+    def failed_job_logs(self, repo: str, head_sha: str) -> dict[str, str]:
+        """Job name -> the tail of its log, for each failed Actions job on head_sha."""
+        ...
+
+    def rerun_failed_jobs(self, repo: str, head_sha: str) -> int:
+        """Re-run the failed jobs of each failed Actions run on head_sha that has not been
+        re-run yet (run_attempt 1); returns how many runs were restarted."""
         ...

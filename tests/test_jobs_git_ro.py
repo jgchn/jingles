@@ -226,3 +226,64 @@ def test_rejects_other_subcommands(argv: list[str]) -> None:
 def test_blame_revs_file_rejected(repo: Path) -> None:
     assert git_ro.main(["blame", "-S", "/etc/passwd", "a.go"]) == git_ro.USAGE_EXIT
     assert git_ro.rejected("log", ["-S", "needle"]) is None  # pickaxe stays usable
+
+
+# --- fixer writes (v2) ---------------------------------------------------------------
+
+
+def test_writes_are_only_for_fixer_runs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / "a.go").write_text("package a // x\n")
+    monkeypatch.setenv("JINGLES_KIND", "reviewer")
+    assert git_ro.main(["add", "a.go"]) == git_ro.USAGE_EXIT
+    monkeypatch.delenv("JINGLES_KIND")
+    assert git_ro.main(["commit", "-am", "x"]) == git_ro.USAGE_EXIT
+    assert _git(repo, "status", "--porcelain") == "M a.go"
+
+
+def test_fixer_commits_as_the_configured_identity(
+    repo: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, marker: Path
+) -> None:
+    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    _plant(repo / ".git" / "hooks" / "pre-commit", marker)
+    (repo / "a.go").write_text("package a // fixed\n")
+    assert git_ro.main(["add", "a.go"]) == 0
+    assert git_ro.main(["commit", "-m", "Fix a"]) == 0
+    assert not marker.exists()
+    name, email = cfg.commit_identity()
+    assert (name, email) == ("jgchn", "jgchn@users.noreply.github.com")
+    assert _git(repo, "log", "-1", "--format=%an <%ae>|%cn|%s") == f"{name} <{email}>|{name}|Fix a"
+
+
+def test_fixer_merges_without_an_editor(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    _git(repo, "checkout", "-qb", "base")
+    (repo / "b.go").write_text("package b\n")
+    _commit(repo, "base change")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "c.go").write_text("package c\n")
+    _commit(repo, "pr change")
+    assert git_ro.main(["merge", "base"]) == 0
+    assert _git(repo, "log", "-1", "--format=%p").count(" ") == 1  # a merge commit
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["commit", "-F", "/proc/self/environ"],
+        ["commit", "--file=/etc/passwd"],
+        ["commit", "-t", "/etc/passwd"],
+        ["commit", "--author=x <x@x>", "-m", "x"],
+        ["commit", "-S", "-m", "x"],
+        ["commit", "--gpg-sign", "-m", "x"],
+        ["merge", "-s", "evil", "base"],
+        ["merge", "--strategy=evil", "base"],
+        ["merge", "-F", "/etc/passwd", "base"],
+        ["add", "--pathspec-from-file=/etc/passwd"],
+        ["rm", "--pathspec-from=/etc/passwd"],
+    ],
+)
+def test_fixer_write_options_that_read_files_or_run_programs_are_refused(
+    repo: Path, argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    assert git_ro.main(argv) == git_ro.USAGE_EXIT

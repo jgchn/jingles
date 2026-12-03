@@ -81,7 +81,9 @@ Two GitHub tokens, both fine-grained PATs with resource owner `inference-sim` an
 - `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller creates, reads, and deletes your pending reviews (and posts COMMENT reviews in `auto` mode), reads team memberships, and fetches the repo mirrors with it. It never reads the control issue, which is fetched without a token.
 - `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods): Pull requests read, Issues read, Contents read, Metadata read. Nothing an agent does can write to GitHub.
 
-Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Contents write and Actions are v2 fixer needs, not v0.
+Fine-grained PATs have no Checks permission; reading check runs on public repos needs none.
+
+**The fixer** (DESIGN.md 4.4) is off until you set `FIXER=on`; then a `pr-fixer` loop runs on your own PRs and the controller pushes its commits and posts its replies as you. Before turning it on, edit `GITHUB_TOKEN`'s permissions on GitHub (the token value stays the same) to add Contents read and write (pushes), Actions read and write (failed CI logs and one re-run of flaky jobs), and, if a fix may touch `.github/workflows`, Workflows read and write. Then `make deploy-config` and apply. `GITHUB_READ_TOKEN` stays read-only: agents never push. The fixer pushes only to branches in the watched repo itself, so open your PRs from a branch there, not from a fork, and set `review.posting.my_prs` to `auto` (the deployed default) so it can reply in the reviewer's threads.
 
 ## 4. Render the overlay
 
