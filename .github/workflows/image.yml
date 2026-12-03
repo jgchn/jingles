@@ -2,10 +2,12 @@ name: Image
 
 # Build the image, run the tests inside it under cluster-like conditions
 # (scripts/image-check.sh), and push it to ghcr only if they pass, and only from main.
-# Branches and pull requests build and check without pushing.
+# Pull requests build and check without pushing. Branch pushes run only through their
+# pull request, so each PR commit is built once, not twice.
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -26,6 +28,11 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: jingles:check
+          # Layers cached in GitHub Actions between runs (mode=max keeps the go and node
+          # stages too). A branch reads its own cache and main's; main never reads a
+          # branch's, so what main pushes is never built from a PR's layers.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Check the image as the cluster runs it
         run: scripts/image-check.sh jingles:check
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -41,6 +48,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          cache-from: type=gha
           tags: |
             ghcr.io/jgchn/jingles:${{ github.sha }}
             ghcr.io/jgchn/jingles:main
