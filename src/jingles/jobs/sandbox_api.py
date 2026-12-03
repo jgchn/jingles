@@ -60,11 +60,12 @@ NOTE_PREFIX = "jingles-note: "  # deps output lines passed on to the agent
 # Runs in the deps Job on its emptyDir copy of the worktree, so nothing it does reaches
 # the PVC except the run's cache. Nothing from the PR executes: `go mod download` runs no
 # package code and npm skips lifecycle scripts. Project .npmrc files are deleted (npm
-# reads only the empty $TMPDIR/npmrc), and a project (a dir with package.json) is
+# reads only the empty $TMPDIR/npmrc-user and npmrc-global), and a project (a dir with package.json) is
 # skipped unless it has a lockfile and every lockfile npm reads there is registry-only.
 # node_modules goes to the run cache, where the run's sandboxes pick it up.
 DEPS_SCRIPT = r"""
-: >"$TMPDIR/npmrc"
+: >"$TMPDIR/npmrc-user"
+: >"$TMPDIR/npmrc-global"
 : >"$TMPDIR/notes"
 find . -name .npmrc -exec rm -rf {} +
 find . \( -name .git -o -name node_modules -o -name vendor \) -prune -o \
@@ -234,12 +235,13 @@ def build_deps_job(cfg: Config, run: RunRecord, name: str) -> V1Job:
     """The run's dependency pre-fetch: DEPS_SCRIPT on an emptyDir copy of the PR worktree
     (never the PVC worktree), writing only the run's own cache (_k8s.run_cache), the one
     read/write PVC mount. npm and Go config come only from this env: project .npmrc files
-    are deleted and the user/global npmrc is an empty file, GOWORK=off ignores a go.work,
+    are deleted and the user and global npmrc are empty files, GOWORK=off ignores a go.work,
     and checksums are always verified against sum.golang.org. Same image and lockdown as a
     sandbox (no Secrets, no service account token), label LABEL_ROLE=deps, whose
     NetworkPolicy allows only DNS and HTTPS to the registries."""
     worktree, cache = _worktree(cfg, run), _k8s.run_cache(cfg, run.id)
-    npmrc = f"{SCRATCH}/npmrc"  # created empty by DEPS_SCRIPT
+    # Two files, created empty by DEPS_SCRIPT: npm refuses one file loaded as both.
+    npmrc = f"{SCRATCH}/npmrc"
     env = {
         "HOME": SCRATCH,
         "TMPDIR": SCRATCH,
@@ -257,8 +259,8 @@ def build_deps_job(cfg: Config, run: RunRecord, name: str) -> V1Job:
         "GOWORK": "off",
         "GOENV": "off",
         "GOTOOLCHAIN": "local",
-        "NPM_CONFIG_USERCONFIG": npmrc,
-        "NPM_CONFIG_GLOBALCONFIG": npmrc,
+        "NPM_CONFIG_USERCONFIG": f"{npmrc}-user",
+        "NPM_CONFIG_GLOBALCONFIG": f"{npmrc}-global",
         "NPM_CONFIG_REGISTRY": NPM_REGISTRY,
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
         "NPM_CONFIG_CACHE": str(cache / "npm"),

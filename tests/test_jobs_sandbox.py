@@ -184,7 +184,9 @@ def test_deps_job_spec(cfg: Config, run: RunRecord) -> None:
     assert env["GOSUMDB"] == "sum.golang.org" and env["GOWORK"] == "off"
     assert env["GOFLAGS"] == env["GONOSUMDB"] == env["GOPRIVATE"] == ""
     assert "GONOSUMCHECK" not in env
-    assert env["NPM_CONFIG_USERCONFIG"] == env["NPM_CONFIG_GLOBALCONFIG"] == "/tmp/npmrc"
+    # npm 10 exits "double-loading config" if one file is both the user and global config.
+    assert env["NPM_CONFIG_USERCONFIG"] == "/tmp/npmrc-user"
+    assert env["NPM_CONFIG_GLOBALCONFIG"] == "/tmp/npmrc-global"
     assert env["NPM_CONFIG_REGISTRY"] == "https://registry.npmjs.org/"
 
 
