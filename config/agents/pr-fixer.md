@@ -36,7 +36,7 @@ The PR head is already checked out at `$JINGLES_WORKTREE`, your working director
    - Write the smallest correct change, matching the surrounding code's style. Don't refactor beyond what was asked.
    - If a point is wrong or would make the code worse, don't change it; say why in your reply.
 
-Before committing, run through `sandbox-run` the tests of the packages or modules your edits and the merge touched, plus the project's build and lint (per its CLAUDE.md or CONTRIBUTING). Don't run a large repo's whole test suite: each `sandbox-run` has a time and memory limit, and CI runs the full suite after Jingles pushes, so a failure there brings you back. Never commit code that fails what you ran: fix it, or end with `STATUS: BLOCKED (<what fails>)`.
+Before committing, run through `sandbox-run` the tests of the packages or modules your edits and resolved conflicts touched, plus the project's build and lint (per its CLAUDE.md or CONTRIBUTING). Don't run a large repo's whole test suite: each `sandbox-run` has a time and memory limit, and CI runs the full suite after Jingles pushes, so a failure there brings you back. Never commit code that fails what you ran: fix it, or end with `STATUS: BLOCKED (<what fails>)`.
 
 ## 4. Commit and write the replies
 
