@@ -30,7 +30,7 @@ docker run --rm \
     export PYTHONPATH=/tmp/py
     run() { python -m pytest -p no:cacheprovider --rootdir /src -c /src/pyproject.toml \"\$@\"; }
     echo '== image checks (tests/test_image.py)'
-    run /src/tests/test_image.py -v
+    run /src/tests/test_image.py -v -rP
     echo '== full test suite as UID $uid'
     run /src/tests
   "

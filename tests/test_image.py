@@ -11,6 +11,7 @@ config rules, and git's memory on a large repo.
 """
 
 import os
+import resource
 import shutil
 import subprocess
 from pathlib import Path
@@ -122,7 +123,18 @@ def test_deps_prefetch_with_real_npm_and_go(cfg, run, unowned, tmp_path) -> None
     assert list((cache / "go").glob("github.com/google/go-cmp@v0.6.0")), out
 
 
-def test_mirror_clone_of_a_large_repo_fits_in_memory(cfg) -> None:
-    """The controller's sync_mirror, inside the controller's memory limit."""
+# git's peak RSS on the LARGE_REPO clone: about 430 MiB with mirror.LOW_MEMORY_GIT, over
+# 1.1 GiB with git's defaults (which OOM-killed a 1Gi controller). Well under the cap, so
+# losing the settings fails here even on a runner whose fewer CPUs mean fewer git threads.
+MIRROR_PEAK_MIB = 700
+
+
+def test_mirror_clone_of_a_large_repo_stays_small(cfg) -> None:
+    """The controller's sync_mirror of a large repo, inside the controller's memory limit."""
     mirror.sync_mirror(cfg, LARGE_REPO, token="")
     assert (cfg.cluster.mirror_dir(LARGE_REPO) / "HEAD").exists()
+    # The largest RSS of any finished descendant: on Linux, git's index-pack. Earlier tests'
+    # npm and go children are far smaller.
+    peak_mib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+    print(f"git peak RSS on {LARGE_REPO}: {peak_mib:.0f} MiB")  # shown by image-check.sh
+    assert peak_mib < MIRROR_PEAK_MIB, f"git peaked at {peak_mib:.0f} MiB"
