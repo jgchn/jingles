@@ -97,20 +97,25 @@ PROXY_URL = f"http://{PROXY_HOST}:{PROXY_PORT}"
 PROXY_TOKEN = "jingles-sidecar"  # not a secret
 # Never in claude's env: claude's tools would see them.
 _SECRET_ENV = (ENV_GITHUB_TOKEN, ENV_GITHUB_READ_TOKEN, ENV_LITELLM_KEY, ENV_RUN_TOKEN)
+# The trailer claude ends its commit messages with. Repos such as inference-sim reject a
+# Co-authored-by line naming a tool (prcheck X20) and want one Assisted-by line instead.
+COMMIT_ATTRIBUTION = "Assisted-by: Claude Code"
 
 
 def render_settings(
     cfg: Config, kind: RunKind, model: str, worktree: Path, run_dir: Path, secrets_dir: Path
 ) -> dict:
     """settings.json content: model, env CLAUDE_CODE_DISABLE_1M_CONTEXT per
-    models.defaults.disable_1m_context, modelSettings.<model>.autoCompactWindow, and the
-    agent's permissions allowlist (jobs.permissions)."""
+    models.defaults.disable_1m_context, modelSettings.<model>.autoCompactWindow, the
+    agent's permissions allowlist (jobs.permissions), and a commit attribution of
+    COMMIT_ATTRIBUTION in place of Claude Code's default Co-Authored-By trailer."""
     defaults = cfg.models.defaults
     env = {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"} if defaults.disable_1m_context else {}
     return {
         "model": model,
         "env": env,
         "modelSettings": {model: {"autoCompactWindow": defaults.auto_compact}},
+        "attribution": {"commit": COMMIT_ATTRIBUTION, "pr": ""},
         "permissions": permissions(kind, worktree, run_dir, cfg.cluster.data_dir, secrets_dir),
     }
 
