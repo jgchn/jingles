@@ -5,10 +5,10 @@ only holder of the read/write token: it puts reviews on GitHub, and settles draf
 crash left mid-post with posting.reconcile_posting), JobLauncher (on_finished bound to
 statemachine.on_run_finished; mirrors synced with jobs.mirror; fixer runs' commits and
 replies applied with fixing.apply_fix), Alerter, Pinger (my PRs' ready, rejected, and
-blocked pings, held in quiet hours), Poller (with the
-control issue, read by an anonymous GitHubClient), digest Scheduler, the Slack sender
-(slack.mode: a WebhookSender, or ChimeApp over Socket Mode, whose slack_bolt is imported
-only in app mode), /healthz on cluster.health_port for the kubelet probes, and the
+blocked pings, held in quiet hours), Poller (with the control issue, read with the
+read-only token by its own GitHubClient), digest Scheduler, the Slack sender (slack.mode:
+a WebhookSender, or ChimeApp over Socket Mode, whose slack_bolt is imported only in app
+mode), /healthz on cluster.health_port for the kubelet probes, and the
 sandbox API on cluster.sandbox_api_port (agent pods only). Nothing else accepts inbound
 traffic. Background loops run in threads sharing one stop Event; SIGTERM sets it. If any
 loop dies, the process exits nonzero so Kubernetes restarts it.
@@ -18,7 +18,7 @@ import logging
 import os
 import signal
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 
 import httpx
@@ -55,6 +55,19 @@ def health_app() -> FastAPI:
         return PlainTextResponse("ok")
 
     return app
+
+
+def control_github(
+    cfg: config.Config, env: Mapping[str, str], http: httpx.Client | None = None
+) -> GitHubClient:
+    """The control issue's client: the read-only token, so its conditional reads (one a
+    poll cycle) are free when nothing changed, where anonymous ones would use up the
+    60-an-hour limit of the cluster's IP. Its own httpx client and max_wait_s=0, so a
+    rate limit there fails the read at once instead of stalling the poll cycle; without
+    the token it reads anonymously."""
+    token = env.get(config.ENV_GITHUB_READ_TOKEN) or None
+    http = http or httpx.Client(timeout=30)
+    return GitHubClient(token, owner=cfg.owner, http=http, max_wait_s=0)
 
 
 def main() -> int:
@@ -112,12 +125,9 @@ def main() -> int:
         posting.reconcile_posting(conn, github, utcnow())
     finally:
         conn.close()
-    # Anonymous, on its own httpx client: the control issue is public, and a rate limit
-    # there fails the read at once instead of stalling the poll cycle.
-    public = GitHubClient(None, owner=cfg.owner, http=httpx.Client(timeout=30), max_wait_s=0)
     control = ControlIssue(
         cfg,
-        public,
+        control_github(cfg, env),
         launcher,
         notify=sender.send,
         send_digest_now=lambda: send_digest(utcnow(), scheduled=False),

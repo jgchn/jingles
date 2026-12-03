@@ -94,3 +94,17 @@ def test_main_serves_health_and_stops_on_sigterm(cfg: Config, monkeypatch, mode:
 def test_controller_module_does_not_load_slack_bolt() -> None:
     code = "import sys, jingles.controller; assert 'slack_bolt' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+@pytest.mark.parametrize(("env", "auth"), [({"GITHUB_READ_TOKEN": "ro"}, "Bearer ro"), ({}, None)])
+def test_control_issue_is_read_with_the_read_only_token(cfg: Config, env, auth) -> None:
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=[])
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    gh = controller.control_github(cfg, {"GITHUB_TOKEN": "rw", **env}, http=http)
+    assert gh.list_issue_comments("jgchn/jingles", 1) == []
+    assert seen == [auth]

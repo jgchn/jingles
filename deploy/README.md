@@ -78,8 +78,8 @@ Every `REPLACE_ME` must be filled, including `STORAGE_CLASS` (a ReadWriteMany cl
 
 Two GitHub tokens, both fine-grained PATs with resource owner `inference-sim` and only the watched repos selected (DESIGN.md 8):
 
-- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller creates, reads, and deletes your pending reviews (and posts COMMENT reviews in `auto` mode), reads team memberships, and fetches the repo mirrors with it. It never reads the control issue, which is fetched without a token.
-- `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods): Pull requests read, Issues read, Contents read, Metadata read. Nothing an agent does can write to GitHub.
+- `GITHUB_TOKEN` (Secret `jingles-github`, controller only): Pull requests read and write, Issues read, Contents read, Metadata read, Organization Members read. The controller creates, reads, and deletes your pending reviews (and posts COMMENT reviews in `auto` mode), reads team memberships, and fetches the repo mirrors with it. It never reads the control issue, which is fetched with `GITHUB_READ_TOKEN`.
+- `GITHUB_READ_TOKEN` (Secret `jingles-github-read`, agent pods and the controller's control issue reads): Pull requests read, Issues read, Contents read, Metadata read. Nothing an agent does can write to GitHub.
 
 Fine-grained PATs have no Checks permission; reading check runs on public repos needs none.
 

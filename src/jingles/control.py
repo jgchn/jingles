@@ -1,7 +1,7 @@
 """Commands from comments on the control issue (DESIGN.md 5.4).
 
-Every poll cycle the controller reads control.issue's comments anonymously (a public
-repo, so no token) and acts on new ones that I wrote, one command per comment, first line
+Every poll cycle the controller reads control.issue's comments with the read-only
+token and acts on new ones that I wrote, one command per comment, first line
 only: /pause, /resume, /digest (on demand, so the scheduled window doesn't move), and
 /rereview <PR url> (watched repos only). Each is confirmed through the Chime sender.
 Anything else, and anything from anyone else, is ignored silently.
@@ -36,8 +36,8 @@ class ControlIssue:
         notify: Notify,
         send_digest_now: Callable[[], None],
     ) -> None:
-        """github is an anonymous client (GitHubClient(None, ...)) with its own httpx client,
-        so the control issue never sees the controller's token."""
+        """github is controller.control_github's client: the read-only token, its own httpx
+        client, so the control issue never sees the controller's read/write token."""
         self._cfg = cfg
         self._github = github
         self._launcher = launcher
