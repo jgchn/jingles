@@ -1,14 +1,16 @@
-// Live updates for the public PR board (DESIGN.md 6.1), served as live.js next to the page.
+// Live updates and the toolbar for the public PR board (DESIGN.md 6.1), served as live.js.
 //
-// The page arrives as a snapshot from scripts/build_pages.py. This module keeps its boards
-// current from GitHub's public REST API, without a token, so every request counts against
-// the viewer's own limits:
+// The page arrives as a snapshot from scripts/build_pages.py. This module runs its search,
+// filter, and sort, and keeps its lanes current from GitHub's public REST API, without a
+// token, so every request counts against the viewer's own limits:
 //   - Every 30 s, one search query lists the open PRs of all watched repos. Search has its
 //     own budget (10 requests a minute), separate from the core one (60 an hour).
-//   - A PR that is new or whose updated_at moved costs 4 core requests: the PR, its reviews,
-//     and its head commit's statuses and check runs. CI finishing doesn't move updated_at,
-//     so PRs with running CI get their checks re-read every 2 minutes (2 requests).
+//   - A PR that is new or whose updated_at moved costs 5 core requests: the PR, its reviews,
+//     its events (for when reviews were requested), and its head commit's statuses and check
+//     runs. CI finishing doesn't move updated_at, so PRs with running CI get their checks
+//     re-read every 2 minutes (2 requests).
 //   - When a budget runs out, the work waits for its reset and the header says so.
+// A refreshed PR goes to the lane build_pages.move would pick, so it can change lanes.
 // Rows are rebuilt with textContent only and links must point at github.com, matching the
 // build's escaping. The pure functions are exported for tests/test_pages_live.mjs.
 
@@ -16,9 +18,11 @@ const API = "https://api.github.com";
 export const POLL_MS = 30_000;
 const CI_RECHECK_MS = 120_000;
 const TICK_MS = 5_000;
-const FULL_COST = 4;
+const FULL_COST = 5;
 const CI_COST = 2;
+const HOUR_MS = 3_600_000;
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
+const SVG = "http://www.w3.org/2000/svg";
 
 // --- parsing (mirrors build_pages.py) ----------------------------------------------------
 
@@ -28,6 +32,7 @@ export function compile(raw) {
     markerRe: new RegExp(`^(?:${raw.marker})$`),
     verdictRe: new RegExp(raw.verdict),
     mine: new Set([raw.owner, ...raw.teams.map((t) => `@${t.split("/").pop()}`)].map(lower)),
+    me: new Set([raw.owner, ...raw.teams].map(lower)),
   };
 }
 
@@ -35,28 +40,126 @@ function lower(s) {
   return s.toLowerCase();
 }
 
+function latest(times) {
+  return times.reduce((a, b) => (a === null || b > a ? b : a), null);
+}
+
 export function hasMarker(body, markerRe) {
   const text = body.trimEnd();
   return text !== "" && markerRe.test(text.split(/\r\n|\r|\n/).pop().trim());
 }
 
-/** [chip class, label, detail] from the owner's latest submitted review with a marker. */
-export function verdict(pr, cfg) {
+/** The owner's latest submitted review with a marker, or undefined. */
+export function markedReview(pr, cfg) {
   const owner = lower(cfg.owner);
-  const marked = pr.reviews.filter(
-    (r) => lower(r.author) === owner && hasMarker(r.body, cfg.markerRe),
-  );
-  if (marked.length) {
-    const m = cfg.verdictRe.exec(marked.at(-1).body);
+  return pr.reviews.filter((r) => lower(r.author) === owner && hasMarker(r.body, cfg.markerRe)).at(-1);
+}
+
+/** Each reviewer's latest approval or change request, leaving out bots and the author. */
+export function decisions(pr) {
+  const out = new Map();
+  for (const r of pr.reviews) {
+    const human = !r.bot && lower(r.author) !== lower(pr.author);
+    if (human && (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED")) out.set(lower(r.author), r);
+  }
+  return out;
+}
+
+/** Change requests still standing: the reviewer hasn't been asked to look again. */
+export function changesRequested(pr) {
+  const again = new Set(pr.requested.map(lower));
+  return [...decisions(pr)].filter(([who, r]) => r.state === "CHANGES_REQUESTED" && !again.has(who)).map(([, r]) => r);
+}
+
+/** The latest approval, unless a change request still stands. */
+export function approval(pr) {
+  if (changesRequested(pr).length) return undefined;
+  const approved = [...decisions(pr).values()].filter((r) => r.state === "APPROVED");
+  return approved.reduce((a, b) => (!a || b.submitted > a.submitted ? b : a), undefined);
+}
+
+/** When my review was asked for (me or a team), if still pending and I haven't reviewed since. */
+export function myRequest(pr, cfg) {
+  if (!pr.requested.some((r) => cfg.mine.has(lower(r)))) return null;
+  const asked =
+    latest(pr.requests.filter(([who]) => cfg.me.has(lower(who))).map(([, when]) => when)) ??
+    pr.start ??
+    pr.created;
+  const owner = lower(cfg.owner);
+  return pr.reviews.some((r) => lower(r.author) === owner && r.submitted >= asked) ? null : asked;
+}
+
+/** [chip class, label, detail] from the owner's latest marked review, else why there's none. */
+export function verdict(pr, cfg) {
+  const marked = markedReview(pr, cfg);
+  if (marked) {
+    const m = cfg.verdictRe.exec(marked.body);
     if (!m) return ["v-none", "Reviewed", "No verdict line"];
     const [cls, label] = cfg.verdicts[m[1]];
     return [cls, label, (m[2] || "").trim()];
   }
-  if (!pr.requested.length) return ["v-none", "Not reviewed yet", "No reviewer requested"];
-  if (!pr.requested.some((r) => lower(r) === owner)) {
-    return ["v-none", "Not reviewed yet", `Not requested from ${cfg.owner}`];
+  const none = (detail) => ["v-none", "Not reviewed yet", detail];
+  const changes = changesRequested(pr);
+  if (changes.length) return none(`Changes requested by ${changes.at(-1).author}`);
+  const ok = approval(pr);
+  if (ok) return none(`Approved by ${ok.author}`);
+  if (!pr.requested.length) return none("No reviewer requested");
+  if (lower(pr.author) === lower(cfg.owner)) return none(`Waiting on ${pr.requested.join(", ")}`);
+  if (pr.requested.some((r) => lower(r) === lower(cfg.owner))) return none("Requested directly");
+  const via = pr.requested.find((r) => cfg.mine.has(lower(r)));
+  return none(via ? `Requested via ${via}` : `Not requested from ${cfg.owner}`);
+}
+
+/** {lane, since, why, role}: which lane an open PR goes in, as build_pages.move decides. */
+export function move(pr, cfg) {
+  const mine = lower(pr.author) === lower(cfg.owner);
+  const role = mine ? "mine" : "other";
+  const opened = pr.start ?? pr.created;
+  const marked = markedReview(pr, cfg);
+  const m = marked && cfg.verdictRe.exec(marked.body);
+  const said = m ? m[1] : null;
+  const ci = (cfg.ci[pr.ci ?? ""] ?? ["none"])[0];
+  const ciSince = pr.ciStarted ?? opened;
+  if (mine) {
+    const reasons = changesRequested(pr).map((r) => [r.submitted, "feedback"]);
+    if (said === "Continue") reasons.push([marked.submitted, "feedback"]);
+    if (ci === "fail") reasons.push([ciSince, "ci-failed"]);
+    if (reasons.length) {
+      const [since, why] = reasons.reduce((a, b) => (b[0] < a[0] || (b[0] === a[0] && b[1] < a[1]) ? b : a));
+      return { lane: "me", since, why, role };
+    }
+  } else {
+    const asked = myRequest(pr, cfg);
+    if (asked) return { lane: "me", since: asked, why: "review", role: "review" };
+    if (said === "Continue" || said === "Recommend rejecting") {
+      return { lane: "them", since: marked.submitted, why: "author", role };
+    }
   }
-  return ["v-none", "Not reviewed yet", ""];
+  const ready = said === "Ready to merge" ? marked : said ? undefined : approval(pr);
+  if (ready && (ci === "pass" || ci === "none")) return { lane: "ready", since: ready.submitted, why: "ready", role };
+  if (ci === "pending") return { lane: "ci", since: ciSince, why: "ci", role };
+  if (pr.requested.length || mine) {
+    const asked = latest(pr.requests.map(([, when]) => when)) ?? opened;
+    return { lane: "them", since: asked > opened ? asked : opened, why: "reviewers", role };
+  }
+  return { lane: "them", since: opened, why: "author", role };
+}
+
+/** A wait clock's duration: minutes under an hour, hours under two days, then days. */
+export function fmtWait(h) {
+  if (h < 1) return `${Math.floor(h * 60)}m`;
+  if (h < 10) return `${(Math.floor(h * 10) / 10).toFixed(1)}h`;
+  return h < 48 ? `${Math.floor(h)}h` : `${(Math.floor(h / 2.4) / 10).toFixed(1)}d`;
+}
+
+/** Only Your move is colored: ok under half the target, warn under it, late from it. */
+export function clockClass(lane, h, target) {
+  if (lane !== "me") return "idle";
+  return h >= target ? "late" : h >= target / 2 ? "warn" : "ok";
+}
+
+export function waitHours(since, now) {
+  return Math.max(now - Date.parse(since), 0) / HOUR_MS;
 }
 
 /** The GraphQL statusCheckRollup state from REST statuses and check runs, or null. */
@@ -74,12 +177,36 @@ export function ciRollup(status, runs) {
   return states.includes("PENDING") ? "PENDING" : "SUCCESS";
 }
 
+/** When CI started on the head commit: its earliest status or check run, or null. */
+export function ciStarted(status, runs) {
+  const times = [
+    ...(status?.statuses ?? []).map((s) => s.created_at),
+    ...(runs?.check_runs ?? []).map((r) => r.started_at),
+  ].filter(Boolean);
+  return times.length ? times.reduce((a, b) => (b < a ? b : a)) : null;
+}
+
 /** Row keys are lowercase, since the configured repo names may differ in case from GitHub's. */
 export function keyOf(repo, number) {
   return `${lower(repo)}#${number}`;
 }
 
-export function fromRest(repo, pull, reviews, ci) {
+function isBot(user) {
+  return user?.type === "Bot" || (user?.login ?? "").endsWith("[bot]");
+}
+
+/** A PR from REST: the pull, its reviews and issue events, and its CI rollup and start. */
+export function fromRest(repo, pull, reviews, { events = [], ci = null, ciStart = null } = {}) {
+  const org = repo.split("/")[0];
+  const requests = [];
+  const ready = [];
+  for (const e of events) {
+    if (e.event === "ready_for_review") ready.push(e.created_at);
+    if (e.event !== "review_requested") continue;
+    if (e.requested_team?.slug) requests.push([`${org}/${e.requested_team.slug}`, e.created_at]);
+    else if (e.requested_reviewer?.login) requests.push([e.requested_reviewer.login, e.created_at]);
+  }
+  const readyAt = ready.length ? ready.reduce((a, b) => (b < a ? b : a)) : null;
   return {
     key: keyOf(repo, pull.number),
     repo,
@@ -90,42 +217,58 @@ export function fromRest(repo, pull, reviews, ci) {
     draft: Boolean(pull.draft),
     created: pull.created_at,
     updated: pull.updated_at,
+    start: readyAt ?? (pull.draft ? null : pull.created_at),
     sha: pull.head.sha,
     requested: [
       ...(pull.requested_reviewers ?? []).map((u) => u.login),
       ...(pull.requested_teams ?? []).map((t) => `@${t.slug}`),
     ],
+    requests: requests.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)),
     reviews: reviews
       .filter((r) => r.state !== "PENDING" && r.submitted_at)
       .sort((a, b) => (a.submitted_at < b.submitted_at ? -1 : 1))
-      .map((r) => ({ author: r.user?.login ?? "ghost", body: r.body ?? "" })),
+      .map((r) => ({
+        author: r.user?.login ?? "ghost",
+        bot: isBot(r.user),
+        state: r.state,
+        submitted: r.submitted_at,
+        body: r.body ?? "",
+      })),
     ci,
+    ciStarted: ciStart,
   };
-}
-
-export function age(created, now) {
-  const hours = Math.floor((now - Date.parse(created)) / 3_600_000);
-  return hours >= 24 ? `${Math.floor(hours / 24)}d` : `${Math.max(hours, 0)}h`;
 }
 
 export function href(url) {
   return typeof url === "string" && url.startsWith("https://github.com/") ? url : "#";
 }
 
+/** What a wait clock shows. */
+export function clockModel(lane, why, since, cfg, now) {
+  const h = waitHours(since, now);
+  const cls = clockClass(lane, h, cfg.target);
+  return { cls, icon: cls === "late" ? "i-alert" : "i-clock", text: cfg.waits[why].replace("{}", fmtWait(h)) };
+}
+
 /** What one row shows; renderRow turns it into elements. */
 export function rowModel(pr, cfg, now) {
   const [ciCls, ciLabel] = cfg.ci[pr.ci ?? ""] ?? ["none", "No checks"];
+  const mv = move(pr, cfg);
   return {
     key: pr.key,
+    repo: lower(pr.repo),
+    name: pr.repo.split("/")[1],
+    repoHref: href(`https://github.com/${pr.repo}`),
     number: pr.number,
     title: pr.title,
     href: href(pr.url),
     draft: pr.draft,
     author: pr.author,
-    age: age(pr.created, now),
-    reviewers: pr.requested.map((name) => ({ name, me: cfg.mine.has(lower(name)) })),
-    ci: [ciCls, ciLabel],
+    ...mv,
+    clock: clockModel(mv.lane, mv.why, mv.since, cfg, now),
+    ci: [ciCls, `CI ${lower(ciLabel)}`],
     verdict: verdict(pr, cfg),
+    text: lower(`${pr.title} #${pr.number} ${pr.author} ${pr.repo}`),
   };
 }
 
@@ -168,6 +311,219 @@ export class Budget {
   }
 }
 
+// --- the toolbar (client-side only) ------------------------------------------------------
+
+/** Whether a row (its dataset) passes the search and repo filter, and the role filter. */
+export function matches(row, view, { role = true } = {}) {
+  if (view.q && !row.text.includes(lower(view.q.trim()))) return false;
+  if (view.repo !== "all" && row.repo !== view.repo) return false;
+  return !role || view.role === "all" || row.role === view.role;
+}
+
+function cmp(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Row orders within a lane, over row datasets; ISO times compare as strings. */
+export const SORTS = {
+  clock: (a, b) => cmp(a.since, b.since) || cmp(a.created, b.created),
+  age: (a, b) => cmp(a.created, b.created),
+  updated: (a, b) => cmp(b.updated, a.updated),
+  repo: (a, b) => cmp(a.repo, b.repo) || Number(b.number) - Number(a.number),
+};
+
+/** Show, hide, sort, and count rows for the current view. */
+export function applyView(doc, view) {
+  const rows = [...doc.querySelectorAll(".s-row[data-pr]")];
+  const counts = { all: 0, review: 0, mine: 0, other: 0 };
+  for (const row of rows) {
+    if (!matches(row.dataset, view, { role: false })) continue;
+    counts.all += 1;
+    counts[row.dataset.role] += 1;
+  }
+  for (const btn of doc.querySelectorAll(".seg [data-role]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.role === view.role));
+    btn.querySelector(".n").textContent = counts[btn.dataset.role];
+  }
+  for (const lane of doc.querySelectorAll(".d-lane[data-lane]")) {
+    const list = lane.querySelector(".list");
+    const mine = [...list.querySelectorAll(".s-row[data-pr]")];
+    const order = [...mine].sort((a, b) => SORTS[view.sort](a.dataset, b.dataset));
+    if (order.some((row, i) => row !== mine[i])) {
+      const empty = list.querySelector(".d-empty");
+      for (const row of order) list.insertBefore(row, empty);
+    }
+    let shown = 0;
+    for (const row of mine) {
+      row.hidden = !matches(row.dataset, view);
+      if (!row.hidden) shown += 1;
+    }
+    lane.querySelector("h2 .count").textContent = shown;
+    const empty = list.querySelector(".d-empty");
+    if (empty) empty.hidden = shown > 0;
+    lane.hidden = !shown && !empty;
+  }
+  const chip = doc.getElementById("clear-repo");
+  if (chip) {
+    chip.hidden = view.repo === "all";
+    const option = doc.querySelector(`#repo option[value="${CSS.escape(view.repo)}"]`);
+    chip.replaceChildren(icon(doc, "i-repo"), option?.textContent ?? view.repo, " ", icon(doc, "i-x"));
+    chip.setAttribute("aria-label", `Show all repos, not only ${option?.textContent ?? view.repo}`);
+  }
+  const select = doc.getElementById("repo");
+  if (select) select.value = view.repo;
+}
+
+function setupView(doc) {
+  const view = { q: "", role: "all", repo: "all", sort: "clock" };
+  const bar = doc.getElementById("toolbar");
+  if (!bar) return view;
+  const redraw = () => applyView(doc, view);
+  doc.getElementById("q").addEventListener("input", (e) => {
+    view.q = e.target.value;
+    redraw();
+  });
+  doc.getElementById("repo").addEventListener("change", (e) => {
+    view.repo = e.target.value;
+    redraw();
+  });
+  doc.getElementById("sort").addEventListener("change", (e) => {
+    view.sort = e.target.value;
+    redraw();
+  });
+  doc.getElementById("clear-repo").addEventListener("click", () => {
+    view.repo = "all";
+    redraw();
+  });
+  bar.querySelector(".seg").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-role]");
+    if (!btn) return;
+    view.role = btn.dataset.role;
+    redraw();
+  });
+  doc.addEventListener("click", (e) => {
+    const btn = e.target.closest(".repo-btn[data-repo-filter]");
+    if (!btn) return;
+    view.repo = btn.dataset.repoFilter;
+    redraw();
+  });
+  // A reload can restore form fields; start from what they show.
+  view.q = doc.getElementById("q").value;
+  view.sort = doc.getElementById("sort").value;
+  view.repo = doc.getElementById("repo").value;
+  redraw();
+  return view;
+}
+
+// --- rendering ---------------------------------------------------------------------------
+
+function el(doc, tag, cls, text) {
+  const node = doc.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function icon(doc, name, cls = "i sm") {
+  const svg = doc.createElementNS(SVG, "svg");
+  svg.setAttribute("class", cls);
+  svg.setAttribute("aria-hidden", "true");
+  const use = doc.createElementNS(SVG, "use");
+  use.setAttribute("href", `#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+/** Every PR and repo link opens in a new tab, without handing GitHub this page. */
+function link(doc, url, cls) {
+  const a = el(doc, "a", cls);
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+/** The same markup as build_pages._row. */
+export function renderRow(doc, m, pr, cfg) {
+  const row = el(doc, "div", `s-row${{ mine: " r-mine", review: " r-review" }[m.role] ?? ""}`);
+  Object.assign(row.dataset, {
+    pr: m.key,
+    repo: m.repo,
+    number: String(m.number),
+    created: pr.created,
+    updated: pr.updated,
+    since: m.since,
+    lane: m.lane,
+    why: m.why,
+    role: m.role,
+    text: m.text,
+  });
+
+  const title = link(doc, m.href, "prlink");
+  title.title = "Opens in a new tab";
+  title.append(m.title, icon(doc, "i-ext"));
+  const ci = el(doc, "span", `ci ${m.ci[0]}`);
+  Object.assign(ci, { title: m.ci[1] });
+  ci.setAttribute("role", "img");
+  ci.setAttribute("aria-label", m.ci[1]);
+  ci.append(icon(doc, cfg.icons[m.ci[0]]));
+  const filter = el(doc, "button", "repo-btn");
+  filter.type = "button";
+  filter.dataset.repoFilter = m.repo;
+  filter.title = `Show only ${m.name}`;
+  filter.append(icon(doc, "i-repo"), m.name);
+  const ext = link(doc, m.repoHref, "repo-ext");
+  ext.title = `Open ${m.name} on GitHub`;
+  ext.setAttribute("aria-label", `Open ${m.name} on GitHub`);
+  ext.append(icon(doc, "i-ext"));
+  const repo = el(doc, "span", "b-repo");
+  repo.append(filter, ext);
+  const meta = el(doc, "div", "s-meta");
+  meta.append(ci, el(doc, "span", "num", `#${m.number}`), repo);
+  if (m.role === "mine") {
+    const you = el(doc, "span", "you-tag");
+    you.append(icon(doc, "i-user"), "You");
+    meta.append(you);
+  } else {
+    meta.append(el(doc, "span", "who", m.author));
+  }
+  if (m.draft) {
+    const draft = el(doc, "span", "draft");
+    draft.append(icon(doc, "i-pen"), "Draft");
+    meta.append(draft);
+  }
+  const t = el(doc, "div", "t");
+  t.append(title, meta);
+
+  const wait = el(doc, "div", "wait");
+  const clock = el(doc, "span", `clock ${m.clock.cls}`);
+  clock.append(icon(doc, m.clock.icon), m.clock.text);
+  wait.append(clock);
+
+  const [vCls, vLabel, vDetail] = m.verdict;
+  const said = el(doc, "div", "s-v");
+  if (vCls === "v-none") {
+    said.append(el(doc, "span", "reason", vDetail || vLabel));
+  } else {
+    const chip = el(doc, "span", `chip ${vCls}`);
+    chip.append(icon(doc, cfg.icons[vCls]), vLabel);
+    said.append(chip);
+    if (vDetail) said.append(el(doc, "small", "", vDetail));
+  }
+  row.append(t, wait, said);
+  return row;
+}
+
+/** Bring a row's wait clock up to now. */
+function tickClock(row, cfg, now) {
+  const { lane, why, since } = row.dataset;
+  const m = clockModel(lane, why, since, cfg, now);
+  const clock = row.querySelector(".clock");
+  clock.className = `clock ${m.cls}`;
+  clock.querySelector("use").setAttribute("href", `#${m.icon}`);
+  clock.lastChild.textContent = m.text;
+}
+
 // --- the page ----------------------------------------------------------------------------
 
 class RateLimited extends Error {}
@@ -181,71 +537,30 @@ async function get(url, budget) {
   return res.json();
 }
 
-function el(doc, tag, cls, text) {
-  const node = doc.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function labeled(doc, label, inner) {
-  const cell = el(doc, "div", "cell");
-  cell.append(el(doc, "span", "lbl", label), inner);
-  return cell;
-}
-
-function withDot(doc, tag, cls, text) {
-  const node = el(doc, tag, cls);
-  node.append(el(doc, "span", "dot"), text);
-  return node;
-}
-
-/** The same markup as build_pages._row. */
-export function renderRow(doc, m, pr) {
-  const row = el(doc, "div", "row");
-  row.setAttribute("role", "row");
-  Object.assign(row.dataset, { pr: m.key, created: pr.created, updated: pr.updated });
-  const title = el(doc, "div", "title");
-  const link = el(doc, "a", "", pr.title);
-  link.href = m.href;
-  title.append(el(doc, "span", "num", `#${m.number}`), link);
-  if (m.draft) title.append(el(doc, "span", "draft-tag", "Draft"));
-  const reviewers = el(doc, "span", "reviewers");
-  reviewers.append(
-    ...(m.reviewers.length
-      ? m.reviewers.map((r) => el(doc, "span", r.me ? "rv me" : "rv", r.name))
-      : [el(doc, "span", "rv", "none yet")]),
-  );
-  const [vCls, vLabel, vDetail] = m.verdict;
-  const verdictCell = el(doc, "div", "verdict");
-  verdictCell.append(withDot(doc, "span", `chip ${vCls}`, vLabel));
-  if (vDetail) verdictCell.append(el(doc, "span", "detail", vDetail));
-  row.append(
-    title,
-    labeled(doc, "Author", el(doc, "span", "who", m.author)),
-    labeled(doc, "Age", el(doc, "span", "age", m.age)),
-    labeled(doc, "Review requested", reviewers),
-    labeled(doc, "CI", withDot(doc, "span", `ci ${m.ci[0]}`, m.ci[1])),
-    verdictCell,
-  );
-  return row;
-}
-
 function agoText(ms) {
   const s = Math.round(ms / 1000);
   if (s < 5) return "just now";
   return s < 60 ? `${s}s ago` : `${Math.floor(s / 60)}m ago`;
 }
 
-function clock(ms) {
+function clockTime(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function start(doc) {
+  const view = setupView(doc);
   const cfgNode = doc.getElementById("board-config");
   const pill = doc.getElementById("live");
-  if (!cfgNode || !pill || typeof fetch !== "function") return;
+  if (!cfgNode || !pill) return;
   const cfg = compile(JSON.parse(cfgNode.textContent));
+  const tick = () => {
+    const now = Date.now();
+    for (const row of doc.querySelectorAll(".s-row[data-pr]")) tickClock(row, cfg, now);
+  };
+  setInterval(tick, TICK_MS);
+  if (typeof fetch !== "function") return;
+
+  const watched = new Set(cfg.repos.map(lower));
   const url = searchUrl(cfg.repos);
   const search = new Budget(10);
   const core = new Budget(60);
@@ -259,38 +574,18 @@ function start(doc) {
   let timer = 0;
   let running = false;
 
-  for (const row of doc.querySelectorAll(".row[data-pr]")) known.set(row.dataset.pr, row.dataset.updated);
+  for (const row of doc.querySelectorAll(".s-row[data-pr]")) known.set(row.dataset.pr, row.dataset.updated);
 
-  const rowOf = (key) => doc.querySelector(`.row[data-pr="${CSS.escape(key)}"]`);
-  const boardOf = (repo) =>
-    doc.querySelector(`section[data-repo="${CSS.escape(lower(repo))}"] .board`);
-
-  function recount() {
-    for (const chip of doc.querySelectorAll(".summary .chip")) {
-      const cls = [...chip.classList].find((c) => c.startsWith("v-"));
-      chip.querySelector("b").textContent = doc.querySelectorAll(`.board .verdict .${cls}`).length;
-    }
-    for (const section of doc.querySelectorAll("section[data-repo]")) {
-      const board = section.querySelector(".board");
-      const n = board.querySelectorAll(".row[data-pr]").length;
-      section.querySelector(".repo-meta").textContent = `${n} open`;
-      const empty = board.querySelector(".row.empty");
-      if (n && empty) empty.remove();
-      if (!n && !empty) board.append(el(doc, "div", "row empty", "No open pull requests."));
-    }
-  }
+  const rowOf = (key) => doc.querySelector(`.s-row[data-pr="${CSS.escape(key)}"]`);
 
   function place(pr) {
-    const board = boardOf(pr.repo);
-    if (!board) return;
-    const row = renderRow(doc, rowModel(pr, cfg, Date.now()), pr);
-    const old = rowOf(pr.key);
-    if (old) {
-      old.replaceWith(row);
-    } else {
-      const after = [...board.querySelectorAll(".row[data-pr]")].find((r) => r.dataset.created > pr.created);
-      board.insertBefore(row, after ?? null);
-    }
+    if (!watched.has(lower(pr.repo))) return;
+    const m = rowModel(pr, cfg, Date.now());
+    const list = doc.querySelector(`.d-lane[data-lane="${m.lane}"] .list`);
+    if (!list) return;
+    const row = renderRow(doc, m, pr, cfg);
+    rowOf(pr.key)?.remove();
+    list.insertBefore(row, list.querySelector(".d-empty"));
     row.classList.add("flash");
     known.set(pr.key, pr.updated);
     models.set(pr.key, pr);
@@ -308,12 +603,14 @@ function start(doc) {
     const pull = await get(`${base}/pulls/${number}`, core);
     if (pull.state !== "open") return drop(key);
     const sha = pull.head.sha;
-    const [reviews, status, runs] = await Promise.all([
+    const [reviews, events, status, runs] = await Promise.all([
       get(`${base}/pulls/${number}/reviews?per_page=100`, core),
+      get(`${base}/issues/${number}/events?per_page=100`, core),
       get(`${base}/commits/${sha}/status`, core),
       get(`${base}/commits/${sha}/check-runs?per_page=100`, core),
     ]);
-    place(fromRest(repo, pull, reviews, ciRollup(status, runs)));
+    const ci = ciRollup(status, runs);
+    place(fromRest(repo, pull, reviews, { events, ci, ciStart: ciStarted(status, runs) }));
   }
 
   async function recheckCi(key) {
@@ -326,11 +623,11 @@ function start(doc) {
     ]);
     const ci = ciRollup(status, runs);
     if (ci === pr.ci) ciChecked.set(key, Date.now());
-    else place({ ...pr, ci });
+    else place({ ...pr, ci, ciStarted: ciStarted(status, runs) });
   }
 
   function queueCiRechecks(now) {
-    for (const row of doc.querySelectorAll(".row[data-pr]")) {
+    for (const row of doc.querySelectorAll(".s-row[data-pr]")) {
       const key = row.dataset.pr;
       const last = ciChecked.get(key) ?? snapshotMs;
       if (row.querySelector(".ci.pending") && !queue.has(key) && now - last >= CI_RECHECK_MS) {
@@ -364,10 +661,10 @@ function start(doc) {
       text = "Live updates unavailable, retrying";
     } else if (!search.canSpend(1, now)) {
       state = "waiting";
-      text = `Live updates resume at ${clock(search.reset)}`;
+      text = `Live updates resume at ${clockTime(search.reset)}`;
     } else if (queue.size && !core.canSpend(CI_COST, now)) {
       state = "waiting";
-      text = `Live · ${queue.size} waiting for GitHub's rate limit until ${clock(core.reset)}`;
+      text = `Live · ${queue.size} waiting for GitHub's rate limit until ${clockTime(core.reset)}`;
     }
     pill.dataset.state = state;
     pill.querySelector(".live-text").textContent = text;
@@ -392,18 +689,10 @@ function start(doc) {
       failing = !(err instanceof RateLimited);
     } finally {
       running = false;
-      recount();
+      applyView(doc, view);
       show();
       timer = setTimeout(poll, POLL_MS);
     }
-  }
-
-  function tick() {
-    const now = Date.now();
-    for (const row of doc.querySelectorAll(".row[data-pr]")) {
-      row.querySelector(".age").textContent = age(row.dataset.created, now);
-    }
-    show();
   }
 
   doc.addEventListener("visibilitychange", () => {
@@ -414,7 +703,7 @@ function start(doc) {
     timer = setTimeout(poll, wait);
     show();
   });
-  setInterval(tick, TICK_MS);
+  setInterval(show, TICK_MS);
   poll();
 }
 

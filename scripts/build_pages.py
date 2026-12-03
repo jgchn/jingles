@@ -1,27 +1,33 @@
 """Build the public Jingles PR board for GitHub Pages (DESIGN.md 6.1).
 
 Reads PUBLIC GitHub data only, through GraphQL (the workflow's GITHUB_TOKEN is used just
-for its rate limit), and writes one static page: for each watched repo, its open PRs with
-title, author, age, requested reviewers, CI state, and the verdict line of the owner's
-latest submitted review that carries a Jingles marker; then turnaround metrics. No
-drafts, transcripts, costs, or internal hostnames ever reach it, and all text is escaped.
+for its rate limit), and writes one static page: three turnaround cards, then the open PRs
+of the watched repos in lanes by whose move it is (Your move, Their move, Waiting on CI,
+Ready to merge), each with a wait clock since its move started, its CI state, and the
+verdict line of the owner's latest submitted review that carries a Jingles marker; then
+per-repo turnaround. No drafts, transcripts, costs, or internal hostnames ever reach it,
+and all text is escaped.
 
 The page then keeps itself current in the browser: live.js (scripts/pages_live.mjs) polls
-GitHub's public API and patches the boards in place. It reads the owner, teams, and the
-marker and verdict patterns from a config block this script embeds, so both sides parse
-reviews the same way. The turnaround metrics only change when the workflow rebuilds.
+GitHub's public API, patches rows in place, and moves them between lanes; it also runs the
+search, filter, and sort. It reads the owner, teams, target, and the marker and verdict
+patterns from a config block this script embeds, so both sides read reviews the same way.
+The turnaround cards only change when the workflow rebuilds.
 
 Turnaround covers the last 30 days against the 30 before, by when each sample ended (a
 review submitted or a PR merged inside the window). A PR's start is when it was opened,
 or its first ready_for_review event if it started as a draft. Reviews by bots and by the
-PR's author never count as a first review.
+PR's author never count as a first review. The review card's sparkline is the median of
+each day (24h slice) of the window, and its share is how many of my reviews came within
+the target (--target-hours, default 24).
 
-Usage: python scripts/build_pages.py [out_dir]   (default _site)
+Usage: python scripts/build_pages.py [out_dir] [--target-hours N]   (default _site, 24)
 Env: GITHUB_TOKEN, JINGLES_OWNER (default jgchn), JINGLES_REPOS (comma-separated),
 JINGLES_TEAMS (the owner's teams as org/slug, since team membership isn't public),
 JINGLES_TIMEZONE (default America/New_York).
 """
 
+import argparse
 import html
 import json
 import os
@@ -40,6 +46,7 @@ import httpx
 
 GRAPHQL_URL = "https://api.github.com/graphql"
 WINDOW = timedelta(days=30)
+DEFAULT_TARGET = 24.0  # hours; the review turnaround target (--target-hours)
 MAX_TRIES = 5
 MAX_WAIT_S = 300.0
 PAGE_SIZE = 25
@@ -84,7 +91,22 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
         reviews(first: 100) {
           nodes { author { __typename login } state submittedAt body url }
         }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                state
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { startedAt }
+                    ... on StatusContext { createdAt }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -102,6 +124,7 @@ class Review:
     submitted_at: datetime
     body: str
     url: str
+    state: str = "COMMENTED"  # APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
 
 
 @dataclass(frozen=True)
@@ -122,6 +145,7 @@ class PR:
     requests: tuple[tuple[str, datetime], ...]  # (login or "org/slug", when), from the timeline
     reviews: tuple[Review, ...]  # submitted only, oldest first
     ci: str | None  # statusCheckRollup state
+    ci_started: datetime | None = None  # earliest check or status on the head commit
 
     @property
     def start(self) -> datetime | None:
@@ -167,9 +191,21 @@ def parse_pr(repo: str, node: dict) -> PR:
         if r.get("state") == "PENDING" or not r.get("submittedAt"):
             continue
         login, bot = _actor(r.get("author"))
-        reviews.append(Review(login, bot, _dt(r["submittedAt"]), r.get("body") or "", r["url"]))
+        reviews.append(
+            Review(
+                login,
+                bot,
+                _dt(r["submittedAt"]),
+                r.get("body") or "",
+                r["url"],
+                r.get("state") or "COMMENTED",
+            )
+        )
     commits = node["commits"]["nodes"]
     rollup = commits[0]["commit"].get("statusCheckRollup") if commits else None
+    contexts = ((rollup or {}).get("contexts") or {}).get("nodes") or []
+    ci_times = [_dt(c.get("startedAt") or c.get("createdAt")) for c in contexts]
+    ci_times = [t for t in ci_times if t]
     return PR(
         repo=repo,
         number=node["number"],
@@ -187,6 +223,7 @@ def parse_pr(repo: str, node: dict) -> PR:
         requests=tuple(sorted(requests, key=lambda r: r[1])),
         reviews=tuple(sorted(reviews, key=lambda r: r.submitted_at)),
         ci=rollup["state"] if rollup else None,
+        ci_started=min(ci_times) if ci_times else None,
     )
 
 
@@ -361,39 +398,182 @@ def has_marker(body: str) -> bool:
     return bool(lines) and MARKER_RE.fullmatch(lines[-1].strip()) is not None
 
 
-@dataclass(frozen=True)
-class MyReviews:
-    reviews: int
-    prs: int
-    jingles: int
-    previous: int
-
-
-def my_reviews(prs: Iterable[PR], owner: str, w: Windows) -> MyReviews:
-    mine = [(pr, r) for pr in prs for r in pr.reviews if r.author.lower() == owner.lower()]
-    current = [(pr, r) for pr, r in mine if w.which(r.submitted_at) == 0]
-    return MyReviews(
-        reviews=len(current),
-        prs=len({(pr.repo, pr.number) for pr, _ in current}),
-        jingles=sum(has_marker(r.body) for _, r in current),
-        previous=sum(w.which(r.submitted_at) == 1 for _, r in mine),
-    )
-
-
-def verdict(pr: PR, owner: str) -> tuple[str, str, str]:
-    """(chip class, label, detail) from my latest submitted review with a Jingles marker."""
+def marked_review(pr: PR, owner: str) -> Review | None:
+    """My latest submitted review that carries a Jingles marker."""
     marked = [r for r in pr.reviews if r.author.lower() == owner.lower() and has_marker(r.body)]
+    return marked[-1] if marked else None
+
+
+def decisions(pr: PR) -> dict[str, Review]:
+    """Each reviewer's latest approval or change request, leaving out bots and the author."""
+    out: dict[str, Review] = {}
+    for r in pr.reviews:
+        human = not r.is_bot and r.author.lower() != pr.author.lower()
+        if human and r.state in ("APPROVED", "CHANGES_REQUESTED"):
+            out[r.author.lower()] = r
+    return out
+
+
+def changes_requested(pr: PR) -> list[Review]:
+    """Change requests still standing: the reviewer hasn't been asked to look again."""
+    again = {r.lower() for r in pr.requested}
+    return [
+        r for who, r in decisions(pr).items() if r.state == "CHANGES_REQUESTED" and who not in again
+    ]
+
+
+def approval(pr: PR) -> Review | None:
+    """The latest approval, unless a change request still stands."""
+    if changes_requested(pr):
+        return None
+    approved = [r for r in decisions(pr).values() if r.state == "APPROVED"]
+    return max(approved, key=lambda r: r.submitted_at, default=None)
+
+
+def _mine(owner: str, teams: Iterable[str]) -> set[str]:
+    """How a pending request names me: my login, or "@slug" for each of my teams."""
+    return {owner.lower(), *(f"@{t.split('/')[-1]}".lower() for t in teams)}
+
+
+def my_request(pr: PR, owner: str, teams: Iterable[str]) -> datetime | None:
+    """When my review was asked for (me or one of my teams), if that request is still pending
+    and I haven't reviewed since."""
+    teams = list(teams)
+    if not {r.lower() for r in pr.requested} & _mine(owner, teams):
+        return None
+    me = {owner.lower(), *(t.lower() for t in teams)}
+    asked = max((when for who, when in pr.requests if who.lower() in me), default=None)
+    asked = asked or pr.start or pr.created_at
+    if any(r.author.lower() == owner.lower() and r.submitted_at >= asked for r in pr.reviews):
+        return None
+    return asked
+
+
+def verdict(pr: PR, owner: str, teams: Iterable[str] = ()) -> tuple[str, str, str]:
+    """(chip class, label, detail) from my latest submitted review with a Jingles marker.
+    Without one the class is v-none and the detail says why."""
+    marked = marked_review(pr, owner)
     if marked:
-        m = VERDICT_RE.search(marked[-1].body)
+        m = VERDICT_RE.search(marked.body)
         if m:
             cls, label = VERDICTS[m[1]]
             return cls, label, (m[2] or "").strip()
         return "v-none", "Reviewed", "No verdict line"
+    none = "v-none", "Not reviewed yet"
+    if changes := changes_requested(pr):
+        return *none, f"Changes requested by {changes[-1].author}"
+    if ok := approval(pr):
+        return *none, f"Approved by {ok.author}"
     if not pr.requested:
-        return "v-none", "Not reviewed yet", "No reviewer requested"
-    if owner.lower() not in {r.lower() for r in pr.requested}:
-        return "v-none", "Not reviewed yet", f"Not requested from {owner}"
-    return "v-none", "Not reviewed yet", ""
+        return *none, "No reviewer requested"
+    if pr.author.lower() == owner.lower():
+        return *none, f"Waiting on {', '.join(pr.requested)}"
+    if owner.lower() in {r.lower() for r in pr.requested}:
+        return *none, "Requested directly"
+    via = [r for r in pr.requested if r.lower() in _mine(owner, teams)]
+    return *none, f"Requested via {via[0]}" if via else f"Not requested from {owner}"
+
+
+LANES = (  # (key, heading, icon), in page order
+    ("me", "Your move", "i-hand"),
+    ("them", "Their move", "i-hourglass"),
+    ("ci", "Waiting on CI", "i-pending"),
+    ("ready", "Ready to merge", "i-merge"),
+)
+WAITS = {  # why the move is where it is -> wait clock text, {} being the duration
+    "review": "{} waiting on you",
+    "feedback": "{} since feedback",
+    "ci-failed": "{} with failing CI",
+    "author": "{} with author",
+    "reviewers": "{} awaiting review",
+    "ci": "{} with CI",
+    "ready": "ready {}",
+}
+
+
+@dataclass(frozen=True)
+class Move:
+    lane: str  # a LANES key
+    since: datetime  # when the current move started
+    why: str  # a WAITS key
+    role: str  # review (waiting on my review) | mine | other
+
+
+def move(pr: PR, owner: str, teams: Iterable[str]) -> Move:
+    """Which lane an open PR goes in, and since when (scripts/pages_live.mjs mirrors this).
+
+    Your move: my review is pending, or my PR has feedback to address or failing CI. Their
+    move: my verdict sent it back to the author, or it waits on reviewers. Waiting on CI: CI
+    is running and nobody has a move yet. Ready to merge: a Ready to merge verdict, or an
+    approval without one, with CI passing or absent."""
+    teams = list(teams)
+    mine = pr.author.lower() == owner.lower()
+    role = "mine" if mine else "other"
+    opened = pr.start or pr.created_at
+    marked = marked_review(pr, owner)
+    m = VERDICT_RE.search(marked.body) if marked else None
+    said = m[1] if m else None
+    ci = CI.get(pr.ci or "", ("none", ""))[0]
+    ci_since = pr.ci_started or opened
+    if mine:
+        reasons = [(r.submitted_at, "feedback") for r in changes_requested(pr)]
+        if said == "Continue":
+            reasons.append((marked.submitted_at, "feedback"))
+        if ci == "fail":
+            reasons.append((ci_since, "ci-failed"))
+        if reasons:
+            since, why = min(reasons)
+            return Move("me", since, why, role)
+    else:
+        if asked := my_request(pr, owner, teams):
+            return Move("me", asked, "review", "review")
+        if said in ("Continue", "Recommend rejecting"):
+            return Move("them", marked.submitted_at, "author", role)
+    ready = marked if said == "Ready to merge" else None if said else approval(pr)
+    if ready and ci in ("pass", "none"):
+        return Move("ready", ready.submitted_at, "ready", role)
+    if ci == "pending":
+        return Move("ci", ci_since, "ci", role)
+    if pr.requested or mine:
+        asked = max((when for _, when in pr.requests), default=opened)
+        return Move("them", max(asked, opened), "reviewers", role)
+    return Move("them", opened, "author", role)
+
+
+def fmt_wait(h: float) -> str:
+    """A wait clock's duration: minutes under an hour, hours under two days, then days."""
+    if h < 1:
+        return f"{int(h * 60)}m"
+    if h < 10:
+        return f"{int(h * 10) / 10:.1f}h"
+    return f"{int(h)}h" if h < 48 else f"{int(h / 2.4) / 10:.1f}d"
+
+
+def clock_class(lane: str, h: float, target: float) -> str:
+    """Only Your move is colored: ok under half the target, warn under it, late from it."""
+    if lane != "me":
+        return "idle"
+    return "late" if h >= target else "warn" if h >= target / 2 else "ok"
+
+
+def daily_medians(
+    samples: Iterable[tuple[datetime, float]], now: datetime, days: int = 30
+) -> list[float | None]:
+    """The median of each 24h slice of the last `days` days, oldest first; None if empty."""
+    buckets: list[list[float]] = [[] for _ in range(days)]
+    for end, hours in samples:
+        if end >= now or now - end > timedelta(days=days):
+            continue
+        back = min(int((now - end) / timedelta(days=1)), days - 1)
+        buckets[days - 1 - back].append(hours)
+    return [statistics.median(b) if b else None for b in buckets]
+
+
+def within_target(stat: Stat, target: float) -> int | None:
+    """The percentage of the current window's samples at or under target."""
+    if not stat.current:
+        return None
+    return round(100 * sum(h <= target for h in stat.current) / len(stat.current))
 
 
 # --- rendering ---------------------------------------------------------------------
@@ -407,19 +587,25 @@ def fmt_hours(h: float | None) -> str:
     return f"{h / 24:.1f}d"
 
 
-def fmt_change(delta: float | None) -> str:
-    """▲ slower (red), ▼ faster (green); empty without a previous window."""
+def fmt_target(target: float) -> str:
+    return f"{target:g}h"
+
+
+def _icon(name: str, cls: str = "i sm") -> str:
+    return f'<svg class="{cls}" aria-hidden="true"><use href="#{name}"/></svg>'
+
+
+def fmt_change(delta: float | None, tag: str = "span") -> str:
+    """An up arrow when slower (red), down when faster (green); empty without a previous
+    window."""
     if delta is None:
         return ""
     if abs(delta) < 0.05:
-        return '<span class="trend-flat">no change</span>'
-    cls, arrow = ("trend-up", "▲") if delta > 0 else ("trend-down", "▼")
-    return f'<span class="{cls}">{arrow} {fmt_hours(abs(delta))}</span>'
-
-
-def _age(created: datetime, now: datetime) -> str:
-    hours = int((now - created).total_seconds() // 3600)
-    return f"{hours // 24}d" if hours >= 24 else f"{max(hours, 0)}h"
+        return f'<{tag} class="trend-flat">no change</{tag}>'
+    up, down = ("trend-up", "i-up", "slower"), ("trend-down", "i-down", "faster")
+    cls, icon, word = up if delta > 0 else down
+    amount = fmt_hours(abs(delta))
+    return f'<{tag} class="{cls}" title="{amount} {word}">{_icon(icon)}{amount}</{tag}>'
 
 
 def _e(text: object) -> str:
@@ -430,6 +616,14 @@ def _href(url: str) -> str:
     return _e(url) if url.startswith("https://github.com/") else "#"
 
 
+def _link(url: str, inner: str, cls: str, extra: str = "") -> str:
+    """Every PR and repo link opens in a new tab, without handing GitHub this page."""
+    return (
+        f'<a class="{cls}" href="{_href(url)}" target="_blank" rel="noopener noreferrer"{extra}>'
+        f"{inner}</a>"
+    )
+
+
 CI = {
     "SUCCESS": ("pass", "Passing"),
     "FAILURE": ("fail", "Failing"),
@@ -437,87 +631,192 @@ CI = {
     "PENDING": ("pending", "Running"),
     "EXPECTED": ("pending", "Running"),
 }
+ICONS = {  # CI class or verdict chip class -> icon
+    "pass": "i-check",
+    "fail": "i-x",
+    "pending": "i-pending",
+    "none": "i-pending",
+    "v-ready": "i-check",
+    "v-cont": "i-chat",
+    "v-reject": "i-x",
+}
+FILTERS = (("all", "All"), ("review", "To review"), ("mine", "Mine"), ("other", "Others"))
+SORTS = (
+    ("clock", "Waiting longest"),
+    ("age", "Oldest opened"),
+    ("updated", "Recently updated"),
+    ("repo", "Repo"),
+)
 
 
 def _iso(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's own format, so live.js can compare
 
 
-def _row(pr: PR, owner: str, teams: set[str], now: datetime) -> str:
-    cls, label, detail = verdict(pr, owner)
-    mine = {owner.lower(), *(f"@{t.split('/')[-1]}".lower() for t in teams)}
-    reviewers = (
-        "".join(
-            f'<span class="rv{" me" if r.lower() in mine else ""}">{_e(r)}</span>'
-            for r in pr.requested
-        )
-        or '<span class="rv">none yet</span>'
-    )
+def _row(pr: PR, mv: Move, owner: str, teams: set[str], now: datetime, target: float) -> str:
+    """One PR: title and details, the wait clock, and the verdict (live.js renderRow matches)."""
+    cls, label, detail = verdict(pr, owner, teams)
     ci_cls, ci_label = CI.get(pr.ci or "", ("none", "No checks"))
-    draft = '<span class="draft-tag">Draft</span>' if pr.is_draft else ""
-    detail_html = f'<span class="detail">{_e(detail)}</span>' if detail else ""
-    title = f'<a href="{_href(pr.url)}">{_e(pr.title)}</a>'
-    dot = '<span class="dot"></span>'
-    cells = [
-        f'<div class="title"><span class="num">#{pr.number}</span>{title}{draft}</div>',
-        _labeled("Author", f'<span class="who">{_e(pr.author)}</span>'),
-        _labeled("Age", f'<span class="age">{_age(pr.created_at, now)}</span>'),
-        _labeled("Review requested", f'<span class="reviewers">{reviewers}</span>'),
-        _labeled("CI", f'<span class="ci {ci_cls}">{dot}{ci_label}</span>'),
-        f'<div class="verdict"><span class="chip {cls}">{dot}{_e(label)}</span>{detail_html}</div>',
-    ]
-    inner = "".join(f"\n        {c}" for c in cells)
+    name = pr.repo.split("/")[1]
+    h = _hours(mv.since, now)
+    clock = clock_class(mv.lane, h, target)
+    who = (
+        f'<span class="you-tag">{_icon("i-user")}You</span>'
+        if mv.role == "mine"
+        else f'<span class="who">{_e(pr.author)}</span>'
+    )
+    draft = f'<span class="draft">{_icon("i-pen")}Draft</span>' if pr.is_draft else ""
+    ci_text = f"CI {ci_label.lower()}"
+    meta = (
+        f'<span class="ci {ci_cls}" role="img" title="{ci_text}" aria-label="{ci_text}">'
+        f"{_icon(ICONS[ci_cls])}</span>"
+        f'<span class="num">#{pr.number}</span>'
+        f'<span class="b-repo"><button type="button" class="repo-btn" data-repo-filter="'
+        f'{_e(pr.repo.lower())}" title="Show only {_e(name)}">{_icon("i-repo")}{_e(name)}</button>'
+        + _link(
+            f"https://github.com/{pr.repo}",
+            _icon("i-ext"),
+            "repo-ext",
+            f' title="Open {_e(name)} on GitHub" aria-label="Open {_e(name)} on GitHub"',
+        )
+        + f"</span>{who}{draft}"
+    )
+    if cls == "v-none":
+        said = f'<span class="reason">{_e(detail or label)}</span>'
+    else:
+        small = f"<small>{_e(detail)}</small>" if detail else ""
+        said = f'<span class="chip {cls}">{_icon(ICONS[cls])}{_e(label)}</span>{small}'
+    icon = "i-alert" if clock == "late" else "i-clock"
+    wait = WAITS[mv.why].format(fmt_wait(h))
+    text = f"{pr.title} #{pr.number} {pr.author} {pr.repo}".lower()
     attrs = (
-        f'data-pr="{_e(pr.repo.lower())}#{pr.number}" data-created="{_iso(pr.created_at)}"'
-        f' data-updated="{_iso(pr.updated_at)}"'
+        f'data-pr="{_e(pr.repo.lower())}#{pr.number}" data-repo="{_e(pr.repo.lower())}"'
+        f' data-number="{pr.number}" data-created="{_iso(pr.created_at)}"'
+        f' data-updated="{_iso(pr.updated_at)}" data-since="{_iso(mv.since)}"'
+        f' data-lane="{mv.lane}" data-why="{mv.why}" data-role="{mv.role}" data-text="{_e(text)}"'
     )
-    return f'      <div class="row" role="row" {attrs}>{inner}\n      </div>'
+    edge = {"mine": " r-mine", "review": " r-review"}.get(mv.role, "")
+    tab = ' title="Opens in a new tab"'
+    title = _link(pr.url, f"{_e(pr.title)}{_icon('i-ext')}", "prlink", tab)
+    return f"""        <div class="s-row{edge}" {attrs}>
+          <div class="t">{title}<div class="s-meta">{meta}</div></div>
+          <div class="wait"><span class="clock {clock}">{_icon(icon)}{_e(wait)}</span></div>
+          <div class="s-v">{said}</div>
+        </div>"""
 
 
-def _labeled(label: str, inner: str) -> str:
-    return f'<div class="cell"><span class="lbl">{label}</span>{inner}</div>'
-
-
-def _board(i: int, repo: str, prs: list[PR], owner: str, teams: set[str], now: datetime) -> str:
-    org, name = repo.split("/")
-    rows = "\n".join(_row(p, owner, teams, now) for p in sorted(prs, key=lambda p: p.created_at))
-    if not prs:
-        rows = '      <div class="row empty">No open pull requests.</div>'
-    head = "".join(
-        f'<span role="columnheader">{h}</span>'
-        for h in ("Pull request", "Author", "Age", "Review requested", "CI", "Jingles review")
-    )
-    return f"""  <section aria-labelledby="r{i}" data-repo="{_e(repo.lower())}">
-    <div class="repo-head">
-      <h2 id="r{i}"><span class="org">{_e(org)} /</span> {_e(name)}</h2>
-      <span class="repo-meta">{len(prs)} open</span>
-    </div>
-    <div class="board" role="table" aria-label="Open PRs in {_e(name)}">
-      <div class="row head" role="row">{head}</div>
-{rows}
+def _lanes(prs: list[PR], owner: str, teams: set[str], now: datetime, target: float) -> str:
+    """Every lane is on the page, so live.js can move rows into it; empty ones start hidden,
+    except Your move, which says so."""
+    moves = [(p, move(p, owner, teams)) for p in prs]
+    out = []
+    for key, heading, icon in LANES:
+        here = sorted(((p, m) for p, m in moves if m.lane == key), key=lambda pm: pm[1].since)
+        rows = "\n".join(_row(p, m, owner, teams, now, target) for p, m in here)
+        empty = ""
+        if key == "me":
+            done = f"{_icon('i-check')} You're all caught up."
+            empty = f'\n        <div class="d-empty"{" hidden" if here else ""}>{done}</div>'
+        hidden = " hidden" if not here and key != "me" else ""
+        out.append(
+            f"""  <section class="d-lane {key}" data-lane="{key}" aria-labelledby="lane-{key}"{
+                hidden
+            }>
+    <h2 id="lane-{key}">{_icon(icon, "i")}{heading} <span class="count">{len(here)}</span></h2>
+    <div class="card list">
+{rows}{empty}
     </div>
   </section>"""
+        )
+    return "\n\n".join(out)
 
 
-def _stat_card(title: str, stat: Stat, noun: str) -> str:
-    n = len(stat.current)
-    trend = fmt_change(stat.change)
-    count = f"{n} merged" if noun == "merged" else _plural(n, noun)
-    detail = f"{trend} · {count}" if trend else count
-    avg = (
-        f"<small>avg {fmt_hours(stat.mean)}</small>"
-        if stat.current
-        else "<small>no samples</small>"
+def _toolbar(prs: list[PR], repos: Iterable[str], owner: str, teams: set[str]) -> str:
+    roles = [move(p, owner, teams).role for p in prs]
+    counts = {"all": len(roles), **{k: roles.count(k) for k, _ in FILTERS[1:]}}
+    seg = "".join(
+        f'<button type="button" data-role="{k}" aria-pressed="{str(k == "all").lower()}">'
+        f'{label} <span class="n">{counts[k]}</span></button>'
+        for k, label in FILTERS
     )
-    return f"""      <div class="stat">
-        <span class="k">{_e(title)}</span>
-        <span class="v">{fmt_hours(stat.median)}{avg}</span>
-        <span class="d">{detail}</span>
-      </div>"""
+    options = "".join(
+        f'<option value="{_e(r.lower())}">{_e(r.split("/")[1])}</option>' for r in repos
+    )
+    sorts = "".join(f'<option value="{k}">{label}</option>' for k, label in SORTS)
+    search = (
+        '<input id="q" type="search" placeholder="Search title, #number, author, repo"'
+        ' aria-label="Search PRs" autocomplete="off">'
+    )
+    options = f'<option value="all">All repos</option>{options}'
+    repo = f'<select id="repo" aria-label="Repo">{options}</select>'
+    sort = f'<select id="sort" aria-label="Sort by">{sorts}</select>'
+    return f"""  <div class="toolbar" id="toolbar">
+    <label class="search">{_icon("i-search", "i")}{search}</label>
+    <div class="seg" role="group" aria-label="Show">{seg}</div>
+    <label class="sel">{_icon("i-repo", "i")}{repo}</label>
+    <label class="sel">{_icon("i-sort", "i")}{sort}</label>
+    <button type="button" class="active-filter" id="clear-repo" hidden></button>
+  </div>"""
+
+
+def spark(values: list[float | None], cls: str) -> str:
+    """A line through the days that have a median, skipping empty ones."""
+    pts = [(i, v) for i, v in enumerate(values) if v is not None]
+    if not pts:
+        return '<div class="spark-empty"></div>'
+    w, h = 200, 30
+    top = max(v for _, v in pts) * 1.1 or 1.0
+    xy = [(i / max(len(values) - 1, 1) * w, h - v / top * h) for i, v in pts]
+    line = "".join(f"{'L' if n else 'M'}{x:.1f} {y:.1f}" for n, (x, y) in enumerate(xy))
+    area = f"{line}L{xy[-1][0]:.1f} {h}L{xy[0][0]:.1f} {h}Z"
+    x, y = xy[-1]
+    return (
+        f'<svg class="spark {cls}" viewBox="0 0 {w} {h}" preserveAspectRatio="none"'
+        ' aria-hidden="true">'
+        f'<path class="area" d="{area}"/><path class="line" d="{line}"/>'
+        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.5"/></svg>'
+    )
+
+
+def _kpi(title: str, stat: Stat, chart: str, detail: str, cls: str = "") -> str:
+    attr = f" {cls}" if cls else ""
+    return f"""    <div class="card b-kpi{attr}">
+      <span class="k">{_e(title)}</span>
+      <span class="big">{fmt_hours(stat.median)} {fmt_change(stat.change, "small")}</span>{chart}
+      <span class="d">{_e(detail)}</span>
+    </div>"""
 
 
 def _plural(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _kpis(everything: list[PR], owner: str, teams: set[str], now: datetime, target: float) -> str:
+    w = Windows(now)
+    mine = [p for p in everything if p.author.lower() == owner.lower()]
+    reviews = list(my_first_reviews(everything, owner, teams))
+    reviewed = list(time_to_first_review(mine))
+    you, got, merged = w.stat(reviews), w.stat(reviewed), w.stat(time_to_merge(mine))
+    share = within_target(you, target)
+    within = f" · {share}% within {fmt_target(target)}" if share is not None else ""
+    return "\n".join(
+        [
+            _kpi(
+                "Your reviews",
+                you,
+                spark(daily_medians(reviews, now), "you"),
+                f"Median to first review{within}",
+                "you",
+            ),
+            _kpi(
+                "Your PRs get reviewed in",
+                got,
+                spark(daily_medians(reviewed, now), "mine"),
+                f"Median over {_plural(len(got.current), 'PR')}",
+            ),
+            _kpi("Your PRs merge in", merged, "", f"Median over {len(merged.current)} merged"),
+        ]
+    )
 
 
 def _cell(stat: Stat) -> str:
@@ -542,85 +841,59 @@ def _repo_row(label: str, prs: list[PR], w: Windows, cls: str = "") -> str:
     merge = w.stat(time_to_merge(prs))
     attr = f' class="{cls}"' if cls else ""
     return (
-        f"<tr{attr}><td>{_e(label)}</td>{_cell(first)}{_cell(merge)}"
+        f"<tr{attr}><td>{label}</td>{_cell(first)}{_cell(merge)}"
         f'<td class="r">{opened}</td><td class="r">{merged}</td></tr>'
     )
 
 
-def _config(repos: Iterable[str], owner: str, teams: set[str], now: datetime) -> str:
+def _config(repos: Iterable[str], owner: str, teams: set[str], now: datetime, target: float) -> str:
     """JSON for live.js, safe inside a <script> element."""
     config = {
         "owner": owner,
         "teams": sorted(teams),
         "repos": list(repos),
         "snapshot": _iso(now),
+        "target": target,
         "marker": MARKER_RE.pattern,
         "verdict": VERDICT_RE.pattern,
         "verdicts": VERDICTS,
         "ci": CI,
+        "icons": ICONS,
+        "waits": WAITS,
     }
     return json.dumps(config).replace("<", "\\u003c")
 
 
 def render(
-    repos: dict[str, list[PR]], owner: str, teams: Iterable[str], now: datetime, tz: ZoneInfo
+    repos: dict[str, list[PR]],
+    owner: str,
+    teams: Iterable[str],
+    now: datetime,
+    tz: ZoneInfo,
+    target: float = DEFAULT_TARGET,
 ) -> str:
     teams = set(teams)
     w = Windows(now)
     everything = [p for prs in repos.values() for p in prs]
-    open_prs = {repo: [p for p in prs if p.state == "OPEN"] for repo, prs in repos.items()}
-    chips = {"v-ready": 0, "v-cont": 0, "v-reject": 0, "v-none": 0}
-    for p in (p for prs in open_prs.values() for p in prs):
-        chips[verdict(p, owner)[0]] += 1
-    chip_labels = {
-        "v-ready": "ready to merge",
-        "v-cont": "changes needed",
-        "v-reject": "recommend rejecting",
-        "v-none": "not reviewed yet",
-    }
-    summary = "\n".join(
-        f'    <span class="chip {c}"><span class="dot"></span><b>{n}</b> {chip_labels[c]}</span>'
-        for c, n in chips.items()
-    )
-    mine = [p for p in everything if p.author.lower() == owner.lower()]
-    you = "\n".join(
-        [
-            _stat_card(
-                "Your first review on others' PRs",
-                w.stat(my_first_reviews(everything, owner, teams)),
-                "PR",
-            ),
-            _stat_card("Your PRs: time to first review", w.stat(time_to_first_review(mine)), "PR"),
-            _stat_card("Your PRs: time to merge", w.stat(time_to_merge(mine)), "merged"),
-        ]
-    )
-    r = my_reviews(everything, owner, w)
-    you += f"""
-      <div class="stat">
-        <span class="k">Reviews you submitted</span>
-        <span class="v">{r.reviews}<small>on {_plural(r.prs, "PR")}</small></span>
-        <span class="d">{r.jingles} via Jingles drafts · {r.previous} the 30 days before</span>
-      </div>"""
-    rows = [_repo_row(repo.split("/")[1], prs, w) for repo, prs in repos.items()]
-    all_label = "All three" if len(repos) == 3 else "All repos"
-    rows.append(_repo_row(all_label, everything, w, "all"))
+    open_prs = [p for p in everything if p.state == "OPEN"]
+    rows = []
+    for repo, prs in repos.items():
+        name = _e(repo.split("/")[1])
+        rows.append(_repo_row(_link(f"https://github.com/{repo}", name, "repo-link"), prs, w))
+    rows.append(_repo_row("All three" if len(repos) == 3 else "All repos", everything, w, "all"))
     orgs = {repo.split("/")[0] for repo in repos}
     where = f"the {next(iter(orgs))} repos" if len(orgs) == 1 else "the watched repos"
     local = now.astimezone(tz)
     updated = f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p %Z}"
-    boards = "\n\n".join(
-        _board(i, repo, prs, owner, teams, now) for i, (repo, prs) in enumerate(open_prs.items(), 1)
-    )
-    table_rows = "\n".join(f"          {row}" for row in rows)
     return string.Template(TEMPLATE.read_text()).substitute(
         where=_e(where),
         updated=_e(updated),
-        summary=summary,
+        kpis=_kpis(everything, owner, teams, now, target),
+        toolbar=_toolbar(open_prs, repos, owner, teams),
+        lanes=_lanes(open_prs, owner, teams, now, target),
         owner=_e(owner),
-        you=you,
-        rows=table_rows,
-        boards=boards,
-        config=_config(repos, owner, teams, now),
+        rows="\n".join(f"          {row}" for row in rows),
+        config=_config(repos, owner, teams, now, target),
     )
 
 
@@ -635,18 +908,35 @@ def build(
     teams: list[str],
     now: datetime,
     tz: ZoneInfo,
+    target: float = DEFAULT_TARGET,
 ) -> str:
     since = now - 2 * WINDOW
-    return render({repo: fetch_prs(gql, repo, since) for repo in repos}, owner, teams, now, tz)
+    prs = {repo: fetch_prs(gql, repo, since) for repo in repos}
+    return render(prs, owner, teams, now, tz, target)
 
 
 def _list(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
+def _positive(value: str) -> float:
+    hours = float(value)
+    if not hours > 0:
+        raise argparse.ArgumentTypeError("must be a positive number of hours")
+    return hours
+
+
 def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    out = Path(argv[0] if argv else "_site")
+    parser = argparse.ArgumentParser(description="Build the public Jingles PR board.")
+    parser.add_argument("out_dir", nargs="?", default="_site")
+    parser.add_argument(
+        "--target-hours",
+        type=_positive,
+        default=DEFAULT_TARGET,
+        help=f"review turnaround target (default {DEFAULT_TARGET:g})",
+    )
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    out = Path(args.out_dir)
     env = os.environ
     page = build(
         GraphQL(env.get("GITHUB_TOKEN")),
@@ -655,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         _list(env.get("JINGLES_TEAMS", "")),
         datetime.now(UTC),
         ZoneInfo(env.get("JINGLES_TIMEZONE") or "America/New_York"),
+        args.target_hours,
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "index.html").write_text(page)

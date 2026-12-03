@@ -114,12 +114,9 @@ def test_my_first_review_counts_from_a_team_request(prs) -> None:
     assert stat.change == 5.0 - 51.0
 
 
-def test_my_prs_time_to_merge_and_review_counts(prs) -> None:
-    w = bp.Windows(NOW)
+def test_my_prs_time_to_merge(prs) -> None:
     mine = [p for p in prs.values() if p.author == OWNER]
-    assert w.stat(bp.time_to_merge(mine)).current == [48.0]
-    r = bp.my_reviews(prs.values(), OWNER, w)
-    assert (r.reviews, r.prs, r.jingles, r.previous) == (2, 2, 1, 1)
+    assert bp.Windows(NOW).stat(bp.time_to_merge(mine)).current == [48.0]
 
 
 @pytest.mark.parametrize(
@@ -139,11 +136,176 @@ def test_window_boundaries(age: timedelta, window) -> None:
 
 def test_verdict_is_from_my_latest_marked_review(prs) -> None:
     assert bp.verdict(prs[101], OWNER) == ("v-cont", "Changes needed", "2 blocking, 1 should fix")
-    assert bp.verdict(prs[103], OWNER) == ("v-none", "Not reviewed yet", "")
+    assert bp.verdict(prs[103], OWNER) == ("v-none", "Not reviewed yet", "Requested directly")
     unmarked = replace(prs[101], reviews=prs[101].reviews[:1], requested=())
     assert bp.verdict(unmarked, OWNER) == ("v-none", "Not reviewed yet", "No reviewer requested")
     forged = bp.Review("mallory", False, NOW, prs[101].reviews[-1].body, "https://github.com/x")
     assert bp.verdict(replace(prs[103], reviews=(forged,)), OWNER)[0] == "v-none"
+
+
+@pytest.mark.parametrize(
+    ("changes", "detail"),
+    [
+        ({"requested": ("@maintainers",)}, "Requested via @maintainers"),
+        ({"requested": ("carol",)}, "Not requested from jgchn"),
+        ({"author": OWNER, "requested": ("carol", "dave")}, "Waiting on carol, dave"),
+        ({"reviews": ("bob", 2, "", "APPROVED")}, "Approved by bob"),
+        ({"reviews": ("bob", 2, "", "CHANGES_REQUESTED")}, "Changes requested by bob"),
+    ],
+)
+def test_without_a_verdict_the_detail_says_why(changes, detail) -> None:
+    if "reviews" in changes:
+        changes = {**changes, "reviews": (_review(*changes["reviews"]),)}
+    assert bp.verdict(_pr(**changes), OWNER, TEAMS) == ("v-none", "Not reviewed yet", detail)
+
+
+# --- lanes -------------------------------------------------------------------------
+
+T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
+MARK = "<!-- pr-reviewer sha=abc123 draft=1 -->"
+
+
+def _pr(**changes) -> "bp.PR":
+    base = {
+        "repo": REPO,
+        "number": 7,
+        "title": "Tune the scheduler",
+        "url": f"https://github.com/{REPO}/pull/7",
+        "author": "alice",
+        "is_bot": False,
+        "state": "OPEN",
+        "is_draft": False,
+        "created_at": T0,
+        "updated_at": T0,
+        "merged_at": None,
+        "ready_at": None,
+        "requested": (),
+        "requests": (),
+        "reviews": (),
+        "ci": "SUCCESS",
+        "ci_started": None,
+    }
+    return bp.PR(**{**base, **changes})
+
+
+def _review(author: str, hours: float, body: str = "", state: str = "COMMENTED") -> "bp.Review":
+    return bp.Review(author, False, _at(hours), body, "https://github.com/x", state)
+
+
+def _said(verdict: str) -> str:
+    return f"**Verdict:** {verdict} (details)\n\n{MARK}"
+
+
+def _at(hours: float) -> datetime:
+    return T0 + timedelta(hours=hours)
+
+
+def test_a_team_review_request_is_my_move() -> None:
+    pr = _pr(requested=("@maintainers",), requests=(("inference-sim/maintainers", _at(2)),))
+    assert bp.move(pr, OWNER, TEAMS) == bp.Move("me", _at(2), "review", "review")
+    assert bp.move(pr, OWNER, []).lane == "them"  # not my team
+    reviewed = replace(pr, reviews=(_review(OWNER, 3),))
+    assert bp.move(reviewed, OWNER, TEAMS).lane == "them"  # I reviewed since
+    again = replace(reviewed, requests=(*pr.requests, ("jgchn", _at(5))), requested=("jgchn",))
+    assert bp.move(again, OWNER, TEAMS) == bp.Move("me", _at(5), "review", "review")
+
+
+def test_my_pr_with_a_continue_verdict_is_my_move() -> None:
+    pr = _pr(author=OWNER, requested=("bob",), reviews=(_review(OWNER, 3, _said("Continue")),))
+    assert bp.move(pr, OWNER, TEAMS) == bp.Move("me", _at(3), "feedback", "mine")
+    failing = replace(pr, ci="FAILURE", ci_started=_at(1))
+    assert bp.move(failing, OWNER, TEAMS) == bp.Move("me", _at(1), "ci-failed", "mine")
+    asked = _pr(author=OWNER, reviews=(_review("bob", 4, "", "CHANGES_REQUESTED"),))
+    assert bp.move(asked, OWNER, TEAMS) == bp.Move("me", _at(4), "feedback", "mine")
+    rerequested = replace(asked, requested=("bob",), requests=(("bob", _at(6)),))
+    assert bp.move(rerequested, OWNER, TEAMS) == bp.Move("them", _at(6), "reviewers", "mine")
+
+
+def test_my_changes_needed_verdict_on_their_pr_is_their_move() -> None:
+    pr = _pr(reviews=(_review(OWNER, 5, _said("Continue")),))
+    assert bp.move(pr, OWNER, TEAMS) == bp.Move("them", _at(5), "author", "other")
+    rejected = _pr(reviews=(_review(OWNER, 6, _said("Recommend rejecting")),), ci="PENDING")
+    assert bp.move(rejected, OWNER, TEAMS) == bp.Move("them", _at(6), "author", "other")
+
+
+def test_running_ci_without_a_verdict_is_waiting_on_ci() -> None:
+    pr = _pr(ci="PENDING", ci_started=_at(1), requested=("carol",))
+    assert bp.move(pr, OWNER, TEAMS) == bp.Move("ci", _at(1), "ci", "other")
+    assert bp.move(replace(pr, ci_started=None), OWNER, TEAMS).since == T0  # opened
+    draft = replace(pr, author=OWNER, is_draft=True, ci_started=None, ready_at=None)
+    assert bp.move(draft, OWNER, TEAMS) == bp.Move("ci", T0, "ci", "mine")
+
+
+def test_a_ready_to_merge_verdict_is_ready_to_merge() -> None:
+    pr = _pr(reviews=(_review(OWNER, 4, _said("Ready to merge")),))
+    assert bp.move(pr, OWNER, TEAMS) == bp.Move("ready", _at(4), "ready", "other")
+    assert bp.move(replace(pr, ci=None), OWNER, TEAMS).lane == "ready"  # no checks
+    assert bp.move(replace(pr, ci="PENDING", ci_started=_at(5)), OWNER, TEAMS).lane == "ci"
+    approved = _pr(author=OWNER, reviews=(_review("bob", 7, "", "APPROVED"),))
+    assert bp.move(approved, OWNER, TEAMS) == bp.Move("ready", _at(7), "ready", "mine")
+
+
+def test_prs_waiting_on_reviewers_are_their_move() -> None:
+    requests = (("bob", _at(2)), ("carol", _at(8)))
+    mine = _pr(author=OWNER, requested=("bob", "carol"), requests=requests)
+    assert bp.move(mine, OWNER, TEAMS) == bp.Move("them", _at(8), "reviewers", "mine")
+    ready = _at(10)
+    drafted = replace(mine, ready_at=ready, requests=(("bob", _at(2)),))
+    assert bp.move(drafted, OWNER, TEAMS).since == ready  # asked while still a draft
+    assert bp.move(_pr(), OWNER, TEAMS) == bp.Move("them", T0, "author", "other")
+
+
+@pytest.mark.parametrize(
+    ("hours", "text"),
+    [(0.5, "30m"), (7.56, "7.5h"), (26.9, "26h"), (47.9, "47h"), (70, "2.9d")],
+)
+def test_wait_clock_durations(hours, text) -> None:
+    assert bp.fmt_wait(hours) == text
+
+
+def test_only_my_move_colors_the_clock() -> None:
+    assert [bp.clock_class("me", h, 24) for h in (11.9, 12, 23.9, 24)] == [
+        "ok",
+        "warn",
+        "warn",
+        "late",
+    ]
+    assert bp.clock_class("them", 100, 24) == "idle"
+
+
+# --- sparklines and target ---------------------------------------------------------
+
+
+def _asked(number: int, asked_ago: float, took: float) -> "bp.PR":
+    """Someone else's PR whose review was asked of me asked_ago hours ago, done in took."""
+    asked = NOW - timedelta(hours=asked_ago)
+    review = bp.Review(OWNER, False, asked + timedelta(hours=took), "", "https://github.com/x")
+    return _pr(number=number, requests=((OWNER, asked),), reviews=(review,))
+
+
+def test_daily_medians_and_share_within_target() -> None:
+    prs = [
+        _asked(1, 5, 2),  # ended 3h ago: today
+        _asked(2, 10, 4),  # ended 6h ago: today
+        _asked(3, 40, 30),  # ended 10h ago: today, over a 24h target
+        _asked(4, 60, 1),  # ended 59h ago: two days back
+        _asked(5, 24 * 40, 1),  # ended in the previous window
+    ]
+    samples = list(bp.my_first_reviews(prs, OWNER, TEAMS))
+    days = bp.daily_medians(samples, NOW)
+    assert len(days) == 30 and days[-1] == 4.0 and days[-3] == 1.0
+    assert days[-2] is None and days.count(None) == 28  # days without samples stay empty
+    stat = bp.Windows(NOW).stat(samples)
+    assert bp.within_target(stat, 24) == 75 and bp.within_target(stat, 48) == 100
+    assert bp.within_target(bp.Stat([], []), 24) is None
+
+
+def test_sparkline_skips_empty_days() -> None:
+    svg = bp.spark([None, 2.0, None, 4.0], "you")
+    assert 'class="spark you"' in svg and svg.count("L") >= 1
+    line = re.search(r'class="line" d="([^"]+)"', svg)[1]
+    assert line.startswith("M66.7 ") and "L200.0 " in line and line.count("L") == 1
+    assert bp.spark([None, None], "you") == '<div class="spark-empty"></div>'
 
 
 @pytest.mark.parametrize(
@@ -162,16 +324,22 @@ def test_page_shows_public_data_escaped_and_theme_toggle() -> None:
     assert page.startswith("<!doctype html>") and '<html lang="en" data-theme="light">' in page
     assert "prefers-color-scheme" not in page and 'localStorage.setItem("jingles-theme"' in page
     assert "Add &lt;prefix&gt; cache &amp; routing" in page and "<prefix>" not in page
-    assert page.count('class="row" role="row"') == 2  # only open PRs on the boards
-    assert (
-        '<span class="rv me">jgchn</span>' in page
-        and '<span class="draft-tag">Draft</span>' in page
-    )
-    assert '<span class="ci fail"><span class="dot"></span>Failing</span>' in page
-    assert "<b>1</b> changes needed" in page and "<b>1</b> not reviewed yet" in page
+    assert page.count('<div class="s-row') == 2  # only open PRs on the board
+    lanes = dict(re.findall(r'<section class="d-lane (\w+)"[^>]*?( hidden)?>', page))
+    assert lanes == {"me": "", "them": "", "ci": " hidden", "ready": " hidden"}  # empty lanes hide
+    assert '<div class="d-empty" hidden>' in page and "You're all caught up." in page
+    late = '<span class="clock late"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/>'
+    assert late in page and "2.5d waiting on you</span>" in page  # only Your move is colored
+    assert '<span class="clock idle">' in page and "11.9d with author</span>" in page
+    assert '<span class="reason">Requested directly</span>' in page
+    assert '<span class="chip v-cont">' in page and "<small>2 blocking, 1 should fix<" in page
+    assert 'title="CI failing" aria-label="CI failing"' in page and ">Draft</span>" in page
+    assert '<div class="s-row r-review"' in page  # #103 waits on my review
+    assert '<span class="n">2</span>' in page and '<option value="clock">Waiting longest<' in page
     assert "Updated <strong>Dec 2, 2026, 8:00 AM EST</strong>" in page
-    assert "All three" in page and "<td>accuracy-dashboard</td>" in page
-    assert "5.0h<small>avg 5.0h</small>" in page  # my first review, from the team request
+    assert ">Your reviews<" in page and "5.0h <small" in page  # from the team request
+    assert "100% within 24h" in page and page.count('<svg class="spark ') == 2
+    assert "All three" in page and ">accuracy-dashboard</a></td>" in page
     assert not bp.MARKER_RE.search(page) and not re.search(r"draft=\d", page)  # no markers
     assert "—" not in page and "–" not in page
 
@@ -186,13 +354,32 @@ def test_page_carries_what_the_live_layer_needs() -> None:
     assert config["ci"] == {k: list(v) for k, v in bp.CI.items()}
     assert (config["owner"], config["teams"], config["repos"]) == (OWNER, TEAMS, [REPO, *OTHERS])
     assert config["snapshot"] == "2026-12-02T13:00:00Z"
+    assert (config["target"], config["waits"]["review"]) == (24.0, "{} waiting on you")
+    assert set(config["icons"]) >= {"v-ready", "v-cont", "fail", "pass"}
     assert (
-        'data-pr="inference-sim/inference-sim#101" data-created="2026-11-20T09:00:00Z"'
-        ' data-updated="2026-11-30T09:00:00Z"' in page
+        'data-pr="inference-sim/inference-sim#101" data-repo="inference-sim/inference-sim"'
+        ' data-number="101" data-created="2026-11-20T09:00:00Z" data-updated="2026-11-30T09:00:00Z"'
+        ' data-since="2026-11-20T15:00:00Z" data-lane="them" data-why="author" data-role="other"'
+        in page
     )
-    assert 'data-repo="inference-sim/accuracy-dashboard"' in page
+    assert '<option value="inference-sim/accuracy-dashboard">accuracy-dashboard</option>' in page
     assert '<script type="module" src="live.js"></script>' in page
     assert '<span class="live" id="live" role="status" hidden>' in page
+
+
+def test_every_link_opens_in_a_new_tab() -> None:
+    page = bp.build(_gql(_recorded([])), [REPO, *OTHERS], OWNER, TEAMS, NOW, TZ)
+    links = re.findall(r"<a [^>]*>", page)
+    assert len(links) >= 2 + 2 + 3  # two PRs, their repos, the repo table
+    assert all('target="_blank" rel="noopener noreferrer"' in a for a in links)
+
+
+def test_the_target_is_configurable() -> None:
+    page = bp.build(_gql(_recorded([])), [REPO], OWNER, TEAMS, NOW, TZ, target=4)
+    assert "100% within 4h" not in page and "0% within 4h" in page  # the 5h review missed it
+    raw = re.search(r'id="board-config">(.*?)</script>', page)[1]
+    assert json.loads(raw)["target"] == 4
+    assert bp.fmt_target(36) == "36h" and bp.fmt_target(1.5) == "1.5h"
 
 
 def test_live_tests_mirror_the_embedded_patterns() -> None:
@@ -205,8 +392,12 @@ def test_main_writes_index(tmp_path, monkeypatch) -> None:
     gql = _gql(_recorded([]))
     monkeypatch.setattr(bp, "GraphQL", lambda token: gql)
     monkeypatch.setenv("JINGLES_REPOS", REPO)
-    assert bp.main([str(tmp_path / "site")]) == 0
-    assert "Jingles <span>PR board</span>" in (tmp_path / "site/index.html").read_text()
+    monkeypatch.setenv("JINGLES_TEAMS", TEAMS[0])
+    assert bp.main([str(tmp_path / "site"), "--target-hours", "12"]) == 0
+    page = (tmp_path / "site/index.html").read_text()
+    assert "Jingles <span>PR board</span>" in page and "within 12h" in page
+    with pytest.raises(SystemExit):
+        bp.main([str(tmp_path / "site"), "--target-hours", "0"])
     assert (tmp_path / "site/live.js").read_text() == bp.LIVE.read_text()
 
 
@@ -224,3 +415,4 @@ def test_pages_workflow_is_pinned_and_scoped() -> None:
         "actions/deploy-pages",
     }
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
+    assert "scripts/build_pages.py _site --target-hours" in text
