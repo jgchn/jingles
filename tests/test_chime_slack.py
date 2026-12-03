@@ -43,7 +43,7 @@ def test_alert_rate_limited_per_kind_per_hour(db_path, monkeypatch):
 
     alerter.send_alert(AlertKind.GITHUB_AUTH, "401 from GitHub")
     alerter.send_alert(AlertKind.GITHUB_AUTH, "401 again")
-    alerter.send_alert(AlertKind.BUDGET, "$20 reached")
+    alerter.send_alert(AlertKind.SANDBOX, "$20 reached")
     clock[0] = NOW + timedelta(minutes=59)
     alerter.send_alert(AlertKind.GITHUB_AUTH, "still 401")
     clock[0] = NOW + timedelta(hours=1)
@@ -101,7 +101,7 @@ def test_status_counts_and_spend(conn, cfg):
     db.set_paused(conn, True)
 
     reply = _cmd(conn, cfg, "status")
-    assert reply == "Paused: 1 active, 1 queued runs. $2.50 spent today (daily cap $20.00)."
+    assert reply == "Paused: 1 active, 1 queued runs. $2.50 spent today."
 
 
 def test_status_for_pr(conn, cfg):

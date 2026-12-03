@@ -1,6 +1,6 @@
 """Daily digest (owner: chime). DESIGN.md 5.2; v0 has no team message section.
 
-A status line (paused or running, active and queued runs, today's spend vs budget), then
+A status line (paused or running, active and queued runs, today's spend), then
 sections: Needs your review (review_requested_ever, not mine, open), Your PRs (mine,
 open), New PRs since the window start (created_at >= since, neither of the above), New
 issues (db.list_issues_created_since), Gone quiet (DORMANT), and Drafts waiting on
@@ -68,16 +68,13 @@ def window_start(conn: sqlite3.Connection, cfg: Config, now: datetime) -> dateti
 
 
 def status_line(conn: sqlite3.Connection, cfg: Config, now: datetime) -> str:
-    """Paused or running, active and queued runs, and today's spend vs the daily budget."""
+    """Paused or running, active and queued runs, and today's spend."""
     running = len(db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=10_000))
     queued = len(db.list_runs(conn, statuses=[RunStatus.QUEUED], limit=10_000))
     midnight = datetime.combine(now.astimezone(cfg.tz).date(), time(0), tzinfo=cfg.tz)
     spend = db.spend_since(conn, midnight)
     state = "Paused" if db.is_paused(conn) else "Running"
-    return (
-        f"{state}: {running} active, {queued} queued runs."
-        f" ${spend:.2f} spent today (daily cap ${cfg.limits.daily_budget_usd:.2f})."
-    )
+    return f"{state}: {running} active, {queued} queued runs. ${spend:.2f} spent today."
 
 
 def build_digest(

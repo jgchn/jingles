@@ -47,7 +47,6 @@ limits:
   sandbox_jobs: 8
   agent_timeout: 30m
   test_timeout: 15m
-  daily_budget_usd: 20
   max_pr_lines: 3000
 
 digest:

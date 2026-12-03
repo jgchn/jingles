@@ -38,9 +38,9 @@ def handle_command(
     """Return the reply text for `/pr <text>` (or the same text in my DM).
 
     user_id != cfg.slack.dm_user -> REFUSAL. pause/resume -> db.set_paused.
-    status -> digest.status_line (paused flag, running and queued runs, today's spend vs
-    budget). status <url> -> that PR's state, last outcome, round count, last run, how to
-    print its transcript, and whether a draft is on its way to GitHub. digest ->
+    status -> digest.status_line (paused flag, running and queued runs, today's spend).
+    status <url> -> that PR's state, last outcome, round count, last run, how to print its
+    transcript, and whether a draft is on its way to GitHub. digest ->
     send_digest_now() (not scheduled, so the window doesn't move).
     """
     if user_id != cfg.slack.dm_user:

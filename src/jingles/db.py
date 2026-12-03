@@ -527,16 +527,6 @@ def spend_since(conn: sqlite3.Connection, since: datetime) -> float:
     return float(row[0])
 
 
-def average_run_cost(conn: sqlite3.Connection, last: int = 20) -> float:
-    """Mean cost of the last `last` finished runs that reported one; 0 with no history."""
-    row = conn.execute(
-        "SELECT AVG(cost_usd) FROM (SELECT cost_usd FROM runs WHERE finished_at IS NOT NULL"
-        " AND cost_usd IS NOT NULL ORDER BY id DESC LIMIT ?)",
-        (last,),
-    ).fetchone()
-    return float(row[0] or 0)
-
-
 # --- drafts ------------------------------------------------------------------------
 
 

@@ -110,7 +110,6 @@ class LimitsConfig(_Model):
     sandbox_jobs: int = Field(8, ge=1)
     agent_timeout: Duration = timedelta(minutes=30)
     test_timeout: Duration = timedelta(minutes=15)
-    daily_budget_usd: float = Field(20, ge=0)
     max_pr_lines: int = Field(3000, ge=1)
 
 

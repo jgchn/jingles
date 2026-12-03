@@ -286,7 +286,7 @@ Every message below goes to my Slack DM with the bot. The only thing that ever a
 | Weekly summary | Friday 4:00 PM ET (configurable) |
 | My PR is ready to merge (`READY`, CI green, no conflicts) | Immediately |
 | My PR rejected by the reviewer, or loop `BLOCKED` | Immediately |
-| Infrastructure failure (LiteLLM or GitHub auth failing, repeated Job crashes, budget hit) | Immediately, at most once per hour |
+| Infrastructure failure (LiteLLM or GitHub auth failing, repeated Job crashes) | Immediately, at most once per hour |
 
 Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest, except failures. CI and conflict fixes the fixer handles on its own don't generate pings.
 
@@ -331,7 +331,7 @@ Running: 1 active, 0 queued runs; $3.20 of $20.00 spent today.
 
 - **Summaries:** `summary` model over title, body, and diff stat (PRs) or title and body (issues), cached.
 - **"New" window:** everything opened since the previous scheduled 8 AM digest (on-demand digests don't move it).
-- **Status line:** paused or running, active and queued runs, and today's spend vs the daily budget.
+- **Status line:** paused or running, active and queued runs, and today's spend.
 - **Drafts waiting on GitHub:** every draft on its way (4.6), linked to its PR: a pending review ready to submit, one waiting behind my own pending review, or one not on GitHub yet. No review content in Slack.
 - **Review this:** starts a reviewer on a PR that didn't request me (same as `/pr review <url>`).
 
@@ -478,7 +478,7 @@ Week of Nov 28 to Dec 4
 • 12 PRs opened, 9 merged, 5 issues opened, 3 closed
 • Median time from open to first review: 2.1h
 
-*Cost:* $41 this week (budget $140)
+*Cost:* $41 this week
 
 *Agent tuning:* 2 proposed edits to pr-reviewer.md  [ Review ]
 ```
@@ -501,7 +501,7 @@ Weekly, the `feedback` model reads the collected signals with their context and 
 
 - Concurrency: at most 8 agent Jobs and 8 sandbox Jobs at once (tune to the `jchen` quota); extra work queues.
 - Per-PR: one active agent Job; at most 5 fixer rounds.
-- Daily budget: the controller stops launching new Jobs past N dollars of LiteLLM spend per day and pings me. LiteLLM key budget as a second, hard limit if available.
+- No spend limit (removed 2026-12-02): the controller never holds runs back for cost. Each run's cost (Claude Code's `total_cost_usd`) is recorded, and the digest shows today's spend.
 - Max PR size: above roughly 3,000 changed lines (excluding generated files), summarize only and ask me before reviewing.
 - Timeouts: 30 minutes per agent Job, 15 minutes per sandbox test command.
 - With Opus for every role and auto-compaction instead of 1M context, a review likely costs roughly $1 to $3. With 5 to 10 qualifying PR updates a day, plan for a few hundred dollars a month at most. Measure in v0.
@@ -581,7 +581,6 @@ limits:
   sandbox_jobs: 8
   agent_timeout: 30m
   test_timeout: 15m
-  daily_budget_usd: 20
   max_pr_lines: 3000
 
 digest:

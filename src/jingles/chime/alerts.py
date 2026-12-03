@@ -23,7 +23,6 @@ TITLES = {
     AlertKind.GITHUB_ERROR: "GitHub API errors",
     AlertKind.LITELLM: "LiteLLM failing",
     AlertKind.JOB_CRASHES: "Agent Jobs crashing",
-    AlertKind.BUDGET: "Daily budget reached",
     AlertKind.SANDBOX: "Sandbox failing",
     AlertKind.CLAUDE_CONFIG: "Agent config sync failing",
     AlertKind.COST_UNKNOWN: "Run cost missing",

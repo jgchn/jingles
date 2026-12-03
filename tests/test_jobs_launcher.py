@@ -242,35 +242,13 @@ def test_pause_blocks_starting_not_enqueuing(launcher: JobLauncher, conn) -> Non
     assert launcher.start_ready() == [run_id]
 
 
-def test_budget_stops_launches_and_alerts(launcher: JobLauncher, conn, alerts) -> None:
+def test_spend_never_blocks_a_launch(launcher: JobLauncher, conn, alerts) -> None:
+    """There is no daily cap: a costly day still starts the next run, with no alert."""
     spent = launcher.enqueue(_req(1))
     launcher.start_ready()
-    db.finish_run(conn, RunResult(run_id=spent, ok=True, cost_usd=25.0), NOW)
-    launcher.enqueue(_req(2))
-    assert launcher.start_ready() == []
-    assert alerts and alerts[0][0] == AlertKind.BUDGET
-
-
-def test_budget_counts_running_runs_at_average_cost(launcher: JobLauncher, conn, alerts) -> None:
-    for n, cost in enumerate([7.5, 7.5]):  # $15 spent, $7.50 average
-        run_id = launcher.enqueue(_req(n))
-        launcher.start_ready()
-        db.finish_run(conn, RunResult(run_id=run_id, ok=True, cost_usd=cost), NOW)
-    first = launcher.enqueue(_req(10))
-    second = launcher.enqueue(_req(11))
-    # $15 spent lets one more start; with it running, $22.50 is committed.
-    assert launcher.start_ready() == [first]
-    assert launcher.start_ready() == []
-    assert db.get_run(conn, second).status == RunStatus.QUEUED
-    assert [k for k, _ in alerts] == [AlertKind.BUDGET, AlertKind.BUDGET]
-
-
-def test_budget_resets_at_local_midnight(launcher: JobLauncher, conn) -> None:
-    spent = launcher.enqueue(_req(1))
-    launcher.start_ready()
-    db.finish_run(conn, RunResult(run_id=spent, ok=True, cost_usd=25.0), NOW - timedelta(days=1))
+    db.finish_run(conn, RunResult(run_id=spent, ok=True, cost_usd=1000.0), NOW)
     queued = launcher.enqueue(_req(2))
-    assert launcher.start_ready() == [queued]
+    assert launcher.start_ready() == [queued] and alerts == []
 
 
 def test_create_failure_keeps_run_queued(launcher: JobLauncher, batch: FakeBatch, conn) -> None:

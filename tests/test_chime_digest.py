@@ -17,7 +17,7 @@ from jingles.types import (
     Trigger,
 )
 
-STATUS = "Running: 0 active, 0 queued runs. $0.00 spent today (daily cap $20.00)."
+STATUS = "Running: 0 active, 0 queued runs. $0.00 spent today."
 
 
 def _text(msg) -> str:
@@ -77,7 +77,7 @@ def test_status_line_counts_runs_spend_and_pause(conn, cfg, now):
     db.create_run(conn, req, "m", now)
     db.set_paused(conn, True)
     msg = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True)
-    assert "Paused: 1 active, 2 queued runs. $0.00 spent today (daily cap $20.00)." in msg.text
+    assert "Paused: 1 active, 2 queued runs. $0.00 spent today." in msg.text
 
 
 def test_snoozed_and_closed_prs_left_out(conn, cfg, now):

@@ -2,9 +2,8 @@
 
 The runs table is the queue and the per-PR lock, so both survive controller restarts:
 a queued run starts only when its PR has no running run, fewer than limits.agent_jobs
-runs are running, the system isn't paused (db.is_paused), and today's spend (db.spend_since
-local midnight) plus db.average_run_cost for each running run is under
-limits.daily_budget_usd. Queue order is run id.
+runs are running, and the system isn't paused (db.is_paused). There is no spend limit;
+the digest reports today's spend. Queue order is run id.
 
 Each run pins the active agent config (claude_config.current_sha) when it is created and
 mounts that version read-only, so a config sync never changes a run in flight; a run
@@ -25,7 +24,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from kubernetes.client import (
@@ -247,11 +246,6 @@ def build_agent_job(cfg: Config, run: RunRecord) -> V1Job:
     )
 
 
-def _local_midnight(cfg: Config, now: datetime) -> datetime:
-    local = now.astimezone(cfg.tz).replace(hour=0, minute=0, second=0, microsecond=0)
-    return local.astimezone(UTC)
-
-
 class JobLauncher:
     def __init__(
         self,
@@ -311,7 +305,7 @@ class JobLauncher:
 
     def start_ready(self) -> list[int]:
         """Create Jobs for queued runs allowed to start (see module docstring) and
-        db.mark_run_started each. Budget hit -> alert(AlertKind.BUDGET, ...). Returns run ids.
+        db.mark_run_started each. Returns run ids.
         """
         with self._lock:
             conn = self._conn()
@@ -320,11 +314,6 @@ class JobLauncher:
                 return []
             now = self.clock()
             running = db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=1000)
-            # Running runs haven't reported a cost yet; count each at the recent average.
-            avg = db.average_run_cost(conn)
-            spent = db.spend_since(conn, _local_midnight(self.cfg, now))
-            committed = spent + avg * len(running)
-            budget = self.cfg.limits.daily_budget_usd
             busy = {(r.repo, r.number) for r in running}
             free = self.cfg.limits.agent_jobs - len(running)
             mirrors: dict[str, bool] = {}  # repo -> synced this tick
@@ -334,14 +323,6 @@ class JobLauncher:
                     break
                 if (run.repo, run.number) in busy:
                     continue
-                if committed >= budget:
-                    self.alert(
-                        AlertKind.BUDGET,
-                        f"Daily budget reached (${spent:.2f} spent plus ${committed - spent:.2f}"
-                        f" estimated for running runs, of ${budget:.2f});"
-                        f" {len(queued) - len(started)} run(s) wait until tomorrow.",
-                    )
-                    break
                 if (run := self._pin_config(conn, run)) is None:
                     continue
                 if run.repo not in mirrors:
@@ -354,7 +335,6 @@ class JobLauncher:
                 db.mark_run_started(conn, run.id, name, now)
                 busy.add((run.repo, run.number))
                 free -= 1
-                committed += avg
                 started.append(run.id)
             return started
 
@@ -507,14 +487,14 @@ class JobLauncher:
             )
 
     def _alert_cost_unknown(self, conn: sqlite3.Connection, run: RunRecord, now: datetime) -> None:
-        """claude ran but reported no cost, so the budget undercounts; alert once per day."""
+        """claude ran but reported no cost, so today's spend undercounts; alert once per day."""
         today = now.astimezone(self.cfg.tz).date().isoformat()
         if db.get_kv(conn, db.KV_COST_UNKNOWN_ALERTED_ON) == today:
             return
         db.set_kv(conn, db.KV_COST_UNKNOWN_ALERTED_ON, today)
         self.alert(
             AlertKind.COST_UNKNOWN,
-            f"Run {run.id} ({run.repo}#{run.number}) reported no cost; the budget undercounts.",
+            f"Run {run.id} ({run.repo}#{run.number}) reported no cost; today's spend undercounts.",
         )
 
     def reconcile(self) -> None:

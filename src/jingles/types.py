@@ -90,10 +90,9 @@ class AlertKind(StrEnum):
     GITHUB_ERROR = "github_error"
     LITELLM = "litellm"
     JOB_CRASHES = "job_crashes"
-    BUDGET = "budget"
     SANDBOX = "sandbox"
     CLAUDE_CONFIG = "claude_config"  # agent config sync or validation failing; last good kept
-    COST_UNKNOWN = "cost_unknown"  # a run finished without a cost, so the budget undercounts
+    COST_UNKNOWN = "cost_unknown"  # a run finished without a cost, so today's spend undercounts
     BLOCKED = "blocked"  # v2: a fixer loop hit fixer.max_rounds; unused in v0
     POLLER = "poller"  # a PR or repo keeps failing to poll for a reason other than GitHub
 
