@@ -111,7 +111,7 @@ class FixerConfig(_Model):
 class LimitsConfig(_Model):
     agent_jobs: int = Field(8, ge=1)
     sandbox_jobs: int = Field(8, ge=1)
-    agent_timeout: Duration = timedelta(minutes=30)
+    agent_timeout: Duration = timedelta(minutes=60)
     test_timeout: Duration = timedelta(minutes=15)
 
 

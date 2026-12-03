@@ -35,7 +35,7 @@ def _req(kind: RunKind = RunKind.REVIEWER) -> RunRequest:
 
 
 def test_example_config_parses(cfg: Config) -> None:
-    assert cfg.limits.agent_timeout == timedelta(minutes=30)
+    assert cfg.limits.agent_timeout == timedelta(minutes=60)
     assert cfg.review.stale_after == timedelta(hours=48)
     assert cfg.digest.time == time(8, 0)
     assert cfg.slack.quiet_window() == (time(20, 0), time(8, 0))
