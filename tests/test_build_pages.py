@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -171,8 +172,33 @@ def test_page_shows_public_data_escaped_and_theme_toggle() -> None:
     assert "Updated <strong>Dec 2, 2026, 8:00 AM EST</strong>" in page
     assert "All three" in page and "<td>accuracy-dashboard</td>" in page
     assert "5.0h<small>avg 5.0h</small>" in page  # my first review, from the team request
-    assert "pr-reviewer" not in page and "draft=" not in page  # no markers or draft ids
+    assert not bp.MARKER_RE.search(page) and not re.search(r"draft=\d", page)  # no markers
     assert "—" not in page and "–" not in page
+
+
+def test_page_carries_what_the_live_layer_needs() -> None:
+    page = bp.build(_gql(_recorded([])), [REPO, *OTHERS], OWNER, TEAMS, NOW, TZ)
+    raw = re.search(r'<script type="application/json" id="board-config">(.*?)</script>', page)[1]
+    assert "<" not in raw  # can't close the script element
+    config = json.loads(raw)
+    assert config["marker"] == bp.MARKER_RE.pattern and config["verdict"] == bp.VERDICT_RE.pattern
+    assert config["verdicts"] == {k: list(v) for k, v in bp.VERDICTS.items()}
+    assert config["ci"] == {k: list(v) for k, v in bp.CI.items()}
+    assert (config["owner"], config["teams"], config["repos"]) == (OWNER, TEAMS, [REPO, *OTHERS])
+    assert config["snapshot"] == "2026-12-02T13:00:00Z"
+    assert (
+        'data-pr="inference-sim/inference-sim#101" data-created="2026-11-20T09:00:00Z"'
+        ' data-updated="2026-11-30T09:00:00Z"' in page
+    )
+    assert 'data-repo="inference-sim/accuracy-dashboard"' in page
+    assert '<script type="module" src="live.js"></script>' in page
+    assert '<span class="live" id="live" role="status" hidden>' in page
+
+
+def test_live_tests_mirror_the_embedded_patterns() -> None:
+    js = (REPO_ROOT / "tests/test_pages_live.mjs").read_text()
+    assert f"String.raw`{bp.MARKER_RE.pattern}`" in js
+    assert f"String.raw`{bp.VERDICT_RE.pattern}`" in js
 
 
 def test_main_writes_index(tmp_path, monkeypatch) -> None:
@@ -181,11 +207,10 @@ def test_main_writes_index(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("JINGLES_REPOS", REPO)
     assert bp.main([str(tmp_path / "site")]) == 0
     assert "Jingles <span>PR board</span>" in (tmp_path / "site/index.html").read_text()
+    assert (tmp_path / "site/live.js").read_text() == bp.LIVE.read_text()
 
 
 def test_pages_workflow_is_pinned_and_scoped() -> None:
-    import re
-
     import yaml
 
     text = (REPO_ROOT / ".github/workflows/pages.yml").read_text()

@@ -41,6 +41,14 @@
   h1 span { color: var(--accent); }
   .sub { color: var(--muted); margin: 0; }
   .head-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .live { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .live[data-state="live"] .dot { color: var(--ready); }
+  .live[data-state="waiting"] .dot { color: var(--cont); }
+  .live[data-state="error"] .dot { color: var(--reject); }
+  .live[data-state="paused"] .dot { color: var(--none); }
+  .row.flash { animation: flash 2.4s ease-out; }
+  @keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .row.flash { animation: none; } }
   .updated { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .updated strong { color: var(--fg); font-weight: 500; }
   .theme-toggle { font: inherit; font-size: 13px; font-weight: 500; color: var(--fg); background: var(--surface);
@@ -116,6 +124,7 @@
       <p class="sub">Open pull requests in $where and the latest posted Jingles review on each.</p>
     </div>
     <div class="head-right">
+      <span class="live" id="live" role="status" hidden><span class="dot"></span><span class="live-text"></span></span>
       <div class="updated">Updated <strong>$updated</strong></div>
       <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false">Dark mode</button>
     </div>
@@ -154,6 +163,8 @@ $boards
     <span>Verdicts come from reviews $owner has posted with Jingles; unposted drafts stay private on GitHub.</span>
   </footer>
 </div>
+<script type="application/json" id="board-config">$config</script>
+<script type="module" src="live.js"></script>
 <script>
   (function () {
     var root = document.documentElement;
