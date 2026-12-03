@@ -8,7 +8,7 @@ GitHub (live drafts, linked to their PRs; "waiting" when my own pending review i
 way). Snoozed PRs are left out. Agent review text comes from the PR's latest finished run.
 
 A DORMANT PR is listed only under Gone quiet, so no PR appears twice. Empty sections
-are omitted. PRs over limits.max_pr_lines that weren't reviewed say "too large, skipped".
+are omitted.
 
 Rich senders (app mode) get Block Kit; plain senders (webhook mode) get the same sections
 as one text. Both use <url|label> links, which a Workflow Builder message renders as links;
@@ -189,11 +189,6 @@ class _Ctx:
     def review_text(self, pr: PRRecord) -> str:
         run = _latest_finished(self.conn, pr)
         active = db.active_run(self.conn, pr.repo, pr.number)
-        lines = pr.additions + pr.deletions
-        reviewed = run is not None and run.head_sha == pr.head_sha
-        if lines > self.cfg.limits.max_pr_lines and not (reviewed or active):
-            # The state machine doesn't start reviews of PRs this big (DESIGN.md 7).
-            return f"Agent review: too large, skipped ({lines:,} changed lines)."
         if run and run.outcome:
             text = OUTCOME_TEXT.get(run.outcome, run.outcome.value)
             return f"Agent review: {text}{f' ({run.detail})' if run.detail else ''}."

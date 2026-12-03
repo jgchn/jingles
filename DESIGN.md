@@ -110,7 +110,7 @@ Webhooks need a public HTTPS endpoint into the cluster and admin rights on each 
 - When a PR needs work, the controller creates a `Job` named like `jingles-review-inference-sim-1234-<short-sha>` (or `jingles-fix-...`). Ten PRs mean ten reviewers side by side.
 - A per-PR lock ensures only one agent Job is active per PR. A push that lands mid-run marks the PR dirty; a fresh run starts when the current one finishes.
 - A global cap (default 8 concurrent agent Jobs, tuned to the `jchen` quota) queues the rest in arrival order.
-- Jobs get `activeDeadlineSeconds` (30 minutes) and `ttlSecondsAfterFinished`. The controller copies the transcript to the PVC before the Job is cleaned up.
+- Jobs get `activeDeadlineSeconds` (60 minutes, so large PRs fit) and `ttlSecondsAfterFinished`. The controller copies the transcript to the PVC before the Job is cleaned up.
 
 ### 3.3 Running the agents
 
@@ -507,8 +507,8 @@ Weekly, the `feedback` model reads the collected signals with their context and 
 - Concurrency: at most 8 agent Jobs and 8 sandbox Jobs at once (tune to the `jchen` quota); extra work queues.
 - Per-PR: one active agent Job; at most 5 fixer rounds.
 - No spend limit (removed 2026-12-02): the controller never holds runs back for cost. Each run's cost (Claude Code's `total_cost_usd`) is recorded, and the digest shows today's spend.
-- Max PR size: above roughly 3,000 changed lines (excluding generated files), summarize only and ask me before reviewing.
-- Timeouts: 30 minutes per agent Job, 15 minutes per sandbox test command.
+- No PR size limit (removed 2026-12-03): large PRs are reviewed like any other, within the 60-minute agent timeout.
+- Timeouts: 60 minutes per agent Job (raised from 30 on 2026-12-03 for large PRs), 15 minutes per sandbox test command.
 - With Opus for every role and auto-compaction instead of 1M context, a review likely costs roughly $1 to $3. With 5 to 10 qualifying PR updates a day, plan for a few hundred dollars a month at most. Measure in v0.
 
 ## 8. Security
@@ -586,9 +586,8 @@ fixer:
 limits:
   agent_jobs: 8
   sandbox_jobs: 8
-  agent_timeout: 30m
+  agent_timeout: 60m
   test_timeout: 15m
-  max_pr_lines: 3000
 
 digest:
   time: "08:00"

@@ -47,9 +47,8 @@ fixer:
 limits:
   agent_jobs: 8
   sandbox_jobs: 8
-  agent_timeout: 30m
+  agent_timeout: 60m
   test_timeout: 15m
-  max_pr_lines: 3000
 
 digest:
   time: "08:00"

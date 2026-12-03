@@ -156,7 +156,6 @@ def observe(
     - Closed/merged PRs move to DONE with no run.
     - If the PR has an active run (db.active_run), set dirty instead of enqueuing.
     - Snoozed PRs (snoozed_until > now) don't enqueue unless the snapshot changed.
-    - PRs over limits.max_pr_lines are not enqueued automatically.
     - Posting mode comes from cfg.posting_mode(author).
     - A DONE PR of mine whose READY review is now green and mergeable pings notify.
     Returns the stored record.
@@ -349,8 +348,7 @@ def _apply_triggers(
         return rec if pending_same else replace(rec, dirty=True)
     changed = prev is None or prev.last_snapshot_hash != rec.last_snapshot_hash
     snoozed = rec.snoozed_until is not None and rec.snoozed_until > now
-    too_big = snap.changed_lines > cfg.limits.max_pr_lines
-    if (snoozed and not changed) or too_big:
+    if snoozed and not changed:
         return replace(rec, state=PRState.WAITING) if newly_tracked else rec
 
     launcher.enqueue(_request(cfg, rec, kind, _primary(cfg, snap.author, kind, triggers)))

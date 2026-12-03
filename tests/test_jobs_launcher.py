@@ -147,7 +147,7 @@ def test_build_agent_job_spec(cfg: Config, conn) -> None:
     run = db.get_run(conn, db.create_run(conn, _req(), "opus-internal", NOW, CONFIG_SHA))
     job = build_agent_job(cfg, run)
     spec, pod = job.spec, job.spec.template.spec
-    assert spec.active_deadline_seconds == 1800
+    assert spec.active_deadline_seconds == 3600
     assert spec.ttl_seconds_after_finished == 3600
     assert spec.backoff_limit == 0
     assert pod.automount_service_account_token is False

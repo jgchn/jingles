@@ -245,9 +245,11 @@ def test_closed_untracked_pr_moves_to_done(conn, cfg, fake_launcher) -> None:
     assert observe(conn, cfg, fake_launcher, untracked(gh_state="closed")).state == PRState.DONE
 
 
-def test_too_big_pr_is_not_enqueued(conn, cfg, fake_launcher) -> None:
-    rec = observe(conn, cfg, fake_launcher, make_pr(additions=3000, deletions=1))
-    assert rec.state == PRState.WAITING and fake_launcher.requests == []
+def test_large_pr_is_reviewed(conn, cfg, fake_launcher) -> None:
+    rec = observe(conn, cfg, fake_launcher, make_pr(additions=3137, deletions=75))
+    assert rec.state == PRState.REVIEWING and kinds(fake_launcher) == [
+        (RunKind.REVIEWER, Trigger.NEW_PR)
+    ]
 
 
 def test_snoozed_pr_enqueues_only_on_real_change(conn, cfg, fake_launcher) -> None:

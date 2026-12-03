@@ -135,18 +135,6 @@ def test_long_sections_split_under_slack_limit(conn, cfg, now):
     assert all(len(b["text"]["text"]) <= 3000 for b in msg.blocks)
 
 
-def test_too_large_pr_says_skipped(conn, cfg, now):
-    add_pr(conn, 1, review_requested_ever=True, additions=2900, deletions=200)
-    add_pr(conn, 2, author=OWNER, additions=5000)
-    add_finished_run(conn, 2, Outcome.READY)  # a manual review of the current head
-    text = _text(build_digest(conn, cfg, FakeLLM(cfg), now))
-    assert "Summary of PR 1. Agent review: too large, skipped (3,100 changed lines)." in text
-    assert "Summary of PR 2. Agent review: Ready to merge." in text
-
-
-# --- plain text (webhook mode) -------------------------------------------------------
-
-
 def test_plain_digest_has_same_sections_without_block_kit(conn, cfg, now):
     add_pr(conn, 1, review_requested_ever=True, title="Fix <b>&co")
     add_pr(conn, 2, author=OWNER)
