@@ -437,16 +437,20 @@ def _mine(owner: str, teams: Iterable[str]) -> set[str]:
 
 def my_request(pr: PR, owner: str, teams: Iterable[str]) -> datetime | None:
     """When my review was asked for (me or one of my teams), if that request is still pending
-    and I haven't reviewed since."""
+    and I haven't reviewed since. GitHub clears my direct request when I review, so a pending
+    one came after my last review even when its event isn't among those loaded."""
     teams = list(teams)
     if not {r.lower() for r in pr.requested} & _mine(owner, teams):
         return None
     me = {owner.lower(), *(t.lower() for t in teams)}
     asked = max((when for who, when in pr.requests if who.lower() in me), default=None)
     asked = asked or pr.start or pr.created_at
-    if any(r.author.lower() == owner.lower() and r.submitted_at >= asked for r in pr.reviews):
-        return None
-    return asked
+    reviewed = max(
+        (r.submitted_at for r in pr.reviews if r.author.lower() == owner.lower()), default=None
+    )
+    if reviewed is None or reviewed < asked:
+        return asked
+    return reviewed if owner.lower() in {r.lower() for r in pr.requested} else None
 
 
 def verdict(pr: PR, owner: str, teams: Iterable[str] = ()) -> tuple[str, str, str]:
@@ -534,7 +538,7 @@ def move(pr: PR, owner: str, teams: Iterable[str]) -> Move:
         return Move("ready", ready.submitted_at, "ready", role)
     if ci == "pending":
         return Move("ci", ci_since, "ci", role)
-    if pr.requested or mine:
+    if pr.requested:
         asked = max((when for _, when in pr.requests), default=opened)
         return Move("them", max(asked, opened), "reviewers", role)
     return Move("them", opened, "author", role)

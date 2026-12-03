@@ -167,6 +167,8 @@ test("a team review request is my move", () => {
   assert.equal(move(reviewed, cfg).lane, "them"); // I reviewed since
   const again = { ...reviewed, requested: ["jgchn"], requests: [...p.requests, ["jgchn", at(5)]] };
   assert.deepEqual(move(again, cfg), lane("me", at(5), "review", "review"));
+  const unseen = { ...reviewed, requested: ["jgchn"] }; // the re-request's event wasn't loaded
+  assert.deepEqual(move(unseen, cfg), lane("me", at(3), "review", "review"));
 });
 
 test("my PR with a Continue verdict is my move", () => {
@@ -212,6 +214,8 @@ test("PRs waiting on reviewers are their move", () => {
   const drafted = { ...mine, start: at(10), requests: [["bob", at(2)]] };
   assert.equal(move(drafted, cfg).since, at(10)); // asked while still a draft
   assert.deepEqual(move(pr(), cfg), lane("them", T0, "author", "other"));
+  const nobody = { ...mine, requested: [] };
+  assert.deepEqual(move(nobody, cfg), lane("them", T0, "author", "mine"));
 });
 
 test("wait clocks match the build", () => {
@@ -236,6 +240,8 @@ test("issue events give review requests and the ready time", () => {
   assert.equal(p.start, "2026-11-20T12:00:00Z");
   assert.deepEqual([p.ci, p.ciStarted], ["PENDING", at(1)]);
   assert.equal(fromRest(REPO, pull({ draft: true }), []).start, null);
+  const cased = pull({ base: { repo: { full_name: "Inference-Sim/Inference-Sim" } } });
+  assert.equal(fromRest(REPO, cased, []).repo, "Inference-Sim/Inference-Sim");
 });
 
 test("CI rolls statuses and check runs up like GraphQL", () => {

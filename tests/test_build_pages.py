@@ -208,6 +208,8 @@ def test_a_team_review_request_is_my_move() -> None:
     assert bp.move(reviewed, OWNER, TEAMS).lane == "them"  # I reviewed since
     again = replace(reviewed, requests=(*pr.requests, ("jgchn", _at(5))), requested=("jgchn",))
     assert bp.move(again, OWNER, TEAMS) == bp.Move("me", _at(5), "review", "review")
+    unseen = replace(reviewed, requested=("jgchn",))  # the re-request's event wasn't loaded
+    assert bp.move(unseen, OWNER, TEAMS) == bp.Move("me", _at(3), "review", "review")
 
 
 def test_my_pr_with_a_continue_verdict_is_my_move() -> None:
@@ -253,6 +255,8 @@ def test_prs_waiting_on_reviewers_are_their_move() -> None:
     drafted = replace(mine, ready_at=ready, requests=(("bob", _at(2)),))
     assert bp.move(drafted, OWNER, TEAMS).since == ready  # asked while still a draft
     assert bp.move(_pr(), OWNER, TEAMS) == bp.Move("them", T0, "author", "other")
+    nobody = replace(mine, requested=())
+    assert bp.move(nobody, OWNER, TEAMS) == bp.Move("them", T0, "author", "mine")
 
 
 @pytest.mark.parametrize(

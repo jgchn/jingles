@@ -78,7 +78,9 @@ export function approval(pr) {
   return approved.reduce((a, b) => (!a || b.submitted > a.submitted ? b : a), undefined);
 }
 
-/** When my review was asked for (me or a team), if still pending and I haven't reviewed since. */
+/** When my review was asked for (me or a team), if still pending and I haven't reviewed since.
+ * GitHub clears my direct request when I review, so a pending one came after my last review
+ * even when its event isn't among those loaded. */
 export function myRequest(pr, cfg) {
   if (!pr.requested.some((r) => cfg.mine.has(lower(r)))) return null;
   const asked =
@@ -86,7 +88,9 @@ export function myRequest(pr, cfg) {
     pr.start ??
     pr.created;
   const owner = lower(cfg.owner);
-  return pr.reviews.some((r) => lower(r.author) === owner && r.submitted >= asked) ? null : asked;
+  const reviewed = latest(pr.reviews.filter((r) => lower(r.author) === owner).map((r) => r.submitted));
+  if (reviewed === null || reviewed < asked) return asked;
+  return pr.requested.some((r) => lower(r) === owner) ? reviewed : null;
 }
 
 /** [chip class, label, detail] from the owner's latest marked review, else why there's none. */
@@ -138,7 +142,7 @@ export function move(pr, cfg) {
   const ready = said === "Ready to merge" ? marked : said ? undefined : approval(pr);
   if (ready && (ci === "pass" || ci === "none")) return { lane: "ready", since: ready.submitted, why: "ready", role };
   if (ci === "pending") return { lane: "ci", since: ciSince, why: "ci", role };
-  if (pr.requested.length || mine) {
+  if (pr.requested.length) {
     const asked = latest(pr.requests.map(([, when]) => when)) ?? opened;
     return { lane: "them", since: asked > opened ? asked : opened, why: "reviewers", role };
   }
@@ -209,7 +213,7 @@ export function fromRest(repo, pull, reviews, { events = [], ci = null, ciStart 
   const readyAt = ready.length ? ready.reduce((a, b) => (b < a ? b : a)) : null;
   return {
     key: keyOf(repo, pull.number),
-    repo,
+    repo: pull.base?.repo?.full_name ?? repo,
     number: pull.number,
     title: pull.title,
     url: pull.html_url,
@@ -360,7 +364,7 @@ export function applyView(doc, view) {
     }
     lane.querySelector("h2 .count").textContent = shown;
     const empty = list.querySelector(".d-empty");
-    if (empty) empty.hidden = shown > 0;
+    if (empty) empty.hidden = mine.length > 0;
     lane.hidden = !shown && !empty;
   }
   const chip = doc.getElementById("clear-repo");
