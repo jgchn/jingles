@@ -31,12 +31,14 @@ review:
   include_team_requests: true
   stale_after: 48h
 fixer:
-  authors: []                    # v2 enables the fixer: [jgchn]
+  authors: []                    # [jgchn] turns the fixer on for my PRs (needs a wider token)
   max_rounds: 5
   handle_ci_failures: true
   handle_merge_conflicts: true   # merge base into branch, never rebase
   rerun_flaky_once: true
   respond_to_human_comments: true
+  commit_name: ""                # commit author; empty means the owner login
+  commit_email: ""               # empty means <owner>@users.noreply.github.com
 
 limits:
   agent_jobs: 8

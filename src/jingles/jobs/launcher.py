@@ -14,7 +14,10 @@ Before a run's Job starts, the controller syncs the repo mirror the agent checks
 When a reviewer run finishes, the launcher reads its review.json, validates it with
 types.parse_review, saves it as a draft, and delivers it right away with
 posting.deliver_draft: my pending review in manual mode, a COMMENT review in auto mode.
-Agents never post.
+Before a fixer run's Job starts, the launcher saves the PR's failed CI job logs into the
+run dir; when it finishes, it reads and validates fix.json (types.parse_fix), then hands
+the run to apply_fix (fixing.apply_fix: push, replies, CI re-run) before on_finished, so
+the state machine sees what the fix came to. Agents never post or push.
 """
 
 import json
@@ -49,7 +52,7 @@ from kubernetes.client import (
 )
 from kubernetes.client.exceptions import ApiException
 
-from jingles import db, posting
+from jingles import db, fixing, posting
 from jingles.config import ENV_CONFIG, ENV_GITHUB_READ_TOKEN, ENV_LITELLM_KEY, Config
 from jingles.db import RunRecord
 from jingles.jobs import (
@@ -63,6 +66,7 @@ from jingles.jobs import (
     ENV_RUN_ID,
     ENV_RUN_TOKEN,
     ENV_SANDBOX_URL,
+    FIX_FILE,
     RESULT_FILE,
     REVIEW_FILE,
     TRANSCRIPT_FILE,
@@ -79,6 +83,7 @@ from jingles.types import (
     RunRequest,
     RunResult,
     RunStatus,
+    parse_fix,
     parse_review,
     utcnow,
 )
@@ -88,6 +93,7 @@ log = logging.getLogger(__name__)
 OnFinished = Callable[[RunRecord, RunResult], None]
 _Finished = tuple[RunRecord, RunResult, int | None]  # run, result, draft id
 SyncMirror = Callable[[str], None]  # repo -> clone or fetch cluster.mirror_dir(repo)
+ApplyFix = Callable[[RunRecord, RunResult], fixing.Applied]  # fixing.apply_fix, bound
 
 # Read-only token for agents; the read/write jingles-github never leaves the controller.
 GITHUB_READ_SECRET = "jingles-github-read"
@@ -106,7 +112,7 @@ PROXY_PROBE = (
     f"import socket; socket.create_connection(({llm_proxy.HOST!r}, {llm_proxy.PORT}), 2).close()"
 )
 CRASH_ALERT_AFTER = 3  # consecutive crashed runs before a JOB_CRASHES alert
-MAX_REVIEW_BYTES = 1 << 20  # review.json larger than this is rejected unread
+MAX_REVIEW_BYTES = 1 << 20  # review.json or fix.json larger than this is rejected unread
 _KIND_WORD = {RunKind.REVIEWER: "review", RunKind.FIXER: "fix"}
 _MAX_NAME = 63
 
@@ -258,10 +264,13 @@ class JobLauncher:
         alert: AlertFn,
         github: GitHubAPI | None = None,
         sync_mirror: SyncMirror | None = None,
+        apply_fix: ApplyFix | None = None,
     ) -> None:
-        """github delivers drafts (without it they wait for the poller's next sync);
-        sync_mirror refreshes a repo's mirror before its runs start (the controller binds
-        jobs.mirror.sync_mirror with its token; tests leave it out)."""
+        """github delivers drafts (without it they wait for the poller's next sync) and
+        fetches CI logs for fixer runs; sync_mirror refreshes a repo's mirror before its
+        runs start and apply_fix carries out a finished fixer run's work (the controller
+        binds jobs.mirror.sync_mirror and fixing.apply_fix with its token; tests may leave
+        them out, and a fix not applied stays pending for the next startup)."""
         self.cfg = cfg
         self.db_path = db_path
         self.batch = batch
@@ -270,6 +279,7 @@ class JobLauncher:
         self.alert = alert
         self.github = github
         self.sync_mirror = sync_mirror
+        self.apply_fix = apply_fix
         self.clock: Callable[[], datetime] = utcnow  # tests replace this
         # Guards the queue. on_finished and posting run after it is released: the
         # state machine holds its own lock while it enqueues, so holding both here would
@@ -367,6 +377,8 @@ class JobLauncher:
         for path in agent_paths(self.cfg, run):  # subPath mounts need existing dirs
             if path != config:  # only the sync creates versions (_pin_config checked it)
                 path.mkdir(parents=True, exist_ok=True)
+        if run.kind == RunKind.FIXER:
+            self._save_ci_logs(run)
         job = build_agent_job(self.cfg, run)
         try:
             self.batch.create_namespaced_job(self._ns, job)
@@ -375,6 +387,16 @@ class JobLauncher:
                 log.error("creating Job for run %s failed: %s", run.id, e)
                 return None
         return job.metadata.name
+
+    def _save_ci_logs(self, run: RunRecord) -> None:
+        """The fixer reads failed CI logs from its run dir; without them it still runs."""
+        if self.github is None:
+            return
+        try:
+            run_dir = self.cfg.cluster.run_dir(run.id)
+            fixing.write_ci_logs(self.github, run.repo, run.head_sha, run_dir)
+        except Exception:
+            log.warning("fetching CI logs for run %s failed", run.id, exc_info=True)
 
     def collect_finished(self) -> list[int]:
         """For running runs whose Job succeeded, failed, or vanished: read result.json
@@ -405,7 +427,7 @@ class JobLauncher:
     def _finish(self, run: RunRecord, state: _k8s.JobState | None) -> _Finished:
         """Record the run's result (under the lock); _after_finish does the rest."""
         conn = self._conn()
-        result = self._read_review(run, self._read_result(run, state))
+        result = self._read_outputs(run, self._read_result(run, state))
         now = self.clock()
         draft_id = db.finish_run(conn, result, now, pr=(run.repo, run.number))
         _k8s.remove_run_cache(self.cfg, run.id)
@@ -416,11 +438,13 @@ class JobLauncher:
         return db.get_run(conn, run.id), result, draft_id
 
     def _after_finish(self, finished: list[_Finished]) -> None:
-        """Without the lock: deliver drafts, then on_finished for each run."""
+        """Without the lock: deliver drafts and apply fixes, then on_finished for each run."""
         conn = self._conn()
         for run, result, draft_id in finished:
             if draft_id is not None and self.github is not None:
                 self._deliver(conn, run, draft_id, self.clock())
+            if run.fix_state == "pending" and self.apply_fix is not None:
+                run, result = self._apply(conn, run, result)
             try:
                 self.on_finished(run, result)
             except Exception:
@@ -446,22 +470,42 @@ class JobLauncher:
             error = f"unreadable result.json: {e}"
         return RunResult(run_id=run.id, ok=False, transcript_path=transcript_path, error=error)
 
-    def _read_review(self, run: RunRecord, result: RunResult) -> RunResult:
-        """result with review set from the run dir's review.json, validated by
-        types.parse_review against the commit the agent reviewed. A review in result.json
-        is ignored, and an invalid review.json fails the run."""
-        result = replace(result, review=None)
-        path = self.cfg.cluster.run_dir(run.id) / REVIEW_FILE
-        if run.kind != RunKind.REVIEWER or not result.ok or not path.is_file():
+    def _read_outputs(self, run: RunRecord, result: RunResult) -> RunResult:
+        """result with review (reviewer) or fix (fixer) set from the run dir's review.json
+        or fix.json, validated by types.parse_review against the commit the agent reviewed
+        or by types.parse_fix. Either one in result.json is ignored, and an invalid file
+        fails the run."""
+        result = replace(result, review=None, fix=None)
+        name = REVIEW_FILE if run.kind == RunKind.REVIEWER else FIX_FILE
+        path = self.cfg.cluster.run_dir(run.id) / name
+        if not result.ok or not path.is_file():
             return result
         try:
             if path.stat().st_size > MAX_REVIEW_BYTES:
                 raise ValueError(f"larger than {MAX_REVIEW_BYTES} bytes")
             raw = json.loads(path.read_text())
-            review = parse_review(raw, result.head_sha or run.head_sha)
+            if run.kind == RunKind.FIXER:
+                return replace(result, fix=parse_fix(raw))
+            return replace(result, review=parse_review(raw, result.head_sha or run.head_sha))
         except (OSError, ValueError) as e:  # JSONDecodeError and UnicodeError are ValueErrors
-            return replace(result, ok=False, error=f"invalid {REVIEW_FILE}: {e}")
-        return replace(result, review=review)
+            return replace(result, ok=False, error=f"invalid {name}: {e}")
+
+    def _apply(
+        self, conn: sqlite3.Connection, run: RunRecord, result: RunResult
+    ) -> tuple[RunRecord, RunResult]:
+        """Carry out a fixer run's work and record what it came to. An unexpected error
+        leaves the fix pending, so the next startup tries again."""
+        try:
+            applied = self.apply_fix(run, result)
+        except Exception as e:
+            log.exception("applying fixer run %s failed", run.id)
+            pr = f"{run.repo}#{run.number}"
+            self.alert(AlertKind.GITHUB_ERROR, f"Applying the fix for {pr} failed: {e}")
+            return run, replace(result, ok=False, error=f"applying the fix failed: {e}")
+        db.settle_fix(conn, applied.result, applied.pushed_sha)
+        if applied.alert:
+            self.alert(AlertKind.GITHUB_ERROR, applied.alert)
+        return db.get_run(conn, run.id), applied.result
 
     def _deliver(self, conn: sqlite3.Connection, run: RunRecord, draft_id: int, now: datetime):
         """Put the run's draft on GitHub. On failure the poller retries it (unless GitHub
@@ -514,6 +558,10 @@ class JobLauncher:
                     finished.append(self._finish(run, None))
                 elif (state := _k8s.job_state(job)) != "running":
                     finished.append(self._finish(run, state))
+            for run in db.list_pending_fixes(conn):  # finished, but a crash came before the push
+                if all(r.id != run.id for r, _, _ in finished):
+                    result = self._read_outputs(run, self._read_result(run, "succeeded"))
+                    finished.append((run, result, None))
             self._delete_orphan_sandboxes()
             self._remove_stale_caches(conn)
         self._after_finish(finished)

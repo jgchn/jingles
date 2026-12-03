@@ -32,6 +32,8 @@ _JSON = "application/vnd.github+json"
 _DIFF = "application/vnd.github.diff"
 _MAX_ATTEMPTS = 4
 _MAX_WAIT_S = 900.0  # longer rate-limit waits fail the call; the next poll retries
+LOG_TAIL_BYTES = 64 * 1024  # per failed CI job: the end of a log is where the error is
+_FAILED = frozenset({"failure", "timed_out"})
 
 
 class GitHubError(Exception):
@@ -153,6 +155,8 @@ class GitHubClient:
             is_draft=bool(pr.get("draft")),
             head_sha=pr["head"]["sha"],
             base_ref=pr["base"]["ref"],
+            head_ref=pr["head"]["ref"],
+            head_repo=(pr["head"].get("repo") or {}).get("full_name", ""),
             requested_reviewers=tuple(_login(u) for u in pr.get("requested_reviewers") or ()),
             requested_teams=tuple(f"{org}/{t['slug']}" for t in pr.get("requested_teams") or ()),
             review_requests=_review_requests(timeline, org),
@@ -287,6 +291,60 @@ class GitHubClient:
         return [
             IssueComment(c["id"], _author(c), c.get("body") or "", c["html_url"]) for c in comments
         ]
+
+    def reply_to_review_comment(self, repo: str, number: int, comment_id: int, body: str) -> str:
+        """POST .../pulls/{number}/comments/{comment_id}/replies (comment_id must start the
+        thread; GitHub has no replies to replies)."""
+        url = self._url(f"/repos/{repo}/pulls/{number}/comments/{comment_id}/replies")
+        resp = self._send("POST", url, json={"body": body})
+        _raise_for_status(resp)
+        return resp.json()["html_url"]
+
+    def post_issue_comment(self, repo: str, number: int, body: str) -> str:
+        url = self._url(f"/repos/{repo}/issues/{number}/comments")
+        resp = self._send("POST", url, json={"body": body})
+        _raise_for_status(resp)
+        return resp.json()["html_url"]
+
+    def failed_job_logs(self, repo: str, head_sha: str) -> dict[str, str]:
+        """Job name -> the last LOG_TAIL_BYTES of its log, for every failed job of the
+        latest attempt of each failed Actions run on head_sha. The log download redirects
+        to a short-lived signed URL, fetched without the token."""
+        logs = {}
+        for run in self._failed_runs(repo, head_sha):
+            jobs = self._paginate(
+                f"/repos/{repo}/actions/runs/{run['id']}/jobs",
+                {"filter": "latest", "per_page": 100},
+                items_key="jobs",
+            )
+            for job in jobs:
+                if job.get("conclusion") not in _FAILED:
+                    continue
+                resp = self._send("GET", self._url(f"/repos/{repo}/actions/jobs/{job['id']}/logs"))
+                if resp.is_redirect and (location := resp.headers.get("location")):
+                    resp = self._http.get(location)
+                _raise_for_status(resp)
+                name = f"{run.get('name') or 'workflow'} / {job.get('name') or job['id']}"
+                logs[name] = resp.content[-LOG_TAIL_BYTES:].decode(errors="replace")
+        return logs
+
+    def rerun_failed_jobs(self, repo: str, head_sha: str) -> int:
+        reruns = 0
+        for run in self._failed_runs(repo, head_sha):
+            if run.get("run_attempt", 1) != 1:
+                continue  # already re-run once (by me or the fixer)
+            url = self._url(f"/repos/{repo}/actions/runs/{run['id']}/rerun-failed-jobs")
+            _raise_for_status(self._send("POST", url))
+            reruns += 1
+        return reruns
+
+    def _failed_runs(self, repo: str, head_sha: str) -> list[dict[str, Any]]:
+        runs = self._paginate(
+            f"/repos/{repo}/actions/runs",
+            {"head_sha": head_sha, "per_page": 100},
+            items_key="workflow_runs",
+        )
+        return [r for r in runs if r.get("conclusion") in _FAILED]
 
     def close(self) -> None:
         if self._owns_http:

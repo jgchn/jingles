@@ -40,7 +40,7 @@ def pull(number: int = 7, **kw) -> dict:
         "state": "open",
         "merged_at": None,
         "draft": False,
-        "head": {"sha": "abc"},
+        "head": {"sha": "abc", "ref": "routing", "repo": {"full_name": REPO}},
         "base": {"ref": "main"},
         "requested_reviewers": [user("jgchn")],
         "requested_teams": [{"slug": "core"}],
@@ -148,6 +148,7 @@ def test_get_pr_builds_full_snapshot() -> None:
     snap = gh.get_pr(REPO, 7)
     assert snap.gh_state == "merged" and snap.body == "" and snap.mergeable == "CONFLICTING"
     assert snap.requested_reviewers == ("jgchn",)
+    assert (snap.head_ref, snap.head_repo) == ("routing", REPO)
     assert snap.requested_teams == ("inference-sim/core",)
     assert snap.review_requests == (
         ReviewRequestEvent("jgchn", False, datetime(2026, 12, 1, 11, tzinfo=UTC)),
@@ -422,3 +423,73 @@ def test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit() -> None:
     assert "authorization" not in headers[0]
     with pytest.raises(GitHubError):
         gh.list_issue_comments("jgchn/jingles", 2)
+
+
+# --- fixer writes and CI (v2) ----------------------------------------------------------
+
+
+def test_reply_and_pr_comment() -> None:
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(201, json={"html_url": f"https://x/{len(sent)}"})
+
+    gh, _ = client(handler)
+    assert gh.reply_to_review_comment(REPO, 7, 99, "Fixed.") == "https://x/1"
+    assert gh.post_issue_comment(REPO, 7, "Done.") == "https://x/2"
+    assert sent == [
+        ("POST", f"/repos/{REPO}/pulls/7/comments/99/replies", {"body": "Fixed."}),
+        ("POST", f"/repos/{REPO}/issues/7/comments", {"body": "Done."}),
+    ]
+
+
+def _actions(req: httpx.Request, seen: list) -> httpx.Response | None:
+    """Two runs on the head: run 1 failed on its first attempt, run 2 succeeded."""
+    seen.append((req.method, req.url.path, req.headers.get("authorization")))
+    path = req.url.path
+    if path == f"/repos/{REPO}/actions/runs":
+        assert req.url.params["head_sha"] == "abc"
+        runs = [
+            {"id": 1, "name": "CI", "conclusion": "failure", "run_attempt": 1},
+            {"id": 2, "name": "Lint", "conclusion": "success", "run_attempt": 1},
+            {"id": 3, "name": "E2E", "conclusion": "failure", "run_attempt": 2},
+        ]
+        return httpx.Response(200, json={"workflow_runs": runs})
+    return None
+
+
+def test_failed_job_logs_follow_the_redirect_without_the_token() -> None:
+    seen: list = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if resp := _actions(req, seen):
+            return resp
+        if req.url.path.endswith("/jobs"):
+            jobs = [
+                {"id": 10, "name": "test", "conclusion": "failure"},
+                {"id": 11, "name": "build", "conclusion": "success"},
+            ]
+            return httpx.Response(200, json={"jobs": jobs})
+        if req.url.path.endswith("/logs"):
+            return httpx.Response(302, headers={"location": "https://blob.example/log?sig=s"})
+        assert req.url.host == "blob.example"
+        return httpx.Response(200, content=b"x" * 70_000 + b"FAIL TestRoute\n")
+
+    gh, _ = client(handler)
+    logs = gh.failed_job_logs(REPO, "abc")
+    assert set(logs) == {"CI / test", "E2E / test"}
+    assert logs["CI / test"].endswith("FAIL TestRoute\n") and len(logs["CI / test"]) == 64 * 1024
+    assert ("GET", "/log", None) in seen  # the signed URL never gets the token
+
+
+def test_rerun_failed_jobs_only_once_per_run() -> None:
+    seen: list = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return _actions(req, seen) or httpx.Response(201)
+
+    gh, _ = client(handler)
+    assert gh.rerun_failed_jobs(REPO, "abc") == 1
+    posts = [p for m, p, _ in seen if m == "POST"]
+    assert posts == [f"/repos/{REPO}/actions/runs/1/rerun-failed-jobs"]

@@ -4,7 +4,7 @@ Every cluster.claude_config_sync (5 minutes) the controller fetches CONFIG_PATH 
 cluster.claude_config_ref from the public repo, no token needed. Each new commit gets its
 own directory claude_config_dir/<sha>/, written beside it and validated (all FILES exist,
 the agent frontmatter parses with the expected names, and every listed tool is in
-permissions.allowed_tools()) before the `current` symlink is atomically switched to it.
+that agent's permissions.allowed_tools(kind)) before `current` is atomically switched to it.
 Runs pin `current` when they are created (runs.config_sha) and mount that exact version
 read-only, so a sync never changes what a running agent sees. The last VERSIONS_KEPT
 versions, plus any a queued or running run pins, are kept. On failure `current` keeps the
@@ -25,12 +25,13 @@ import yaml
 
 from jingles.config import Config
 from jingles.jobs.permissions import allowed_tools
-from jingles.types import AlertFn, AlertKind
+from jingles.types import AlertFn, AlertKind, RunKind
 
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/agents"
-AGENTS = ("pr-reviewer", "pr-fixer")
+AGENT_KINDS = {"pr-reviewer": RunKind.REVIEWER, "pr-fixer": RunKind.FIXER}
+AGENTS = tuple(AGENT_KINDS)
 CLAUDE_MD = "CLAUDE.md"
 CLUSTER_PROMPT = "cluster-prompt.md"
 FILES = (*(f"{a}.md" for a in AGENTS), CLAUDE_MD, CLUSTER_PROMPT)
@@ -93,8 +94,8 @@ def validate(version: Path) -> None:
         if m := _IMPORT.search(text):
             line = text.count("\n", 0, m.start()) + 1
             raise ConfigError(f"{name}:{line}: @ imports are not allowed")
-    allowed = allowed_tools()
-    for agent in AGENTS:
+    for agent, kind in AGENT_KINDS.items():
+        allowed = allowed_tools(kind)
         meta = _frontmatter((version / f"{agent}.md").read_text())
         if extra := sorted(map(str, meta.keys() - FRONTMATTER_KEYS)):
             raise ConfigError(f"{agent}.md: frontmatter keys not allowed: {', '.join(extra)}")

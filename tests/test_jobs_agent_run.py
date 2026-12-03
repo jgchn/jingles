@@ -11,7 +11,7 @@ import pytest
 
 from conftest import REPO, install_agent_config
 from jingles.config import Config
-from jingles.jobs import RESULT_FILE, REVIEW_FILE, agent_run, git_ro
+from jingles.jobs import BUNDLE_FILE, RESULT_FILE, REVIEW_FILE, agent_run, git_ro
 from jingles.types import Outcome, RunKind, RunResult
 
 # Prints a stream-json transcript; records its argv/env; writes $REVIEW_OUT when asked.
@@ -25,6 +25,11 @@ if os.environ.get("REVIEW_OUT"):
     review = {{"commit_id": "c" * 40, "body": "Looks good <!-- pr-reviewer sha=c -->",
         "comments": [{{"path": "a.go", "line": 3, "body": "nit"}}]}}
     json.dump(review, open(os.environ["REVIEW_OUT"], "w"))
+if os.environ.get("FAKE_COMMIT"):  # a fixer committing in its worktree
+    import subprocess
+    open("a.go", "a").write("// fixed\\n")
+    ident = ["-c", "user.name=f", "-c", "user.email=f@f"]
+    subprocess.run(["git", *ident, "commit", "-qam", "Fix"], check=True)
 print(json.dumps({{"type": "system", "subtype": "init"}}))
 print("not json")
 print(json.dumps({{"type": "result", "subtype": "success", "total_cost_usd": 1.25,
@@ -97,7 +102,8 @@ def _result(run_dir: Path) -> RunResult:
 
 def test_render_settings(cfg: Config, tmp_path: Path) -> None:
     run_dir, wt = cfg.cluster.run_dir(5), cfg.cluster.worktree_dir(REPO, 7)
-    settings = agent_run.render_settings(cfg, "m", wt, run_dir, tmp_path / "secrets")
+    secrets = tmp_path / "secrets"
+    settings = agent_run.render_settings(cfg, RunKind.REVIEWER, "m", wt, run_dir, secrets)
     assert settings["model"] == "m"
     assert settings["env"] == {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}
     assert settings["modelSettings"] == {"m": {"autoCompactWindow": "auto"}}
@@ -152,6 +158,7 @@ def test_cluster_prompt_is_rendered_from_config(cfg: Config) -> None:
         assert tool in prompt
     assert "`$REVIEW_OUT` is `/run/review.json`" in prompt  # $$ stays a literal $
     assert "every posting mode" in prompt
+    assert "$FIX_OUT" in prompt and "$JINGLES_CI_LOGS" in prompt  # unset here: left as is
     (config / "cluster-prompt.md").write_text("Write to $REVIEW_OUT. Cost: $$5, $OTHER.")
     assert agent_run.render_prompt(config, values) == "Write to /run/review.json. Cost: $5, $OTHER."
 
@@ -283,3 +290,29 @@ def test_timeout_kills_claude(tmp_path: Path) -> None:
     with open(out, "w") as f:
         code = agent_run._run_claude(["sleep", "10"], {}, tmp_path, f, timeout=0.2)
     assert code == agent_run.TIMEOUT_EXIT
+
+
+def test_main_fixer_bundles_its_commits(
+    cfg: Config, mirror: str, fake_claude: Path, run_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    monkeypatch.setenv("FAKE_RESULT", "Fixed.\nSTATUS: CONTINUE")
+    monkeypatch.setenv("FAKE_COMMIT", "1")
+    assert agent_run.main() == 0
+    result = _result(run_env)
+    assert result.head_sha == mirror and result.fix_commit not in (None, mirror)
+    bundle = run_env / BUNDLE_FILE
+    heads = _git("bundle", "list-heads", bundle).split()
+    assert heads[0] == result.fix_commit
+    call = json.loads(fake_claude.read_text())
+    assert call["env"]["FIX_OUT"] == str(run_env / "fix.json")
+    assert call["env"]["JINGLES_CI_LOGS"] == str(run_env / "ci-logs")
+
+
+def test_main_fixer_without_commits_has_no_bundle(
+    cfg: Config, mirror: str, fake_claude: Path, run_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    monkeypatch.setenv("FAKE_RESULT", "STATUS: DONE (nothing to do)")
+    assert agent_run.main() == 0
+    assert _result(run_env).fix_commit is None and not (run_env / BUNDLE_FILE).exists()

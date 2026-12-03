@@ -34,7 +34,7 @@ LOW_MEMORY_GIT = (
 GIT_MEMORY_KIB = 1200 * 1024  # under the controller's 2Gi limit (deploy/base/controller.yaml)
 # A shell sets the limit, not preexec_fn, which isn't safe in the threaded controller. The
 # limit is best effort: where ulimit -v isn't supported (macOS) git runs without it.
-_CAPPED = ["sh", "-c", 'ulimit -v "$0" 2>/dev/null; exec "$@"', str(GIT_MEMORY_KIB)]
+CAPPED_GIT = ["sh", "-c", 'ulimit -v "$0" 2>/dev/null; exec "$@"', str(GIT_MEMORY_KIB)]
 
 
 def sync_mirror(cfg: Config, repo: str, token: str) -> None:
@@ -48,7 +48,7 @@ def sync_mirror(cfg: Config, repo: str, token: str) -> None:
         mirror.parent.mkdir(parents=True, exist_ok=True)
         args = ["clone", "--mirror", f"https://github.com/{repo}.git", str(mirror)]
     subprocess.run(
-        [*_CAPPED, "git", "-c", "core.hooksPath=/dev/null", *LOW_MEMORY_GIT, *args],
+        [*CAPPED_GIT, "git", "-c", "core.hooksPath=/dev/null", *LOW_MEMORY_GIT, *args],
         check=True,
         capture_output=True,
         text=True,

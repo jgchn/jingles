@@ -3,7 +3,9 @@
 Wires everything in one process: load_config, db.connect (schema), GitHubClient (the
 only holder of the read/write token: it puts reviews on GitHub, and settles drafts a
 crash left mid-post with posting.reconcile_posting), JobLauncher (on_finished bound to
-statemachine.on_run_finished; mirrors synced with jobs.mirror), Alerter, Poller (with the
+statemachine.on_run_finished; mirrors synced with jobs.mirror; fixer runs' commits and
+replies applied with fixing.apply_fix), Alerter, Pinger (my PRs' ready, rejected, and
+blocked pings, held in quiet hours), Poller (with the
 control issue, read by an anonymous GitHubClient), digest Scheduler, the Slack sender
 (slack.mode: a WebhookSender, or ChimeApp over Socket Mode, whose slack_bolt is imported
 only in app mode), /healthz on cluster.health_port for the kubelet probes, and the
@@ -26,10 +28,11 @@ from fastapi.responses import PlainTextResponse
 from kubernetes import client
 from kubernetes import config as kube_config
 
-from jingles import config, db, posting, statemachine
+from jingles import config, db, fixing, posting, statemachine
 from jingles.chime.alerts import Alerter
 from jingles.chime.digest import deliver_digest
 from jingles.chime.llm import LLMClient
+from jingles.chime.pings import Pinger
 from jingles.chime.scheduler import Scheduler
 from jingles.chime.sender import Sender, WebhookSender
 from jingles.control import ControlIssue
@@ -79,6 +82,7 @@ def main() -> int:
         chime = ChimeApp(cfg, db_path, bot_token, app_token, llm, alert)
     sender: Sender = chime or WebhookSender(env[config.ENV_SLACK_WEBHOOK_URL])
     alerter = Alerter(db_path, sender)
+    pinger = Pinger(cfg, sender)
 
     def send_digest(now: datetime, *, scheduled: bool) -> None:
         deliver_digest(db_path, cfg, llm, sender, now, scheduled=scheduled, alert=alert)
@@ -86,7 +90,8 @@ def main() -> int:
     def on_finished(run: db.RunRecord, result: RunResult) -> None:
         conn = db.connect(db_path)
         try:
-            statemachine.on_run_finished(conn, cfg, run, result, launcher, alert, utcnow())
+            now = utcnow()
+            statemachine.on_run_finished(conn, cfg, run, result, launcher, alert, now, pinger.ping)
         finally:
             conn.close()
 
@@ -99,6 +104,7 @@ def main() -> int:
         alert=alert,
         github=github,
         sync_mirror=lambda repo: mirror.sync_mirror(cfg, repo, token),
+        apply_fix=lambda run, result: fixing.apply_fix(cfg, github, token, run, result),
     )
     launcher.reconcile()
     conn = db.connect(db_path)
@@ -116,7 +122,7 @@ def main() -> int:
         notify=sender.send,
         send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
     )
-    poller = Poller(cfg, db_path, github, launcher, alert, control)
+    poller = Poller(cfg, db_path, github, launcher, alert, control, pinger.ping)
     scheduler = Scheduler(cfg, lambda now: send_digest(now, scheduled=True))
 
     def pinned_configs() -> set[str]:

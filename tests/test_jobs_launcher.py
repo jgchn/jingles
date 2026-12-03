@@ -3,7 +3,7 @@
 import json
 import shutil
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,15 +12,17 @@ from kubernetes.client import ApiClient, V1Job, V1JobCondition, V1JobList, V1Job
 from kubernetes.client.exceptions import ApiException
 
 from conftest import CONFIG_SHA, NOW, REPO, FakeGitHub, install_agent_config
-from jingles import db
+from jingles import db, fixing
 from jingles.config import Config
-from jingles.jobs import RESULT_FILE, REVIEW_FILE, _k8s
+from jingles.jobs import CI_LOGS_DIR, FIX_FILE, RESULT_FILE, REVIEW_FILE, _k8s
 from jingles.jobs.launcher import JobLauncher, build_agent_job, job_name
 from jingles.types import (
     LABEL_ROLE,
     LABEL_RUN_ID,
     AlertKind,
     DraftStatus,
+    FixPayload,
+    FixReply,
     Outcome,
     ReviewPayload,
     RunKind,
@@ -544,3 +546,97 @@ def test_on_finished_runs_without_the_queue_lock(
     batch.jobs.clear()
     jl.collect_finished()
     assert len(enqueued_from_other_thread) == 1
+
+
+# --- v2: fixer runs ------------------------------------------------------------------
+
+
+@pytest.fixture
+def applied() -> list[tuple[int, RunResult]]:
+    return []
+
+
+def _fixer_launcher(cfg, db_path, batch, alert, finished, applied, outcome=None, error=None):
+    """A launcher whose apply_fix records calls and returns outcome (or raises error)."""
+
+    def apply_fix(run, result):
+        applied.append((run.id, result))
+        if error:
+            raise error
+        return fixing.Applied(replace(result, outcome=outcome or result.outcome), "c" * 40)
+
+    jl = JobLauncher(
+        cfg,
+        db_path,
+        batch,
+        None,
+        on_finished=lambda r, res: finished.append((r.id, res)),
+        alert=alert,
+        github=FakeGitHub(ci_logs={(REPO, SHA): {"ci": "FAIL\n"}}),
+        apply_fix=apply_fix,
+    )
+    jl.clock = lambda: NOW
+    return jl
+
+
+def _finish_fixer(jl: JobLauncher, batch: FakeBatch, cfg: Config, conn, fix: dict | None) -> int:
+    [run_id] = jl.start_ready()
+    result = RunResult(run_id, True, Outcome.CONTINUE, "STATUS: CONTINUE", head_sha=SHA)
+    _write_result(cfg, replace(result, fix_commit="b" * 40))
+    if fix is not None:
+        (cfg.cluster.run_dir(run_id) / FIX_FILE).write_text(json.dumps(fix))
+    batch.finish(db.get_run(conn, run_id).job_name)
+    jl.collect_finished()
+    return run_id
+
+
+def test_fixer_run_gets_ci_logs_and_its_fix_applied_before_on_finished(
+    cfg, db_path, batch, alert, finished, applied, conn
+) -> None:
+    jl = _fixer_launcher(cfg, db_path, batch, alert, finished, applied, Outcome.BLOCKED)
+    jl.enqueue(_req(kind=RunKind.FIXER))
+    fix = {"replies": [{"comment_id": 5, "body": "Fixed."}], "rerun_failed": False}
+    run_id = _finish_fixer(jl, batch, cfg, conn, fix)
+    assert (cfg.cluster.run_dir(run_id) / CI_LOGS_DIR / "ci.log").read_text() == "FAIL\n"
+    [(_, given)] = applied
+    assert given.fix == FixPayload((FixReply(5, "Fixed."),)) and given.fix_commit == "b" * 40
+    [(_, seen)] = finished
+    assert seen.outcome == Outcome.BLOCKED  # on_finished sees what applying came to
+    run = db.get_run(conn, run_id)
+    assert (run.fix_state, run.pushed_sha, run.outcome) == ("applied", "c" * 40, Outcome.BLOCKED)
+
+
+def test_invalid_fix_json_fails_the_run_unapplied(
+    cfg, db_path, batch, alert, finished, applied, conn
+) -> None:
+    jl = _fixer_launcher(cfg, db_path, batch, alert, finished, applied)
+    jl.enqueue(_req(kind=RunKind.FIXER))
+    run_id = _finish_fixer(jl, batch, cfg, conn, {"replies": [{"comment_id": "x"}]})
+    run = db.get_run(conn, run_id)
+    assert run.status == RunStatus.FAILED and "fix.json" in run.error
+    assert applied == [] and run.fix_state is None
+
+
+def test_apply_crash_leaves_fix_pending_for_the_next_startup(
+    cfg, db_path, batch, alert, alerts, finished, applied, conn
+) -> None:
+    jl = _fixer_launcher(cfg, db_path, batch, alert, finished, applied, error=RuntimeError("x"))
+    jl.enqueue(_req(kind=RunKind.FIXER))
+    run_id = _finish_fixer(jl, batch, cfg, conn, None)
+    assert db.get_run(conn, run_id).fix_state == "pending"
+    assert finished[0][1].ok is False and alerts[-1][0] == AlertKind.GITHUB_ERROR
+
+    restarted = _fixer_launcher(cfg, db_path, batch, alert, finished, applied)
+    restarted.reconcile()
+    assert [r for r, _ in applied] == [run_id, run_id]
+    assert db.get_run(conn, run_id).fix_state == "applied"
+    assert finished[-1][0] == run_id and finished[-1][1].ok
+
+
+def test_reviewer_run_never_reaches_apply_fix(
+    cfg, db_path, batch, alert, finished, applied, conn
+) -> None:
+    jl = _fixer_launcher(cfg, db_path, batch, alert, finished, applied)
+    jl.enqueue(_req())
+    _finish_with_review(jl, batch, cfg, conn, None)
+    assert applied == [] and not (cfg.cluster.run_dir(1) / CI_LOGS_DIR).exists()

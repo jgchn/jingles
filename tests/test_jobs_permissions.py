@@ -7,14 +7,16 @@ import pytest
 
 from conftest import REPO
 from jingles.config import Config
-from jingles.jobs import REVIEW_FILE, agent_run
+from jingles.jobs import FIX_FILE, REVIEW_FILE, agent_run
 from jingles.jobs.permissions import allowed_tools, permissions
+from jingles.types import RunKind
 
 DATA = Path("/data")
 RUN_DIR = DATA / "runs" / "5"
 WORKTREE = DATA / "worktrees" / REPO / "7"
 SECRETS = Path("/dev/shm/jingles-x")
-PERMS = permissions(WORKTREE, RUN_DIR, DATA, SECRETS)
+PERMS = permissions(RunKind.REVIEWER, WORKTREE, RUN_DIR, DATA, SECRETS)
+FIXER_PERMS = permissions(RunKind.FIXER, WORKTREE, RUN_DIR, DATA, SECRETS)
 
 
 def test_allow_is_exactly_the_wrappers_and_scoped_paths() -> None:
@@ -67,8 +69,20 @@ def test_only_file_the_agent_may_write_is_its_review() -> None:
     ]
 
 
-def test_rendered_settings_never_bypass(cfg: Config) -> None:
-    settings = agent_run.render_settings(cfg, "m", WORKTREE, RUN_DIR, SECRETS)
+def test_fixer_may_write_its_worktree_and_fix_file_but_never_git() -> None:
+    assert [r for r in FIXER_PERMS["allow"] if r.startswith("Edit")] == [
+        f"Edit(//data/worktrees/{REPO}/7/**)",
+        f"Edit(//data/runs/5/{FIX_FILE})",
+    ]
+    git = f"//data/worktrees/{REPO}/7/.git"
+    assert {f"Edit({git})", f"Edit({git}/**)"} <= set(FIXER_PERMS["deny"])
+    assert FIXER_PERMS["allow"][:6] == PERMS["allow"][:6]  # same reads and wrappers
+    assert FIXER_PERMS["deny"] == PERMS["deny"]
+
+
+@pytest.mark.parametrize("kind", list(RunKind))
+def test_rendered_settings_never_bypass(cfg: Config, kind: RunKind) -> None:
+    settings = agent_run.render_settings(cfg, kind, "m", WORKTREE, RUN_DIR, SECRETS)
     text = json.dumps(settings).lower()
     assert "bypass" not in text.replace("disablebypasspermissionsmode", "")
     assert settings["permissions"]["defaultMode"] == "dontAsk"
@@ -76,5 +90,6 @@ def test_rendered_settings_never_bypass(cfg: Config) -> None:
     assert not any(" -X" in r or "--method" in r for r in settings["permissions"]["allow"])
 
 
-def test_allowed_tools_are_the_allow_rules_tools() -> None:
-    assert allowed_tools() == {"Read", "Grep", "Glob", "Bash", "Edit", "Write"}
+@pytest.mark.parametrize("kind", list(RunKind))
+def test_allowed_tools_are_the_allow_rules_tools(kind: RunKind) -> None:
+    assert allowed_tools(kind) == {"Read", "Grep", "Glob", "Bash", "Edit", "Write"}

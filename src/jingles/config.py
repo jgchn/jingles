@@ -97,8 +97,11 @@ class ReviewConfig(_Model):
 
 
 class FixerConfig(_Model):
-    authors: list[str] = []  # empty list disables the fixer (v0/v1)
+    authors: list[str] = []  # PR authors whose PRs get the fixer; empty disables it
     max_rounds: int = Field(5, ge=1)
+    # Author of the fixer's commits; empty means the owner login and its GitHub noreply email.
+    commit_name: str = ""
+    commit_email: str = ""
     handle_ci_failures: bool = True
     handle_merge_conflicts: bool = True
     rerun_flaky_once: bool = True
@@ -285,6 +288,11 @@ class Config(_Model):
 
     def fixer_enabled_for(self, pr_author: str) -> bool:
         return any(pr_author.lower() == a.lower() for a in self.fixer.authors)
+
+    def commit_identity(self) -> tuple[str, str]:
+        """(name, email) the fixer's commits are authored with."""
+        name = self.fixer.commit_name or self.owner
+        return name, self.fixer.commit_email or f"{self.owner}@users.noreply.github.com"
 
 
 def check_webhook_url(url: str) -> str:

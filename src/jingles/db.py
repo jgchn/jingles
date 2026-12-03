@@ -33,7 +33,7 @@ from jingles.types import (
     Trigger,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -86,7 +86,9 @@ CREATE TABLE IF NOT EXISTS runs (
     error TEXT,
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    fix_state TEXT,                      -- fixer: pending (to push and reply) | applied
+    pushed_sha TEXT                      -- fixer: the commit the controller pushed
 );
 CREATE INDEX IF NOT EXISTS runs_by_pr ON runs (repo, number, id);
 CREATE INDEX IF NOT EXISTS runs_by_status ON runs (status, id);
@@ -161,6 +163,11 @@ KV_COST_UNKNOWN_ALERTED_ON = "cost_unknown_alerted_on"  # local date of the last
 KV_CONTROL_LAST_COMMENT = "control_last_comment_id"  # last control issue comment handled
 
 
+def ping_kv_key(event: str, repo: str, number: int) -> str:
+    """kv key holding the head sha a ready/blocked/rejected ping was last sent for."""
+    return f"ping:{event}:{repo}#{number}"
+
+
 def alert_kv_key(kind: AlertKind) -> str:
     """kv key holding the last time an alert of this kind was sent (hourly rate limit)."""
     return f"alert:{kind}"
@@ -200,6 +207,9 @@ class PRRecord:
     snoozed_until: datetime | None = None
 
 
+FixState = Literal["pending", "applied"]
+
+
 @dataclass(frozen=True)
 class RunRecord:
     """One row of runs."""
@@ -225,6 +235,8 @@ class RunRecord:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     config_sha: str | None = None
+    fix_state: FixState | None = None
+    pushed_sha: str | None = None
 
     @property
     def pr_url(self) -> str:
@@ -340,6 +352,10 @@ def connect(path: str | Path) -> sqlite3.Connection:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(drafts)")}
         if "review_id" not in columns:  # added in schema version 3
             conn.execute("ALTER TABLE drafts ADD COLUMN review_id INTEGER")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
+        for column in ("fix_state", "pushed_sha"):  # added in schema version 4
+            if column not in columns:
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn
 
@@ -493,14 +509,15 @@ def finish_run(
     set, replaces the run's head_sha with the commit actually reviewed.
 
     With pr (repo, number) and result.review set, also saves the review as a pending
-    draft in the same transaction (see create_draft) and returns the draft id.
+    draft in the same transaction (see create_draft) and returns the draft id. A
+    successful fixer run gets fix_state pending until settle_fix records what was applied.
     """
     status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
     with conn:
         conn.execute(
             "UPDATE runs SET status=?, outcome=?, result_line=?, detail=?, cost_usd=?,"
-            " transcript_path=?, error=?, finished_at=?, head_sha=COALESCE(?, head_sha)"
-            " WHERE id=?",
+            " transcript_path=?, error=?, finished_at=?, head_sha=COALESCE(?, head_sha),"
+            " fix_state=CASE WHEN kind=? AND ? THEN 'pending' END WHERE id=?",
             (
                 status.value,
                 _to_db(result.outcome),
@@ -511,12 +528,40 @@ def finish_run(
                 result.error,
                 _iso(now),
                 result.head_sha,
+                RunKind.FIXER.value,
+                result.ok,
                 result.run_id,
             ),
         )
         if pr and result.review:
             return _insert_draft(conn, result.run_id, *pr, result.review, now)
     return None
+
+
+def settle_fix(conn: sqlite3.Connection, result: RunResult, pushed_sha: str | None) -> None:
+    """Record what applying a fixer run's work came to (fixing.apply_fix): its possibly
+    changed outcome or failure, and the pushed commit. fix_state becomes applied."""
+    status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
+    with conn:
+        conn.execute(
+            "UPDATE runs SET status=?, outcome=?, result_line=?, detail=?, error=?,"
+            " fix_state='applied', pushed_sha=? WHERE id=?",
+            (
+                status.value,
+                _to_db(result.outcome),
+                result.result_line,
+                result.detail,
+                result.error,
+                pushed_sha,
+                result.run_id,
+            ),
+        )
+
+
+def list_pending_fixes(conn: sqlite3.Connection) -> list[RunRecord]:
+    """Finished fixer runs whose work a crash left unapplied, oldest first."""
+    rows = conn.execute("SELECT * FROM runs WHERE fix_state='pending' ORDER BY id")
+    return [_from_db(RunRecord, r) for r in rows]
 
 
 def spend_since(conn: sqlite3.Connection, since: datetime) -> float:

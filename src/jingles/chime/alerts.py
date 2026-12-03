@@ -26,7 +26,6 @@ TITLES = {
     AlertKind.SANDBOX: "Sandbox failing",
     AlertKind.CLAUDE_CONFIG: "Agent config sync failing",
     AlertKind.COST_UNKNOWN: "Run cost missing",
-    AlertKind.BLOCKED: "Fixer blocked",
     AlertKind.POLLER: "Polling failing",
 }
 

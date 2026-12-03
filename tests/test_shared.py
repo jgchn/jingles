@@ -161,6 +161,32 @@ def test_connect_adds_config_sha_to_an_old_runs_table(tmp_path) -> None:
     conn.close()
 
 
+def test_connect_adds_fix_columns_to_a_v3_runs_table(tmp_path) -> None:
+    path = tmp_path / "v3.db"
+    old = sqlite3.connect(path)
+    v3 = re.sub(r",\n *fix_state TEXT[^\n]*\n *pushed_sha TEXT[^\n]*", "", db.SCHEMA)
+    assert "fix_state" not in v3
+    old.executescript(v3)
+    old.close()
+    conn = db.connect(path)
+    run_id = db.create_run(conn, replace(_req(), kind=RunKind.FIXER), "m", NOW)
+    db.finish_run(conn, RunResult(run_id, True, Outcome.CONTINUE), NOW)
+    assert [r.id for r in db.list_pending_fixes(conn)] == [run_id]
+    db.settle_fix(conn, RunResult(run_id, True, Outcome.BLOCKED, detail="x"), "b" * 40)
+    run = db.get_run(conn, run_id)
+    assert (run.fix_state, run.pushed_sha, run.outcome) == ("applied", "b" * 40, Outcome.BLOCKED)
+    assert db.list_pending_fixes(conn) == []
+    conn.close()
+
+
+def test_failed_or_reviewer_runs_have_no_pending_fix(conn) -> None:
+    fixer = db.create_run(conn, replace(_req(), kind=RunKind.FIXER), "m", NOW)
+    db.finish_run(conn, RunResult(fixer, False, error="boom"), NOW)
+    reviewer = db.create_run(conn, _req(), "m", NOW)
+    db.finish_run(conn, RunResult(reviewer, True, Outcome.READY), NOW)
+    assert db.list_pending_fixes(conn) == []
+
+
 def test_run_lifecycle(conn) -> None:
     run_id = db.create_run(conn, _req(), "claude-opus-5-5", NOW)
     run = db.get_run(conn, run_id)

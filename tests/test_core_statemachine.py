@@ -43,19 +43,21 @@ def fixer_cfg(cfg: Config) -> Config:
     return cfg.model_copy(update={"fixer": cfg.fixer.model_copy(update={"authors": [OWNER]})})
 
 
-def observe(conn, cfg, launcher, snap, now=NOW, teams=()):
-    return statemachine.observe(conn, cfg, snap, list(teams), launcher, now)
+def observe(conn, cfg, launcher, snap, now=NOW, teams=(), notify=None):
+    return statemachine.observe(conn, cfg, snap, list(teams), launcher, now, notify)
 
 
-def finish(conn, cfg, launcher, outcome: Outcome | None, ok: bool = True, now=LATER) -> None:
-    """Start and finish the PR's active run with outcome, then call on_run_finished."""
+def finish(conn, cfg, launcher, outcome: Outcome | None, ok: bool = True, now=LATER, **kw) -> None:
+    """Start and finish the PR's active run with outcome, then call on_run_finished.
+    kw: detail for the result, notify for on_run_finished."""
     run = db.active_run(conn, REPO, 1234)
     assert run is not None
     db.mark_run_started(conn, run.id, f"job-{run.id}", now)
-    result = RunResult(run_id=run.id, ok=ok, outcome=outcome)
+    result = RunResult(run_id=run.id, ok=ok, outcome=outcome, detail=kw.get("detail"))
     db.finish_run(conn, result, now)
     run = db.get_run(conn, run.id)
-    statemachine.on_run_finished(conn, cfg, run, result, launcher, lambda *_: None, now)
+    notify = kw.get("notify")
+    statemachine.on_run_finished(conn, cfg, run, result, launcher, lambda *_: None, now, notify)
 
 
 def state(conn) -> PRState:
@@ -542,3 +544,109 @@ def test_run_finishing_mid_observe_is_not_lost(
     assert not pr.dirty and pr.state == PRState.REVIEWING
     assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
     assert fake_launcher.requests[-1].head_sha == "b" * 40
+
+
+# --- v2: the fixer on my PRs, and pings (4.4, 5.1) ------------------------------------
+
+GREEN = (CheckRun("ci", "completed", "success"),)
+
+
+def test_human_comment_on_my_pr_runs_the_fixer(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)  # reviewer -> fixer
+    finish(conn, fixer_cfg, fake_launcher, Outcome.DONE)
+    snap = mine(activity=(comment("bob", T2, "Please rename this."),))
+    assert observe(conn, fixer_cfg, fake_launcher, snap, T2).state == PRState.FIXING
+    assert kinds(fake_launcher)[-1] == (RunKind.FIXER, Trigger.HUMAN_COMMENT)
+
+
+def test_human_comment_goes_to_reviewer_when_fixer_ignores_comments(
+    conn, fixer_cfg, fake_launcher
+) -> None:
+    fixer = fixer_cfg.fixer.model_copy(update={"respond_to_human_comments": False})
+    cfg = fixer_cfg.model_copy(update={"fixer": fixer})
+    observe(conn, cfg, fake_launcher, mine())
+    finish(conn, cfg, fake_launcher, Outcome.CONTINUE)
+    finish(conn, cfg, fake_launcher, Outcome.CONTINUE)  # fixer -> reviewer
+    finish(conn, cfg, fake_launcher, Outcome.CONTINUE)  # reviewer -> fixer
+    finish(conn, cfg, fake_launcher, Outcome.BLOCKED)
+    observe(conn, cfg, fake_launcher, mine(activity=(comment("bob", T2),)), T2)
+    assert state(conn) == PRState.BLOCKED  # comments don't wake it without the fixer
+
+
+def test_person_waking_finished_pr_resets_rounds(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.BLOCKED)
+    assert db.get_pr(conn, REPO, 1234).round_count == 1
+    observe(conn, fixer_cfg, fake_launcher, mine(activity=(comment(OWNER, T2, "Try X."),)), T2)
+    pr = db.get_pr(conn, REPO, 1234)
+    assert (pr.state, pr.round_count) == (PRState.FIXING, 0)
+
+
+def test_ci_failure_waking_done_pr_keeps_rounds(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY)
+    snap = mine(checks=(CheckRun("ci", "completed", "failure"),))
+    observe(conn, fixer_cfg, fake_launcher, snap, T2)
+    pr = db.get_pr(conn, REPO, 1234)
+    assert (pr.state, pr.round_count) == (PRState.FIXING, 1)
+
+
+def test_ready_ping_waits_for_green_ci_and_fires_once(conn, fixer_cfg, fake_launcher) -> None:
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine(mergeable="MERGEABLE"), notify=pings.append)
+    pending = mine(mergeable="MERGEABLE", checks=(CheckRun("ci", "in_progress", None),))
+    observe(conn, fixer_cfg, fake_launcher, pending, NOW, notify=pings.append)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, notify=pings.append)
+    assert pings == []  # CI still running
+    green = mine(mergeable="MERGEABLE", checks=GREEN)
+    observe(conn, fixer_cfg, fake_launcher, green, T2, notify=pings.append)
+    observe(conn, fixer_cfg, fake_launcher, green, T2, notify=pings.append)
+    assert len(pings) == 1 and "Ready to merge" in pings[0] and "#1234" in pings[0]
+
+
+def test_ready_ping_right_after_review_when_green(conn, fixer_cfg, fake_launcher) -> None:
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine(mergeable="MERGEABLE", checks=GREEN))
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, notify=pings.append)
+    assert len(pings) == 1
+
+
+def test_no_ready_ping_with_a_conflict_or_for_others(conn, fixer_cfg, fake_launcher) -> None:
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine(mergeable="CONFLICTING", checks=GREEN))
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, notify=pings.append)
+    assert pings == []
+    other = make_pr(number=7, mergeable="MERGEABLE", checks=GREEN)
+    rec = observe(conn, fixer_cfg, fake_launcher, other, notify=pings.append)
+    assert rec.state == PRState.REVIEWING and pings == []
+
+
+def test_blocked_and_rejected_pings(conn, fixer_cfg, fake_launcher) -> None:
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE, notify=pings.append)
+    finish(
+        conn,
+        fixer_cfg,
+        fake_launcher,
+        Outcome.BLOCKED,
+        detail="ambiguous conflict",
+        notify=pings.append,
+    )
+    assert len(pings) == 1 and "Fixer blocked" in pings[0] and "ambiguous conflict" in pings[0]
+    observe(conn, fixer_cfg, fake_launcher, mine(head_sha="b" * 40), T2)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.REJECT, detail="duplicate", notify=pings.append)
+    assert "recommends rejecting" in pings[1] and "duplicate" in pings[1]
+
+
+def test_round_cap_ping(conn, fixer_cfg, fake_launcher) -> None:
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    for _ in range(fixer_cfg.fixer.max_rounds):
+        finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE, notify=pings.append)
+        finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE, notify=pings.append)
+    assert len(pings) == 1 and "5 of 5 fixer rounds used" in pings[0]

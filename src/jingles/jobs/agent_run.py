@@ -5,11 +5,13 @@ installs the run's pinned agent config ($JINGLES_AGENT_CONFIG: agent files and C
 into ~/.claude, cluster-prompt.md appended to the system prompt), renders settings.json,
 runs `claude -p ... --agent pr-reviewer|pr-fixer --output-format stream-json --verbose`
 with the transcript written only to transcript.jsonl in the run dir (never to pod logs),
-and always writes result.json there, even on failure. Has no Kubernetes credentials, no
-database access, and only the read-only GitHub token. claude's env holds no token: the
-read token and the sandbox run token go to 0400 files in a private tmpfs dir that only
-jingles-gh-get and sandbox-run read (settings.json denies Read on it), and claude reaches
-LiteLLM through the llm-proxy sidecar on 127.0.0.1, which alone has the LiteLLM key.
+and always writes result.json there, even on failure. After a fixer run whose commits
+moved HEAD past the PR head, it bundles them into fix.bundle for the controller to push.
+Has no Kubernetes credentials, no database access, and only the read-only GitHub token.
+claude's env holds no token: the read token and the sandbox run token go to 0400 files
+in a private tmpfs dir that only jingles-gh-get and sandbox-run read (settings.json denies
+Read on it), and claude reaches LiteLLM through the llm-proxy sidecar on 127.0.0.1, which
+alone has the LiteLLM key.
 """
 
 import json
@@ -33,7 +35,11 @@ from jingles.config import (
     load_config,
 )
 from jingles.jobs import (
+    BUNDLE_FILE,
+    CI_LOGS_DIR,
     ENV_AGENT_CONFIG,
+    ENV_CI_LOGS,
+    ENV_FIX_OUT,
     ENV_GH_TOKEN_FILE,
     ENV_KIND,
     ENV_MODEL,
@@ -44,6 +50,7 @@ from jingles.jobs import (
     ENV_RUN_TOKEN,
     ENV_RUN_TOKEN_FILE,
     ENV_WORKTREE,
+    FIX_FILE,
     RESULT_FILE,
     REVIEW_FILE,
     TRANSCRIPT_FILE,
@@ -93,7 +100,7 @@ _SECRET_ENV = (ENV_GITHUB_TOKEN, ENV_GITHUB_READ_TOKEN, ENV_LITELLM_KEY, ENV_RUN
 
 
 def render_settings(
-    cfg: Config, model: str, worktree: Path, run_dir: Path, secrets_dir: Path
+    cfg: Config, kind: RunKind, model: str, worktree: Path, run_dir: Path, secrets_dir: Path
 ) -> dict:
     """settings.json content: model, env CLAUDE_CODE_DISABLE_1M_CONTEXT per
     models.defaults.disable_1m_context, modelSettings.<model>.autoCompactWindow, and the
@@ -104,7 +111,7 @@ def render_settings(
         "model": model,
         "env": env,
         "modelSettings": {model: {"autoCompactWindow": defaults.auto_compact}},
-        "permissions": permissions(worktree, run_dir, cfg.cluster.data_dir, secrets_dir),
+        "permissions": permissions(kind, worktree, run_dir, cfg.cluster.data_dir, secrets_dir),
     }
 
 
@@ -190,6 +197,17 @@ def prepare_worktree(cfg: Config, repo: str, number: int) -> tuple[Path, str]:
     return worktree, sha
 
 
+def bundle_fix(worktree: Path, start: str, bundle: Path) -> str | None:
+    """If the fixer's commits moved HEAD past start (the PR head checked out), bundle the
+    commits that aren't on start or a base branch already (the mirror has those) and
+    return the new HEAD; else None. Uncommitted changes are left behind."""
+    head = _git("-C", worktree, "rev-parse", "HEAD")
+    if head == start:
+        return None
+    _git("-C", worktree, "bundle", "create", "-q", bundle, "HEAD", "--not", start, "--remotes")
+    return head
+
+
 def _last_result_event(transcript: Path) -> dict | None:
     event = None
     with open(transcript, errors="replace") as f:
@@ -271,9 +289,14 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
     config = Path(env[ENV_AGENT_CONFIG])
     token_files = write_token_files(secrets_dir, dict(env))
     worktree, head_sha = prepare_worktree(cfg, repo, number)
-    settings = render_settings(cfg, model, worktree, run_dir, secrets_dir)
+    settings = render_settings(cfg, kind, model, worktree, run_dir, secrets_dir)
     settings_path = _install_claude_config(config, settings)
-    paths = {ENV_WORKTREE: str(worktree), ENV_REVIEW_OUT: str(run_dir / REVIEW_FILE)}
+    paths = {
+        ENV_WORKTREE: str(worktree),
+        ENV_REVIEW_OUT: str(run_dir / REVIEW_FILE),
+        ENV_FIX_OUT: str(run_dir / FIX_FILE),
+        ENV_CI_LOGS: str(run_dir / CI_LOGS_DIR),
+    }
     prompt = render_prompt(config, paths)
     cmd = build_command(kind, f"https://github.com/{repo}/pull/{number}", settings_path, prompt)
     child_env = {**claude_env(cfg, model, dict(env)), **token_files, **paths}
@@ -282,7 +305,10 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
     with open(transcript, "w") as out:
         exit_code = _run_claude(cmd, child_env, worktree, out, timeout)
     result = parse_transcript(kind, run_id, transcript, exit_code)
-    return replace(result, head_sha=head_sha)
+    fix_commit = None
+    if kind == RunKind.FIXER and result.ok:
+        fix_commit = bundle_fix(worktree, head_sha, run_dir / BUNDLE_FILE)
+    return replace(result, head_sha=head_sha, fix_commit=fix_commit)
 
 
 def _write_result(run_dir: Path, result: RunResult) -> None:

@@ -1,6 +1,9 @@
-"""`jingles-git SUBCOMMAND [ARGS...]` (owner: jobs). DESIGN.md 8.
+"""`jingles-git SUBCOMMAND [ARGS...]` (owner: jobs). DESIGN.md 4.4 and 8.
 
-The agent's only way to run git: read-only subcommands in $JINGLES_WORKTREE, with hooks,
+The agent's only way to run git: read-only subcommands in $JINGLES_WORKTREE, plus, in
+fixer runs only, the local writes WRITE_SUBCOMMANDS (stage, commit, merge the base branch,
+restore files), authored as Config.commit_identity(). Nothing here talks to GitHub: the
+controller pushes the fixer's commits after the run. Every subcommand runs with hooks,
 external diff and textconv programs, fsmonitor, pagers, and submodule recursion turned
 off, and with options that write or read files outside the repo rejected. git refuses to
 run unless the worktree's .git/config is exactly what prepare_worktree writes (filter
@@ -17,10 +20,13 @@ import sys
 from pathlib import Path
 
 from jingles.config import load_config
-from jingles.jobs import ENV_REPO, ENV_WORKTREE
+from jingles.jobs import ENV_KIND, ENV_REPO, ENV_WORKTREE
+from jingles.types import RunKind
 
 USAGE_EXIT = 2
-SUBCOMMANDS = ("diff", "log", "show", "rev-parse", "blame", "status")
+READ_SUBCOMMANDS = ("diff", "log", "show", "rev-parse", "blame", "status")
+WRITE_SUBCOMMANDS = ("add", "rm", "restore", "commit", "merge")
+SUBCOMMANDS = READ_SUBCOMMANDS + WRITE_SUBCOMMANDS
 FORBIDDEN = (
     "-c",
     "--output",
@@ -42,7 +48,19 @@ FORBIDDEN = (
     "--submodule",
     "--ignore-submodules",
 )
-FORBIDDEN_BY_SUBCOMMAND = {"blame": ("-S",)}  # blame -S reads a revs file
+# Options that read a file outside the repo (blame -S reads a revs file, commit -F and -t a
+# message or template), run a program (-S/--gpg-sign runs gpg, merge -s a merge strategy
+# binary), or set the author.
+_PATHSPEC_FILE = ("--pathspec-from-file",)
+_SIGN = ("-S", "--gpg-sign")
+FORBIDDEN_BY_SUBCOMMAND = {
+    "blame": ("-S",),
+    "add": _PATHSPEC_FILE,
+    "rm": _PATHSPEC_FILE,
+    "restore": _PATHSPEC_FILE,
+    "commit": ("-F", "--file", "-t", "--template", "--author", *_SIGN, *_PATHSPEC_FILE),
+    "merge": ("-F", "--file", "-s", "--strategy", *_SIGN),
+}
 SAFE_CONFIG = (
     "-c",
     "core.hooksPath=/dev/null",
@@ -99,6 +117,7 @@ def safe_env(worktree: Path) -> dict[str, str]:
         "GIT_CEILING_DIRECTORIES": str(worktree.parent),  # never use a parent repo
         "GIT_PAGER": "cat",
         "GIT_NO_LAZY_FETCH": "1",
+        "GIT_MERGE_AUTOEDIT": "no",
     }
 
 
@@ -132,9 +151,17 @@ def unsafe_config(worktree: Path, env: dict[str, str], mirror: str) -> list[str]
     return problems
 
 
-def build_argv(subcommand: str, args: list[str]) -> list[str]:
+def build_argv(
+    subcommand: str, args: list[str], identity: tuple[str, str] | None = None
+) -> list[str]:
+    """git argv; identity (name, email) authors commits and merges."""
     extra = DIFF_FLAGS if subcommand in ("diff", "show", "log") else ()
-    return ["git", "--no-pager", *SAFE_CONFIG, subcommand, *extra, *args]
+    author = ()
+    if identity:
+        name, email = identity
+        author = ("-c", f"user.name={name}", "-c", f"user.email={email}")
+        author += ("-c", "commit.gpgSign=false", "-c", "core.editor=true")
+    return ["git", "--no-pager", *SAFE_CONFIG, *author, subcommand, *extra, *args]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,8 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get(ENV_REPO):
         print(f"jingles-git: ${ENV_REPO} is not set", file=sys.stderr)
         return USAGE_EXIT
+    writes = args[0] in WRITE_SUBCOMMANDS
+    if writes and os.environ.get(ENV_KIND) != RunKind.FIXER:
+        print(f"jingles-git: {args[0]} is only for fixer runs", file=sys.stderr)
+        return USAGE_EXIT
+    cfg = load_config()
     worktree = Path(os.environ[ENV_WORKTREE])
-    mirror = str(load_config().cluster.mirror_dir(os.environ[ENV_REPO]))
+    mirror = str(cfg.cluster.mirror_dir(os.environ[ENV_REPO]))
     env = safe_env(worktree)
     try:
         if keys := unsafe_config(worktree, env, mirror):
@@ -161,5 +193,5 @@ def main(argv: list[str] | None = None) -> int:
     except subprocess.CalledProcessError as e:
         print(f"jingles-git: cannot read repo config: {e.stderr.strip()}", file=sys.stderr)
         return USAGE_EXIT
-    cmd = build_argv(args[0], args[1:])
+    cmd = build_argv(args[0], args[1:], cfg.commit_identity() if writes else None)
     return subprocess.run(cmd, cwd=worktree, env=env, stdin=subprocess.DEVNULL).returncode
