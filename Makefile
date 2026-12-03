@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test lint fmt clean deploy-config
+.PHONY: venv test test-js lint fmt clean deploy-config
 
 venv: $(STAMP)
 
@@ -14,6 +14,10 @@ $(STAMP): pyproject.toml
 
 test: venv
 	$(PY) -m pytest
+
+# The Pages board's live layer (scripts/pages_live.mjs), on the system's Node.
+test-js:
+	node --test tests/test_pages_live.mjs
 
 lint: venv
 	$(VENV)/bin/ruff check .

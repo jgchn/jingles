@@ -459,6 +459,8 @@ For a shareable view, `.github/workflows/pages.yml` runs every 30 minutes (and o
   - Repos: per repo and for all of them, time to first review, time to merge, PRs opened, and PRs merged.
 - **One board per repo:** each open PR with title, author, age, requested reviewers (mine highlighted), CI state, and the verdict line of my latest submitted review that carries a Jingles marker, so unsubmitted drafts never show.
 
+**Live updates.** The built page is a snapshot; `live.js` (`scripts/pages_live.mjs`) then keeps the boards and verdict chips current in the viewer's browser, without a token. Every 30 seconds while the tab is visible, one search query (`is:pr is:open repo:...`, on search's own budget of 10 requests a minute) finds PRs that are new, updated, or gone. Each new or updated PR costs 4 requests from the 60-an-hour core budget (the PR, its reviews, its head commit's statuses and check runs), and PRs with running CI get their checks re-read every 2 minutes, since CI finishing doesn't change a PR's `updated_at`. When a budget runs out, the work waits for its reset and a header status says so. The build embeds the owner, teams, and the marker and verdict patterns, so both sides read reviews the same way; rows are rebuilt with `textContent` and github.com-only links. Turnaround metrics change only when the workflow rebuilds.
+
 Team membership isn't public, so the workflow lists my teams in `JINGLES_TEAMS`. GitHub Pages needs a one-time setting, Settings, Pages, Source "GitHub Actions" (deploy/README.md).
 
 ### 6.2 Friday weekly summary

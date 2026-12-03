@@ -6,6 +6,11 @@ title, author, age, requested reviewers, CI state, and the verdict line of the o
 latest submitted review that carries a Jingles marker; then turnaround metrics. No
 drafts, transcripts, costs, or internal hostnames ever reach it, and all text is escaped.
 
+The page then keeps itself current in the browser: live.js (scripts/pages_live.mjs) polls
+GitHub's public API and patches the boards in place. It reads the owner, teams, and the
+marker and verdict patterns from a config block this script embeds, so both sides parse
+reviews the same way. The turnaround metrics only change when the workflow rebuilds.
+
 Turnaround covers the last 30 days against the 30 before, by when each sample ended (a
 review submitted or a PR merged inside the window). A PR's start is when it was opened,
 or its first ready_for_review event if it started as a draft. Reviews by bots and by the
@@ -18,6 +23,7 @@ JINGLES_TIMEZONE (default America/New_York).
 """
 
 import html
+import json
 import os
 import re
 import statistics
@@ -433,6 +439,10 @@ CI = {
 }
 
 
+def _iso(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's own format, so live.js can compare
+
+
 def _row(pr: PR, owner: str, teams: set[str], now: datetime) -> str:
     cls, label, detail = verdict(pr, owner)
     mine = {owner.lower(), *(f"@{t.split('/')[-1]}".lower() for t in teams)}
@@ -457,7 +467,11 @@ def _row(pr: PR, owner: str, teams: set[str], now: datetime) -> str:
         f'<div class="verdict"><span class="chip {cls}">{dot}{_e(label)}</span>{detail_html}</div>',
     ]
     inner = "".join(f"\n        {c}" for c in cells)
-    return f'      <div class="row" role="row">{inner}\n      </div>'
+    attrs = (
+        f'data-pr="{_e(pr.repo.lower())}#{pr.number}" data-created="{_iso(pr.created_at)}"'
+        f' data-updated="{_iso(pr.updated_at)}"'
+    )
+    return f'      <div class="row" role="row" {attrs}>{inner}\n      </div>'
 
 
 def _labeled(label: str, inner: str) -> str:
@@ -473,7 +487,7 @@ def _board(i: int, repo: str, prs: list[PR], owner: str, teams: set[str], now: d
         f'<span role="columnheader">{h}</span>'
         for h in ("Pull request", "Author", "Age", "Review requested", "CI", "Jingles review")
     )
-    return f"""  <section aria-labelledby="r{i}">
+    return f"""  <section aria-labelledby="r{i}" data-repo="{_e(repo.lower())}">
     <div class="repo-head">
       <h2 id="r{i}"><span class="org">{_e(org)} /</span> {_e(name)}</h2>
       <span class="repo-meta">{len(prs)} open</span>
@@ -531,6 +545,21 @@ def _repo_row(label: str, prs: list[PR], w: Windows, cls: str = "") -> str:
         f"<tr{attr}><td>{_e(label)}</td>{_cell(first)}{_cell(merge)}"
         f'<td class="r">{opened}</td><td class="r">{merged}</td></tr>'
     )
+
+
+def _config(repos: Iterable[str], owner: str, teams: set[str], now: datetime) -> str:
+    """JSON for live.js, safe inside a <script> element."""
+    config = {
+        "owner": owner,
+        "teams": sorted(teams),
+        "repos": list(repos),
+        "snapshot": _iso(now),
+        "marker": MARKER_RE.pattern,
+        "verdict": VERDICT_RE.pattern,
+        "verdicts": VERDICTS,
+        "ci": CI,
+    }
+    return json.dumps(config).replace("<", "\\u003c")
 
 
 def render(
@@ -591,10 +620,12 @@ def render(
         you=you,
         rows=table_rows,
         boards=boards,
+        config=_config(repos, owner, teams, now),
     )
 
 
 TEMPLATE = Path(__file__).with_name("pages_template.html")
+LIVE = Path(__file__).with_name("pages_live.mjs")
 
 
 def build(
@@ -627,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "index.html").write_text(page)
+    (out / "live.js").write_text(LIVE.read_text())
     print(f"wrote {out / 'index.html'}")
     return 0
 

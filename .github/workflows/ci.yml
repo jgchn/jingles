@@ -19,4 +19,6 @@ jobs:
           python-version: "3.12"
       # The deploy tests render the overlay with the runner's kubectl, client-side only.
       - run: make test
+      # The PR board's live layer, on the runner's preinstalled Node.
+      - run: make test-js
       - run: make lint
