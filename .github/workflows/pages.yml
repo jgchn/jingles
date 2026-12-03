@@ -30,10 +30,14 @@ jobs:
       - run: python scripts/build_pages.py _site
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          JINGLES_OWNER: jgchn
-          JINGLES_REPOS: inference-sim/inference-sim,inference-sim/accuracy-dashboard,inference-sim/blis-config-search
-          JINGLES_TEAMS: ""  # your teams as org/slug, comma-separated (membership isn't public)
-          JINGLES_TIMEZONE: America/New_York
+          # Repository variables (Settings, Secrets and variables, Actions, Variables), so a
+          # fork configures its own board without editing this file. Unset ones fall back to
+          # the script's defaults; JINGLES_TEAMS is your teams as org/slug, comma-separated,
+          # since team membership isn't public.
+          JINGLES_OWNER: ${{ vars.JINGLES_OWNER || github.repository_owner }}
+          JINGLES_REPOS: ${{ vars.JINGLES_REPOS }}
+          JINGLES_TEAMS: ${{ vars.JINGLES_TEAMS }}
+          JINGLES_TIMEZONE: ${{ vars.JINGLES_TIMEZONE }}
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site

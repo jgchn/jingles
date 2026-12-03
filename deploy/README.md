@@ -161,7 +161,16 @@ These were not testable off-cluster; check each on first deploy:
 
 ## 8. GitHub Pages (the public PR board)
 
-`.github/workflows/pages.yml` builds the board every 30 minutes (and from **Actions**, **Pages**, **Run workflow**) with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. The workflow's env lists the owner, repos, and time zone; set `JINGLES_TEAMS` to your teams (`org/slug`, comma-separated) so team review requests count toward your turnaround, since team membership isn't public. Coming from an older deploy, `oc delete route/jingles service/jingles-controller secret/jingles-oauth-proxy` removes what the overlay no longer manages.
+`.github/workflows/pages.yml` builds the board every 30 minutes (and from **Actions**, **Pages**, **Run workflow**) with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. Configure it with repository variables (**Settings**, **Secrets and variables**, **Actions**, **Variables**), so a fork gets its own board at `<owner>.github.io/<repo>` without editing the workflow:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `JINGLES_OWNER` | the repo's owner | Whose reviews and PRs the board follows |
+| `JINGLES_REPOS` | the three `inference-sim` repos | Watched repos, `org/name`, comma-separated |
+| `JINGLES_TEAMS` | none | Your teams, `org/slug`, comma-separated, so team review requests count toward your turnaround (team membership isn't public) |
+| `JINGLES_TIMEZONE` | `America/New_York` | Time zone for the "Updated" time |
+
+In a fork, also enable workflows once on the **Actions** tab, since GitHub keeps them off in new forks. Coming from an older deploy, `oc delete route/jingles service/jingles-controller secret/jingles-oauth-proxy` removes what the overlay no longer manages.
 
 ## Removing everything
 
