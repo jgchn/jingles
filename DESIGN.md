@@ -219,6 +219,8 @@ Team requests: the controller looks up my team memberships (`gh api user/teams`,
       DORMANT (no runs; wakes on any update)
 ```
 
+`VERDICT: WAITING_ON_CI` means the reviewer found nothing to fix and is only waiting for CI. It goes to WAITING on every PR (never to the fixer), and the reviewer runs once more when CI on that head finishes, so a green head gets its merge verdict and ready ping without a manual `/rereview`.
+
 ### 4.3 Change detection
 
 A PR is "changed" when any of these differ from the stored snapshot:
@@ -226,6 +228,7 @@ A PR is "changed" when any of these differ from the stored snapshot:
 - `headRefOid` (new commits)
 - a review or comment without an agent marker, newer than the last run (my own manual comments count)
 - PR state (closed, merged, reopened, draft toggled) or a new review request
+- CI finished (any result) on a head whose latest review said `WAITING_ON_CI`, once per head: the reviewer runs again to give its merge verdict, or on my PRs the fixer runs if CI failed
 - my PRs only: CI newly failed (a check run failed and every check on the head has finished, so all failures are known, their logs can be saved, and GitHub allows a re-run), or `mergeable` turning `CONFLICTING` (polled because the base branch can move while my PR sits still)
 
 No change, no Job.

@@ -48,6 +48,7 @@ DRAFT_TEXT = {
 }
 OUTCOME_TEXT = {
     Outcome.CONTINUE: "Continue",
+    Outcome.WAITING_ON_CI: "Waiting on CI",
     Outcome.READY: "Ready to merge",
     Outcome.REJECT: "Reject",
     Outcome.CLOSED: "Closed",

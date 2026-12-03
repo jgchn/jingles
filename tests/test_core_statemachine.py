@@ -334,6 +334,7 @@ def test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun(
     ("outcome", "expected"),
     [
         (Outcome.CONTINUE, PRState.WAITING),
+        (Outcome.WAITING_ON_CI, PRState.WAITING),
         (Outcome.READY, PRState.DONE),
         (Outcome.REJECT, PRState.DONE),
         (Outcome.CLOSED, PRState.DONE),
@@ -638,6 +639,50 @@ def test_ready_ping_right_after_review_when_green(conn, fixer_cfg, fake_launcher
     observe(conn, fixer_cfg, fake_launcher, mine(mergeable="MERGEABLE", checks=GREEN))
     finish(conn, fixer_cfg, fake_launcher, Outcome.READY, notify=pings.append)
     assert len(pings) == 1
+
+
+PENDING = (CheckRun("ci", "in_progress", None),)
+
+
+def test_waiting_on_ci_reruns_reviewer_once_when_ci_goes_green(
+    conn, fixer_cfg, fake_launcher
+) -> None:
+    """Issue #13: a review that only waited on CI skips the fixer, and CI finishing green
+    brings the reviewer back once for its merge verdict and the ready ping."""
+    pings: list[str] = []
+    snap = mine(mergeable="MERGEABLE", checks=PENDING)
+    observe(conn, fixer_cfg, fake_launcher, snap, notify=pings.append)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.WAITING_ON_CI, notify=pings.append)
+    assert state(conn) == PRState.WAITING and len(fake_launcher.requests) == 1
+    green = replace(snap, checks=GREEN)
+    assert observe(conn, fixer_cfg, fake_launcher, green, T2).state == PRState.REVIEWING
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, now=T2, notify=pings.append)
+    assert len(pings) == 1 and "Ready to merge" in pings[0]
+    # A flaky job re-run on the same head that ends green again posts nothing new.
+    later = T2 + timedelta(minutes=10)
+    observe(conn, fixer_cfg, fake_launcher, snap, later)
+    observe(conn, fixer_cfg, fake_launcher, green, later + timedelta(minutes=5))
+    assert len(fake_launcher.requests) == 2
+
+
+def test_waiting_on_ci_catches_ci_finishing_during_the_review(conn, cfg, fake_launcher) -> None:
+    observe(conn, cfg, fake_launcher, make_pr(checks=PENDING))
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), LATER)  # mid-run: only dirty
+    db.update_pr(conn, REPO, 1234, dirty=False)
+    finish(conn, cfg, fake_launcher, Outcome.WAITING_ON_CI)
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2)  # snapshot unchanged
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2 + timedelta(minutes=1))
+    assert len(fake_launcher.requests) == 2
+
+
+def test_waiting_on_ci_red_goes_to_the_fixer(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine(checks=PENDING))
+    finish(conn, fixer_cfg, fake_launcher, Outcome.WAITING_ON_CI)
+    red = mine(checks=(CheckRun("ci", "completed", "failure"),))
+    assert observe(conn, fixer_cfg, fake_launcher, red, T2).state == PRState.FIXING
+    assert kinds(fake_launcher)[1:] == [(RunKind.FIXER, Trigger.CI_FAILED)]
 
 
 def test_no_ready_ping_with_a_conflict_or_for_others(conn, fixer_cfg, fake_launcher) -> None:

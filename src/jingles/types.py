@@ -70,6 +70,7 @@ class Trigger(StrEnum):
     STATE_CHANGE = "state_change"  # reopened, draft toggled
     CI_FAILED = "ci_failed"
     CONFLICT = "conflict"
+    CI_FINISHED = "ci_finished"  # CI finished on a head the reviewer was waiting on
     FOLLOW_UP = "follow_up"  # reviewer -> fixer -> reviewer loop, or a dirty re-run
     MANUAL = "manual"  # /pr command or a /rereview comment on the control issue
 
@@ -79,6 +80,7 @@ class Outcome(StrEnum):
     READY = "READY"
     REJECT = "REJECT"
     CLOSED = "CLOSED"
+    WAITING_ON_CI = "WAITING_ON_CI"  # reviewer: nothing to fix, only CI is still running
     DONE = "DONE"
     BLOCKED = "BLOCKED"
 
@@ -99,13 +101,15 @@ class AlertKind(StrEnum):
 # The final line keyword and the outcomes each agent may emit.
 RESULT_KEYWORD: dict[RunKind, str] = {RunKind.REVIEWER: "VERDICT", RunKind.FIXER: "STATUS"}
 ALLOWED_OUTCOMES: dict[RunKind, frozenset[Outcome]] = {
-    RunKind.REVIEWER: frozenset({Outcome.CONTINUE, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}),
+    RunKind.REVIEWER: frozenset(
+        {Outcome.CONTINUE, Outcome.WAITING_ON_CI, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}
+    ),
     RunKind.FIXER: frozenset({Outcome.CONTINUE, Outcome.DONE, Outcome.BLOCKED}),
 }
 
 AGENT_MARKERS = ("<!-- pr-reviewer", "<!-- pr-fixer")
 _MARKER_RE = re.compile(r"\s*<!-- pr-(?:reviewer|fixer)\b[^>]*-->\s*")
-_RESULT_RE = re.compile(r"^(VERDICT|STATUS):\s*([A-Z]+)\b\s*(?:\((.*)\))?")
+_RESULT_RE = re.compile(r"^(VERDICT|STATUS):\s*([A-Z_]+)\b\s*(?:\((.*)\))?")
 
 
 def is_agent_comment(body: str | None, author: str | None, owner: str) -> bool:

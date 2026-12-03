@@ -48,11 +48,13 @@ DEFAULT_REPOS = (
 )
 MARKER_RE = re.compile(r"<!-- pr-reviewer sha=\S+ draft=\d+ -->")
 VERDICT_RE = re.compile(
-    r"\*\*Verdict:\*\*\s*(Continue|Ready to merge|Recommend rejecting)\b\s*(?:\((.*)\))?"
+    r"\*\*Verdict:\*\*\s*(Continue|Waiting on CI|Ready to merge|Recommend rejecting)\b"
+    r"\s*(?:\((.*)\))?"
 )
 VERDICTS = {  # verdict text -> (chip class, chip label)
     "Ready to merge": ("v-ready", "Ready to merge"),
     "Continue": ("v-cont", "Changes needed"),
+    "Waiting on CI": ("v-cont", "Waiting on CI"),
     "Recommend rejecting": ("v-reject", "Recommend rejecting"),
 }
 

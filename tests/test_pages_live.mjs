@@ -25,10 +25,11 @@ const cfg = compile({
   repos: ["inference-sim/inference-sim"],
   snapshot: "2026-12-02T13:00:00Z",
   marker: String.raw`<!-- pr-reviewer sha=\S+ draft=\d+ -->`,
-  verdict: String.raw`\*\*Verdict:\*\*\s*(Continue|Ready to merge|Recommend rejecting)\b\s*(?:\((.*)\))?`,
+  verdict: String.raw`\*\*Verdict:\*\*\s*(Continue|Waiting on CI|Ready to merge|Recommend rejecting)\b\s*(?:\((.*)\))?`,
   verdicts: {
     "Ready to merge": ["v-ready", "Ready to merge"],
     Continue: ["v-cont", "Changes needed"],
+    "Waiting on CI": ["v-cont", "Waiting on CI"],
     "Recommend rejecting": ["v-reject", "Recommend rejecting"],
   },
   ci: {

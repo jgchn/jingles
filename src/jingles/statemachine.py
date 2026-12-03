@@ -111,6 +111,7 @@ def detect_changes(
     - STATE_CHANGE: reopened or draft toggled
     - REVIEW_REQUESTED: a new or repeated request for me or one of my_teams
     - my PRs only: CI_FAILED (checks newly failure), CONFLICT (mergeable newly CONFLICTING)
+    CI_FINISHED needs the db, so observe adds it (_claim_ci_finished).
     """
     if prev is None:
         return [Trigger.NEW_PR]
@@ -182,6 +183,8 @@ def _observe(
         triggers.append(Trigger.REVIEW_REQUESTED)  # e.g. a team request seen after a refresh
 
     rec = _record_from_snapshot(prev, snap, now)
+    if _claim_ci_finished(conn, rec):
+        triggers.append(Trigger.CI_FINISHED)
     rec = replace(
         rec,
         review_requested_ever=requested_before or source is not None,
@@ -206,7 +209,8 @@ def on_run_finished(
     """Transition after a run (4.2). Called by the launcher after db.finish_run (and, for a
     fixer, after its work was pushed and posted).
 
-    Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; READY/REJECT/CLOSED -> DONE.
+    Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; WAITING_ON_CI -> WAITING
+    (observe wakes the reviewer once CI finishes); READY/REJECT/CLOSED -> DONE.
     Fixer: CONTINUE -> REVIEWING (enqueue FOLLOW_UP reviewer); DONE -> DONE; BLOCKED -> BLOCKED.
     Fixer runs increment round_count; past fixer.max_rounds -> BLOCKED.
     Failed run (result.ok False): state unchanged. If the PR is dirty, clear it and
@@ -399,6 +403,8 @@ def _next_state(
         return pr.state, None
     out = result.outcome
     if kind == RunKind.REVIEWER:
+        if out == Outcome.WAITING_ON_CI:
+            return PRState.WAITING, None
         if out != Outcome.CONTINUE:
             return PRState.DONE, None
         if not (cfg.is_mine(pr.author) and cfg.fixer_enabled_for(pr.author)):
@@ -411,6 +417,27 @@ def _next_state(
     if out == Outcome.BLOCKED or rounds >= cfg.fixer.max_rounds:
         return PRState.BLOCKED, None
     return PRState.REVIEWING, RunKind.REVIEWER
+
+
+def _latest_review(conn: sqlite3.Connection, pr: PRRecord) -> RunRecord | None:
+    done = db.list_runs(conn, pr.repo, pr.number, [RunStatus.SUCCEEDED], limit=20)
+    return next((r for r in done if r.kind == RunKind.REVIEWER), None)
+
+
+def _claim_ci_finished(conn: sqlite3.Connection, pr: PRRecord) -> bool:
+    """True, once per head, when the latest review of this head said WAITING_ON_CI and CI
+    has since finished. Checked on every poll rather than on the pending-to-done change,
+    so CI that finishes while that review is still running isn't missed."""
+    if pr.state not in (PRState.WAITING, PRState.DORMANT) or pr.checks_state == "pending":
+        return False
+    review = _latest_review(conn, pr)
+    if review is None or review.outcome != Outcome.WAITING_ON_CI or review.head_sha != pr.head_sha:
+        return False
+    key = f"ci_finished:{pr.repo}#{pr.number}"
+    if db.get_kv(conn, key) == pr.head_sha:
+        return False
+    db.set_kv(conn, key, pr.head_sha)
+    return True
 
 
 def _link(pr: PRRecord) -> str:
@@ -428,8 +455,7 @@ def _ping_ready(
         return
     if pr.mergeable != "MERGEABLE":
         return
-    done = db.list_runs(conn, pr.repo, pr.number, [RunStatus.SUCCEEDED], limit=20)
-    review = next((r for r in done if r.kind == RunKind.REVIEWER), None)
+    review = _latest_review(conn, pr)
     if review is None or review.outcome != Outcome.READY or review.head_sha != pr.head_sha:
         return
     key = db.ping_kv_key("ready", pr.repo, pr.number)
