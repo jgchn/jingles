@@ -26,6 +26,11 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: jingles:check
+          # Layers cached in GitHub Actions between runs (mode=max keeps the go and node
+          # stages too). A branch reads its own cache and main's; main never reads a
+          # branch's, so what main pushes is never built from a PR's layers.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Check the image as the cluster runs it
         run: scripts/image-check.sh jingles:check
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -41,6 +46,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          cache-from: type=gha
           tags: |
             ghcr.io/jgchn/jingles:${{ github.sha }}
             ghcr.io/jgchn/jingles:main
