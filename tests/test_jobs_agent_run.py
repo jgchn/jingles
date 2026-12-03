@@ -107,6 +107,7 @@ def test_render_settings(cfg: Config, tmp_path: Path) -> None:
     assert settings["model"] == "m"
     assert settings["env"] == {"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}
     assert settings["modelSettings"] == {"m": {"autoCompactWindow": "auto"}}
+    assert settings["attribution"] == {"commit": "Assisted-by: Claude Code", "pr": ""}
     perms = settings["permissions"]
     assert perms["defaultMode"] == "dontAsk"
     assert perms["disableBypassPermissionsMode"] == "disable"

@@ -120,9 +120,12 @@ Inside the agent Job, the controller renders a `settings.json` from the config, 
 {
   "model": "claude-opus-5-5",
   "env": { "CLAUDE_CODE_DISABLE_1M_CONTEXT": "1" },
-  "modelSettings": { "claude-opus-5-5": { "autoCompactWindow": "auto" } }
+  "modelSettings": { "claude-opus-5-5": { "autoCompactWindow": "auto" } },
+  "attribution": { "commit": "Assisted-by: Claude Code", "pr": "" }
 }
 ```
+
+The `attribution` replaces Claude Code's default `Co-Authored-By: Claude` trailer on the fixer's commits, which inference-sim's prcheck rejects (X20), with the one `Assisted-by` line it asks for.
 
 and sets:
 
