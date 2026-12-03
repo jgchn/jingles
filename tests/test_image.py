@@ -105,10 +105,14 @@ def test_deps_prefetch_with_real_npm_and_go(cfg, run, unowned, tmp_path) -> None
     )
     scratch = tmp_path / "scratch"
     scratch.mkdir()
+    # The Job's scratch mount moves to this test's dir; the run cache (under the cfg's
+    # data_dir, which is itself in /tmp here) stays where the test looks for it.
+    data_dir = str(cfg.cluster.data_dir)
     remap = {
-        k: v.replace(sandbox_api.SCRATCH, str(scratch), 1)
+        k: str(scratch) + v[len(sandbox_api.SCRATCH) :]
         for k, v in _env(deps).items()
-        if v.startswith(sandbox_api.SCRATCH)
+        if (v == sandbox_api.SCRATCH or v.startswith(sandbox_api.SCRATCH + "/"))
+        and not v.startswith(data_dir)
     }
     proc = _run(deps, remap, cwd=unowned)
     assert proc.returncode == 0, proc.stdout + proc.stderr
