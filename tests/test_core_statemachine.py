@@ -677,6 +677,18 @@ def test_waiting_on_ci_catches_ci_finishing_during_the_review(conn, cfg, fake_la
     assert len(fake_launcher.requests) == 2
 
 
+def test_waiting_on_ci_claim_survives_a_snooze(conn, cfg, fake_launcher) -> None:
+    observe(conn, cfg, fake_launcher, make_pr(checks=PENDING))
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), LATER)  # mid-run: only dirty
+    db.update_pr(conn, REPO, 1234, dirty=False)
+    finish(conn, cfg, fake_launcher, Outcome.WAITING_ON_CI)
+    db.update_pr(conn, REPO, 1234, snoozed_until=T2 + timedelta(hours=1))
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2)  # snoozed, unchanged
+    assert len(fake_launcher.requests) == 1
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2 + timedelta(hours=2))
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
 def test_waiting_on_ci_red_goes_to_the_fixer(conn, fixer_cfg, fake_launcher) -> None:
     observe(conn, fixer_cfg, fake_launcher, mine(checks=PENDING))
     finish(conn, fixer_cfg, fake_launcher, Outcome.WAITING_ON_CI)

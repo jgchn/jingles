@@ -183,7 +183,7 @@ def _observe(
         triggers.append(Trigger.REVIEW_REQUESTED)  # e.g. a team request seen after a refresh
 
     rec = _record_from_snapshot(prev, snap, now)
-    if _claim_ci_finished(conn, rec):
+    if _claim_ci_finished(conn, rec, now):
         triggers.append(Trigger.CI_FINISHED)
     rec = replace(
         rec,
@@ -356,7 +356,7 @@ def _apply_triggers(
         return replace(rec, state=PRState.WAITING) if newly_tracked else rec
 
     launcher.enqueue(_request(cfg, rec, kind, _primary(cfg, snap.author, kind, triggers)))
-    if state in _FINISHED and any(t not in _FIXER_ONLY for t in triggers):
+    if state in _FINISHED and any(t not in _FIXER_ONLY | {Trigger.CI_FINISHED} for t in triggers):
         # A person woke the loop up (CI or a conflict alone doesn't): a fresh set of rounds.
         rec = replace(rec, round_count=0)
     return replace(rec, state=PRState.FIXING if kind == RunKind.FIXER else PRState.REVIEWING)
@@ -424,16 +424,19 @@ def _latest_review(conn: sqlite3.Connection, pr: PRRecord) -> RunRecord | None:
     return next((r for r in done if r.kind == RunKind.REVIEWER), None)
 
 
-def _claim_ci_finished(conn: sqlite3.Connection, pr: PRRecord) -> bool:
+def _claim_ci_finished(conn: sqlite3.Connection, pr: PRRecord, now: datetime) -> bool:
     """True, once per head, when the latest review of this head said WAITING_ON_CI and CI
     has since finished. Checked on every poll rather than on the pending-to-done change,
-    so CI that finishes while that review is still running isn't missed."""
+    so CI that finishes while that review is still running isn't missed. Not claimed while
+    snoozed, since an unchanged snoozed PR doesn't enqueue and the claim would be lost."""
     if pr.state not in (PRState.WAITING, PRState.DORMANT) or pr.checks_state == "pending":
+        return False
+    if pr.snoozed_until is not None and pr.snoozed_until > now:
         return False
     review = _latest_review(conn, pr)
     if review is None or review.outcome != Outcome.WAITING_ON_CI or review.head_sha != pr.head_sha:
         return False
-    key = f"ci_finished:{pr.repo}#{pr.number}"
+    key = db.ci_finished_kv_key(pr.repo, pr.number)
     if db.get_kv(conn, key) == pr.head_sha:
         return False
     db.set_kv(conn, key, pr.head_sha)
