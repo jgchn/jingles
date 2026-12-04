@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-js lint fmt clean deploy-config go-test go-vet go-fmt-check
+.PHONY: venv test test-agents test-js lint fmt clean deploy-config go-test go-vet go-fmt-check
 
 venv: $(STAMP)
 
@@ -14,6 +14,11 @@ $(STAMP): pyproject.toml
 
 test: venv
 	$(PY) -m pytest
+
+# The script agents' code files in config/agents/ (assigner.py, ci_approver.py). They use
+# only the standard library, so their tests skip the jingles package's conftest.
+test-agents: venv
+	$(PY) -m pytest tests/agents --confcutdir=tests/agents
 
 # The Pages board's live layer (scripts/pages_live.mjs), on the system's Node.
 test-js:
