@@ -217,7 +217,7 @@ def test_a_bot_approval_does_not_cover_it(run):
 def test_a_bigger_owner_reviewing_covers_it(run):
     bobs = "package sim\n\nfunc Other() int {\n\tx := 2\n\treturn x * 3\n}\n"
     run.mirror.commit({"sched.go": bobs}, "Bob", BOB)  # 3 of the 5 lines it removes are bob's
-    run.proxy.state[""] = {"emails": {BOB: "bob"}}  # cached by an earlier run
+    run.proxy.keys["commit_emails"] = {BOB: "bob"}  # cached by an earlier run, on any PR
     publish(run, {"sched.go": "package sim\n"}, requested_reviewers=[{"login": "bob"}])
 
     assert decide(run)[1]["reason"] == "Already covered by bob."
@@ -291,7 +291,7 @@ def test_codeowners_and_past_reviews_are_evidence(run):
 
     assert rec["evidence"]["codeowners"] == ["notes.txt"]
     assert rec["evidence"]["past_reviews"] == [41]
-    assert run.proxy.state[""]["reviewed"]["numbers"] == [41, 99, 100]  # cached for a day
+    assert run.proxy.keys[f"reviewed:{REPO}"]["numbers"] == [41, 99, 100]  # cached for a day
 
 
 def test_commit_emails_resolve_once_through_the_api_and_are_kept(run):
@@ -302,7 +302,9 @@ def test_commit_emails_resolve_once_through_the_api_and_are_kept(run):
     _, rec = decide(run, SKIP)
 
     assert rec["evidence"]["lines_i_wrote"]["mine"] == 1
-    assert run.proxy.state[""]["emails"] == {"j@corp.com": OWNER, ALICE: ""}  # "": no account
+    # Kept across PRs, as today's commit_emails; "": no account.
+    assert run.proxy.keys["commit_emails"] == {"j@corp.com": OWNER, ALICE: ""}
+    assert "" not in run.proxy.state
     lookups = [c for c in run.proxy.calls if "/commits/" in c]
     assert len(lookups) == 2  # each email once, mine by noreply address without a call
 
@@ -314,7 +316,7 @@ def test_an_email_github_cant_resolve_is_tried_once_per_decision(run):
     decide(run)
 
     assert len([c for c in run.proxy.calls if "/commits/" in c]) == 1
-    assert ALICE not in run.proxy.state.get("", {}).get("emails", {})  # another commit may resolve
+    assert ALICE not in run.proxy.keys.get("commit_emails", {})  # another commit may resolve
 
 
 def test_no_rule_skip_when_the_lookup_budget_runs_out(run, monkeypatch):

@@ -464,3 +464,38 @@ func TestState(t *testing.T) {
 		t.Errorf("claude agent: %d %s", res.status, res.body)
 	}
 }
+
+func TestKeyedState(t *testing.T) {
+	h := newHarness(t)
+	token, _ := h.newRun("pr-assigner")
+	if res := h.do(token, "GET", core.ProxyStatePath+"?key=emails", nil); res.status != 404 {
+		t.Errorf("empty: %d %s", res.status, res.body)
+	}
+	res := h.do(token, "PUT", core.ProxyStatePath, map[string]any{"key": "emails", "value": map[string]any{"a@b.c": "alice"}})
+	if res.status != 200 {
+		t.Fatalf("put: %d %s", res.status, res.body)
+	}
+	// Another subject's run of the same agent reads it: the record spans subjects.
+	h.snaps.snap = &core.PR{Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
+	other, _ := h.newRun("pr-assigner")
+	res = h.do(other, "GET", core.ProxyStatePath+"?key=emails", nil)
+	var rec core.StateRecord
+	if res.status != 200 || json.Unmarshal(res.body, &rec) != nil || rec.Key != "emails" || rec.Value["a@b.c"] != "alice" {
+		t.Errorf("get: %d %s", res.status, res.body)
+	}
+	if res := h.do(other, "GET", core.ProxyStatePath+"?head="+head, nil); res.status != 404 {
+		t.Errorf("a keyed record leaked into the subject's: %d %s", res.status, res.body)
+	}
+	for name, body := range map[string]map[string]any{
+		"bad key":      {"key": "a b", "value": map[string]any{}},
+		"with a head":  {"key": "emails", "head": head, "value": map[string]any{}},
+		"with subject": {"key": "emails", "subject": map[string]any{"Repo": repo, "Number": 7}, "value": map[string]any{}},
+	} {
+		if res := h.do(other, "PUT", core.ProxyStatePath, body); res.status != 403 {
+			t.Errorf("%s: %d %s", name, res.status, res.body)
+		}
+	}
+	if res := h.do(other, "GET", core.ProxyStatePath+"?key=emails&head="+head, nil); res.status != 403 {
+		t.Errorf("key and head: %d %s", res.status, res.body)
+	}
+}

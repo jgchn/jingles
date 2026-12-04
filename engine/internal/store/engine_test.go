@@ -116,3 +116,24 @@ func TestFailedRunsSince(t *testing.T) {
 		t.Errorf("FailedRunsSince = %v, %v", got, err)
 	}
 }
+
+func TestScriptKeys(t *testing.T) {
+	s, _ := open(t)
+	if _, _, err := s.GetScriptKey(ctx, "pr-assigner", "emails"); err != ErrNotFound {
+		t.Fatalf("unset key: %v", err)
+	}
+	for i, v := range []string{`{"a":1}`, `{"a":2}`} {
+		if err := s.PutScriptKey(ctx, "pr-assigner", "emails", []byte(v), t0.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, at, err := s.GetScriptKey(ctx, "pr-assigner", "emails"); err != nil || string(v) != `{"a":2}` || !at.Equal(t0.Add(time.Minute)) {
+		t.Errorf("GetScriptKey = %s %v %v", v, at, err)
+	}
+	if _, _, err := s.GetScriptKey(ctx, "pr-ci-approver", "emails"); err != ErrNotFound {
+		t.Errorf("another agent's key: %v", err)
+	}
+	if err := s.PutScriptKey(ctx, "pr-assigner", "x", []byte("{"), t0); err == nil {
+		t.Error("stored invalid JSON")
+	}
+}

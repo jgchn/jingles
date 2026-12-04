@@ -74,6 +74,7 @@ class FakeProxy:
     accounts: dict[str, str] = field(default_factory=dict)  # login -> created_at
     runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # head -> runs
     state: dict[str, dict[str, Any]] = field(default_factory=dict)  # head -> value
+    keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # keyed records, across PRs
     request_error: tuple[int, dict[str, Any]] | None = None
     approve_error: tuple[int, dict[str, Any]] | None = None
     heads: list[str] = field(default_factory=list)  # PR heads to answer in turn, if set
@@ -174,12 +175,16 @@ class FakeProxy:
 
     def _state(self, method: str, query: dict[str, str], body: Any):
         if method == "GET":
-            head = query.get("head", "")
-            if head not in self.state:
-                return 404, {"refused": "no state for this subject at this head"}, {}
-            return 200, {"head": head, "value": self.state[head], "at": "2026-12-04T00:00:00Z"}, {}
-        assert set(body) == {"head", "value"}, body
-        self.state[body["head"]] = json.loads(json.dumps(body["value"]))
+            assert len(query) <= 1, query  # a head or a key, never both
+            records, name = (
+                (self.keys, query["key"]) if "key" in query else (self.state, query.get("head", ""))
+            )
+            if name not in records:
+                return 404, {"refused": "no such state"}, {}
+            return 200, {**query, "value": records[name], "at": "2026-12-04T00:00:00Z"}, {}
+        assert set(body) in ({"head", "value"}, {"key", "value"}), body
+        records, name = (self.keys, body["key"]) if "key" in body else (self.state, body["head"])
+        records[name] = json.loads(json.dumps(body["value"]))
         return 200, body, {}
 
     def wrote(self) -> list[str]:

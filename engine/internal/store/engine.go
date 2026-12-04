@@ -34,6 +34,17 @@ CREATE TABLE pending_pings (
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (agent, repo, number)
 );
+`,
+		// 4: script agents' records that span subjects, by a name of their own (the
+		// assigner's commit email cache, the CI approver's approvals per author).
+		`
+CREATE TABLE script_keys (
+	agent      TEXT    NOT NULL,
+	key        TEXT    NOT NULL,
+	value      TEXT    NOT NULL, -- JSON
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (agent, key)
+);
 `)
 }
 

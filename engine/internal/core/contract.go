@@ -15,7 +15,9 @@ const (
 	ProxyGraphQLPath = "/github/graphql"
 	// ProxyPushPath asks for the built-in push of the run's bundle (PushRequest).
 	ProxyPushPath = "/builtin/push"
-	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord).
+	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord):
+	// GET ?head=<sha> for the run's subject at a head, or ?key=<name> for a record
+	// of the agent's own that spans subjects.
 	ProxyStatePath = "/state"
 )
 
@@ -46,11 +48,13 @@ type PushResult struct {
 	Branch string `json:"branch"`
 }
 
-// StateRecord is one script-agent decision, keyed by agent (from the run token),
-// subject, and head.
+// StateRecord is one script-agent record, always the run token's agent's: a
+// decision keyed by subject and head, or, with Key, a record keyed by that name
+// alone, for what spans subjects (a cache, what happened before for an author).
 type StateRecord struct {
 	Subject SubjectKey     `json:"subject"`
 	Head    string         `json:"head,omitempty"`
+	Key     string         `json:"key,omitempty"`
 	Value   map[string]any `json:"value"`
 	At      time.Time      `json:"at"`
 }

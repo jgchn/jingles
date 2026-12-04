@@ -5,7 +5,7 @@ against fake api-proxy and LLM servers and a real git repo as the mirror."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from script_fakes import OWNER, Run, config_yaml, load_script, pr_json
+from script_fakes import OWNER, REPO, Run, config_yaml, load_script, pr_json
 
 cia = load_script("ci_approver.py")
 
@@ -204,6 +204,48 @@ def test_a_new_account_that_contributed_goes_to_the_model(run):
     run.proxy.accounts["alice"] = _created(3)
     publish(run, {"route.go": ROUTER.replace("return n", "return 3")})  # CONTRIBUTOR
     assert decide(run, SAFE)[1]["decided_by"] == "llm"
+
+
+def test_ci_approved_on_another_of_the_authors_prs_counts(run):
+    run.proxy.keys["ci_approved:alice"] = {
+        "repo": REPO,
+        "number": 3,
+        "head": "a" * 40,
+        "by": "auto",
+    }
+    run.proxy.accounts["alice"] = _created(3)
+    publish(
+        run,
+        {"route.go": ROUTER.replace("return n", "return 3")},
+        author_association="FIRST_TIME_CONTRIBUTOR",
+    )
+
+    _, rec = decide(run, SAFE)
+
+    assert rec["decided_by"] == "llm" and rec["evidence"]["author"]["ci_approved_before"] is True
+
+
+def test_an_approval_is_remembered_for_the_authors_next_prs(run):
+    run.config(AUTO)
+    head = publish(run, {"route.go": ROUTER.replace("return n", "return n + 1")})
+
+    decide(run, SAFE)
+
+    assert run.proxy.keys["ci_approved:alice"] == {
+        "repo": REPO, "number": 7, "head": head, "by": "auto"
+    }  # fmt: skip
+
+
+def test_runs_i_approved_on_github_are_recorded_when_they_leave_the_hold(run):
+    head = publish(run, {"route.go": ROUTER.replace("return n", "return n + 1")})
+    decide(run, SAFE)  # suggest mode: I approve on GitHub
+    for r in run.proxy.runs[head]:
+        r.update(status="queued", conclusion=None)
+
+    line, rec = decide(run)
+
+    assert line == "CI_APPROVER: NOT_CANDIDATE (Its CI was approved on GitHub.)"
+    assert rec["approved_by"] == "other" and run.proxy.keys["ci_approved:alice"]["by"] == "other"
 
 
 def test_docs_only_are_approved_without_the_model(run):

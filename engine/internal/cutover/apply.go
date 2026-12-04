@@ -22,11 +22,18 @@ type Result struct {
 // Apply writes the plan into the Go store without undoing anything the Go
 // controller has done since: a record or seed already there is kept, and a
 // head-less record only gains the keys, map entries, and list items it lacks. So
-// running it again changes nothing. log hears one line per write.
+// running it again changes nothing. A keyed record merges the same way. log hears
+// one line per write.
 func Apply(ctx context.Context, st *store.Store, p *Plan, now time.Time, log io.Writer) (Result, error) {
 	var r Result
 	for _, rec := range p.Records {
-		old, err := st.GetScriptState(ctx, rec.Agent, rec.Subject, rec.Head)
+		var old []byte
+		var err error
+		if rec.Key != "" {
+			old, _, err = st.GetScriptKey(ctx, rec.Agent, rec.Key)
+		} else {
+			old, err = st.GetScriptState(ctx, rec.Agent, rec.Subject, rec.Head)
+		}
 		value := rec.Value
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -39,7 +46,7 @@ func Apply(ctx context.Context, st *store.Store, p *Plan, now time.Time, log io.
 		default:
 			var cur map[string]any
 			if err := json.Unmarshal(old, &cur); err != nil || cur == nil {
-				return r, fmt.Errorf("%s %s: the stored head-less record is not a JSON object", rec.Agent, rec.Subject)
+				return r, fmt.Errorf("%s: the stored record is not a JSON object", describe(rec))
 			}
 			if value = merge(cur, rec.Value); reflect.DeepEqual(value, cur) {
 				r.Kept++
@@ -51,7 +58,12 @@ func Apply(ctx context.Context, st *store.Store, p *Plan, now time.Time, log io.
 		if err != nil {
 			return r, err
 		}
-		if err := st.PutScriptState(ctx, rec.Agent, rec.Subject, rec.Head, b, now); err != nil {
+		if rec.Key != "" {
+			err = st.PutScriptKey(ctx, rec.Agent, rec.Key, b, now)
+		} else {
+			err = st.PutScriptState(ctx, rec.Agent, rec.Subject, rec.Head, b, now)
+		}
+		if err != nil {
 			return r, err
 		}
 		fmt.Fprintf(log, "wrote %s\n", describe(rec))
@@ -121,6 +133,9 @@ func merge(cur, add map[string]any) map[string]any {
 }
 
 func describe(r Record) string {
+	if r.Key != "" {
+		return fmt.Sprintf("%s state %s", r.Agent, r.Key)
+	}
 	if r.Head == "" {
 		return fmt.Sprintf("%s state for %s (head-less)", r.Agent, r.Subject)
 	}

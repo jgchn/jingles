@@ -105,6 +105,20 @@ func pythonDB(t *testing.T) string {
 	return path
 }
 
+// keyed is the agent's keyed record.
+func keyed(t *testing.T, st *store.Store, agent, key string) map[string]any {
+	t.Helper()
+	b, _, err := st.GetScriptKey(context.Background(), agent, key)
+	if err != nil {
+		t.Fatalf("%s %s: %v", agent, key, err)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func value(t *testing.T, st *store.Store, agent string, key core.SubjectKey, head string) map[string]any {
 	t.Helper()
 	b, err := st.GetScriptState(context.Background(), agent, key, head)
@@ -145,10 +159,10 @@ func TestReadPython(t *testing.T) {
 	if !reflect.DeepEqual(p.Seeds, want) {
 		t.Errorf("seeds = %v, want %v", p.Seeds, want)
 	}
-	// Two assigner heads of #10, one of #11, the email cache for open #10; three CI
-	// approver heads and two head-less indexes.
-	if len(p.Records) != 3+1+3+2 {
-		t.Errorf("%d records, want 9", len(p.Records))
+	// Two assigner heads of #10, one of #11, and the email cache; three CI approver
+	// heads, two head-less indexes, and the approvals of bob and eve.
+	if len(p.Records) != 3+1+3+2+2 {
+		t.Errorf("%d records, want 11", len(p.Records))
 	}
 }
 
@@ -180,7 +194,7 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Written: 9, Seeded: 4}); res != want {
+	if want := (Result{Written: 11, Seeded: 4}); res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
 
@@ -201,11 +215,11 @@ func TestApply(t *testing.T) {
 		t.Errorf("assigner #11 = %v, want ERROR", v)
 	}
 	emails := map[string]any{"alice@example.com": "alice", "nobody@example.com": ""}
-	if v := value(t, st, Assigner, pr(10), ""); !reflect.DeepEqual(v["emails"], emails) {
-		t.Errorf("assigner #10 head-less = %v, want the lowercased email cache", v)
+	if v := keyed(t, st, Assigner, EmailsKey); !reflect.DeepEqual(v, emails) {
+		t.Errorf("assigner email cache = %v, want the lowercased one", v)
 	}
-	if _, err := st.GetScriptState(ctx, Assigner, pr(11), ""); err == nil {
-		t.Error("closed #11 got the email cache")
+	if _, err := st.GetScriptState(ctx, Assigner, pr(10), ""); err == nil {
+		t.Error("a PR got a copy of the email cache")
 	}
 
 	// Keyed and shaped as config/agents/ci_approver.py writes them.
@@ -225,6 +239,14 @@ func TestApply(t *testing.T) {
 	if v := value(t, st, CIApprover, pr(20), ""); !reflect.DeepEqual(v["heads"], []any{headD, headE}) {
 		t.Errorf("CI approver #20 heads = %v", v["heads"])
 	}
+	// Approvals per author, for their later PRs.
+	if v := keyed(t, st, CIApprover, ApprovedKeyOf+"bob"); !reflect.DeepEqual(v, asJSON(t, map[string]any{
+		"repo": repo, "number": 20, "head": headE, "by": "me"})) {
+		t.Errorf("bob's approval = %v", v)
+	}
+	if v := keyed(t, st, CIApprover, ApprovedKeyOf+"eve"); v["by"] != "auto" {
+		t.Errorf("eve's approval = %v", v)
+	}
 
 	// Seeds: the engine's first look is still first sight, at the imported head.
 	a, err := st.GetAgentSubject(ctx, CIApprover, pr(20))
@@ -243,7 +265,7 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Kept: 9, SeedsKept: 4}); res != want {
+	if want := (Result{Kept: 11, SeedsKept: 4}); res != want {
 		t.Errorf("second run = %+v, want %+v", res, want)
 	}
 }
@@ -268,7 +290,9 @@ func TestApplyKeepsGoState(t *testing.T) {
 	}
 	put(CIApprover, pr(20), headD, `{"end": "APPROVED", "approved_by": "other"}`)
 	put(CIApprover, pr(20), "", `{"heads": ["`+headG+`", "`+headD+`"]}`)
-	put(Assigner, pr(10), "", `{"emails": {"alice@example.com": "alice2"}, "reviewed": {"numbers": [3]}}`)
+	if err := st.PutScriptKey(ctx, Assigner, EmailsKey, json.RawMessage(`{"alice@example.com": "alice2"}`), t0); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.PutAgentSubject(ctx, &store.AgentSubject{Agent: Assigner, Subject: pr(10), LastHead: headG, FirstSeen: t0}); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +301,7 @@ func TestApplyKeepsGoState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Written: 6, Merged: 2, Kept: 1, Seeded: 3, SeedsKept: 1}); res != want {
+	if want := (Result{Written: 8, Merged: 2, Kept: 1, Seeded: 3, SeedsKept: 1}); res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
 	if v := value(t, st, CIApprover, pr(20), headD); v["approved_by"] != "other" {
@@ -286,10 +310,9 @@ func TestApplyKeepsGoState(t *testing.T) {
 	if v := value(t, st, CIApprover, pr(20), ""); !reflect.DeepEqual(v["heads"], []any{headE, headG, headD}) {
 		t.Errorf("heads = %v, want the imported one first, then the Go ones", v["heads"])
 	}
-	v := value(t, st, Assigner, pr(10), "")
 	want := map[string]any{"alice@example.com": "alice2", "nobody@example.com": ""}
-	if !reflect.DeepEqual(v["emails"], want) || v["reviewed"] == nil {
-		t.Errorf("assigner head-less = %v", v)
+	if v := keyed(t, st, Assigner, EmailsKey); !reflect.DeepEqual(v, want) {
+		t.Errorf("assigner email cache = %v", v)
 	}
 	if a, _ := st.GetAgentSubject(ctx, Assigner, pr(10)); a.LastHead != headG {
 		t.Errorf("last_head = %s, want the Go one kept", a.LastHead)

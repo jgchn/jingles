@@ -26,14 +26,23 @@ const (
 )
 
 // Record is one script state record to write: the agent's value for a subject at
-// a head, or with Head "" the subject's head-less record (the assigner's email
-// cache, the CI approver's list of decided heads).
+// a head, with Head "" the subject's head-less record (the CI approver's list of
+// decided heads), or with Key the agent's keyed record, which spans subjects (the
+// assigner's email cache, the CI approver's approvals per author).
 type Record struct {
 	Agent   string
 	Subject core.SubjectKey
 	Head    string
+	Key     string
 	Value   map[string]any
 }
+
+// The scripts' keyed records: config/agents/assigner.py's EMAILS_KEY and
+// ci_approver.py's author_key.
+const (
+	EmailsKey     = "commit_emails"
+	ApprovedKeyOf = "ci_approved:"
+)
 
 // Seed is the head of an agent's newest decision on a subject. The engine
 // derives last_head at first sight only from marked reviews, which script agents
@@ -156,8 +165,8 @@ func (d *decisions) records(agent string, newest map[core.SubjectKey]string) ([]
 var assignerEnds = map[string]string{"assign": "ASSIGN", "skip": "SKIP", "error": "ERROR"}
 
 // readAssignments maps each assignments row to the record assigner.py writes for a
-// head, and gives every open PR the commit email cache the Python assigner kept
-// globally, as its head-less record's emails.
+// head, and the commit email cache the Python assigner kept globally to its keyed
+// record.
 func (p *Plan) readAssignments(ctx context.Context, db *sql.DB, hasEmails bool) error {
 	rows, err := db.QueryContext(ctx, `SELECT repo, number, head_sha, decision, decided_by, reason,
 		evidence_json, decided_at, requested_at IS NOT NULL FROM assignments ORDER BY id`)
@@ -202,13 +211,7 @@ func (p *Plan) readAssignments(ctx context.Context, db *sql.DB, hasEmails bool) 
 	if err != nil || len(emails) == 0 {
 		return err
 	}
-	open, err := openPRs(ctx, db)
-	if err != nil {
-		return err
-	}
-	for _, key := range open {
-		p.Records = append(p.Records, Record{Agent: Assigner, Subject: key, Value: map[string]any{"emails": emails}})
-	}
+	p.Records = append(p.Records, Record{Agent: Assigner, Key: EmailsKey, Value: emails})
 	return nil
 }
 
@@ -231,26 +234,11 @@ func commitEmails(ctx context.Context, db *sql.DB) (map[string]any, error) {
 	return out, rows.Err()
 }
 
-func openPRs(ctx context.Context, db *sql.DB) ([]core.SubjectKey, error) {
-	rows, err := db.QueryContext(ctx, "SELECT repo, number FROM prs WHERE gh_state = 'open' ORDER BY repo, number")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []core.SubjectKey
-	for rows.Next() {
-		var k core.SubjectKey
-		if err := rows.Scan(&k.Repo, &k.Number); err != nil {
-			return nil, err
-		}
-		out = append(out, k)
-	}
-	return out, rows.Err()
-}
-
 // readCIApprovals maps each ci_approvals row to the record ci_approver.py writes
-// for a head, and gives each PR the head-less record listing its decided heads,
-// oldest first, which the script reads to find an earlier approved head.
+// for a head, gives each PR the head-less record listing its decided heads, oldest
+// first, which the script reads to find an earlier approved head, and gives each
+// author whose CI was approved the keyed record of their first approval, which
+// Python's ci_approved_for_author read across PRs.
 func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, `SELECT repo, number, head_sha, author, run_ids_json, decision,
 		decided_by, reason, concerns_json, evidence_json, decided_at, approved_by
@@ -260,6 +248,7 @@ func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
 	}
 	defer rows.Close()
 	d, newest := newDecisions(), map[core.SubjectKey]string{}
+	authors := map[string]bool{}
 	for rows.Next() {
 		var key core.SubjectKey
 		var head, author, runIDs, decision, by, reason, concernsJSON, evidence, at string
@@ -290,6 +279,12 @@ func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
 			approved = approvedBy.String
 		} else if prev := d.byHead[headKey{key, head}]; prev != nil {
 			approved = prev["approved_by"]
+		}
+		if a := strings.ToLower(author); approvedBy.Valid && a != "" && !authors[a] {
+			authors[a] = true
+			p.Records = append(p.Records, Record{Agent: CIApprover, Key: ApprovedKeyOf + a, Value: map[string]any{
+				"repo": key.Repo, "number": key.Number, "head": head, "by": approvedBy.String,
+			}})
 		}
 		end, detail := ciOutcome(decision, reason, concerns, approved == "auto")
 		d.add(key, head, map[string]any{

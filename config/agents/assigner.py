@@ -47,6 +47,7 @@ MAX_FILE_BYTES = 1 << 20  # larger files are not blamed
 MAX_PAGES = 10
 HISTORY_SINCE = "12.months.ago"
 REVIEWED_TTL = timedelta(hours=24)
+EMAILS_KEY = "commit_emails"  # the keyed state record of commit email logins
 GIT_TIMEOUT_S = 120
 HTTP_TIMEOUT_S = 60
 LLM_TIMEOUT_S = 300
@@ -480,8 +481,21 @@ class Proxy:
 
     def state_get(self, head: str) -> dict[str, Any] | None:
         """This agent's record for the run's PR at head ("" for the head-less one)."""
+        return self._state_get({"head": head})
+
+    def state_put(self, head: str, value: dict[str, Any]) -> None:
+        self._state_put({"head": head, "value": value})
+
+    def key_get(self, key: str) -> dict[str, Any] | None:
+        """This agent's record named key, which spans PRs."""
+        return self._state_get({"key": key})
+
+    def key_put(self, key: str, value: dict[str, Any]) -> None:
+        self._state_put({"key": key, "value": value})
+
+    def _state_get(self, params: dict[str, str]) -> dict[str, Any] | None:
         try:
-            rec = self.get("/state", {"head": head})
+            rec = self.get("/state", params)
         except GitHubError as e:
             if e.status == 404:
                 return None
@@ -491,9 +505,9 @@ class Proxy:
             raise ScriptError("the state API answered without a value")
         return value
 
-    def state_put(self, head: str, value: dict[str, Any]) -> None:
+    def _state_put(self, body: dict[str, Any]) -> None:
         try:
-            self.call("PUT", "/state", {"head": head, "value": value})
+            self.call("PUT", "/state", body)
         except GitHubError as e:
             raise ScriptError(f"writing state: {e}") from e
 
@@ -850,30 +864,31 @@ def is_candidate(pr: PR, s: Settings, teams: Collection[str]) -> bool:
 
 
 class Cache:
-    """The PR's head-less state record: commit email logins and my reviewed PRs, so a
-    later head of the same PR does not look them up again."""
+    """What the assigner looked up, kept across PRs in keyed state records as today's
+    assigner kept it globally: commit email logins (EMAILS_KEY) and, per repo, the PRs I
+    reviewed (`reviewed:<repo>`). Two runs at once may each drop the other's new entries,
+    which costs only a lookup again."""
 
-    def __init__(self, proxy: Proxy) -> None:
+    def __init__(self, proxy: Proxy, repo: str) -> None:
         self.proxy = proxy
-        self.value = proxy.state_get("") or {}
-        self.dirty = False
-
-    @property
-    def emails(self) -> dict[str, str]:
-        return self.value.setdefault("emails", {})
+        self.reviewed_key = f"reviewed:{repo}"
+        self.emails: dict[str, str] = proxy.key_get(EMAILS_KEY) or {}
+        self.reviewed: dict[str, Any] = proxy.key_get(self.reviewed_key) or {}
+        self.dirty: set[str] = set()
 
     def put_email(self, email: str, login: str) -> None:
         self.emails[email] = login
-        self.dirty = True
+        self.dirty.add(EMAILS_KEY)
 
-    def put(self, key: str, value: Any) -> None:
-        self.value[key] = value
-        self.dirty = True
+    def put_reviewed(self, value: dict[str, Any]) -> None:
+        self.reviewed = value
+        self.dirty.add(self.reviewed_key)
 
     def save(self) -> None:
-        if self.dirty:
-            self.proxy.state_put("", self.value)
-            self.dirty = False
+        values = {EMAILS_KEY: self.emails, self.reviewed_key: self.reviewed}
+        for key in sorted(self.dirty):
+            self.proxy.key_put(key, values[key])
+        self.dirty.clear()
 
 
 # --- evidence ----------------------------------------------------------------------------
@@ -1191,8 +1206,8 @@ class Evidence:
         return sorted(history["prs_on_paths"] & self._reviewed())
 
     def _reviewed(self) -> set[int]:
-        cached = self.cache.value.get("reviewed")
-        if isinstance(cached, dict):
+        cached = self.cache.reviewed
+        if cached:
             try:
                 fresh = self.now - datetime.fromisoformat(cached["at"]) < REVIEWED_TTL
             except (KeyError, TypeError, ValueError):
@@ -1200,7 +1215,7 @@ class Evidence:
             if fresh:
                 return set(cached.get("numbers") or [])
         numbers = self.github.reviewed_prs()
-        self.cache.put("reviewed", {"at": self.now.isoformat(), "numbers": sorted(numbers)})
+        self.cache.put_reviewed({"at": self.now.isoformat(), "numbers": sorted(numbers)})
         return numbers
 
     def _callers(self, files: list[ChangedFile] | None, diff: str, history: Any) -> dict[str, Any]:
@@ -1589,7 +1604,7 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
         return result_line("NOT_CANDIDATE", "It is closed, a draft, mine, or asked for me already.")
     criteria = read_criteria(env.agents_dir)
 
-    cache = Cache(proxy)
+    cache = Cache(proxy, pr.repo)
     gathered = Evidence(s, github, cache, Git(env.mirror), pr, teams, now)
     try:
         evidence = gathered.gather()

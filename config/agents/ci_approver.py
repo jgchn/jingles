@@ -501,8 +501,21 @@ class Proxy:
 
     def state_get(self, head: str) -> dict[str, Any] | None:
         """This agent's record for the run's PR at head ("" for the head-less one)."""
+        return self._state_get({"head": head})
+
+    def state_put(self, head: str, value: dict[str, Any]) -> None:
+        self._state_put({"head": head, "value": value})
+
+    def key_get(self, key: str) -> dict[str, Any] | None:
+        """This agent's record named key, which spans PRs."""
+        return self._state_get({"key": key})
+
+    def key_put(self, key: str, value: dict[str, Any]) -> None:
+        self._state_put({"key": key, "value": value})
+
+    def _state_get(self, params: dict[str, str]) -> dict[str, Any] | None:
         try:
-            rec = self.get("/state", {"head": head})
+            rec = self.get("/state", params)
         except GitHubError as e:
             if e.status == 404:
                 return None
@@ -512,9 +525,9 @@ class Proxy:
             raise ScriptError("the state API answered without a value")
         return value
 
-    def state_put(self, head: str, value: dict[str, Any]) -> None:
+    def _state_put(self, body: dict[str, Any]) -> None:
         try:
-            self.call("PUT", "/state", {"head": head, "value": value})
+            self.call("PUT", "/state", body)
         except GitHubError as e:
             raise ScriptError(f"writing state: {e}") from e
 
@@ -723,8 +736,22 @@ def approved_head(
                 continue
             rec["approved_by"] = "other"
             proxy.state_put(head, rec)
+            mark_author(
+                proxy, str(rec.get("author", "")), github.repo, github.number, head, "other"
+            )
         return {"head": head, "approved_by": rec["approved_by"]}
     return None
+
+
+def author_key(author: str) -> str:
+    """The keyed state record that says CI of one of author's PRs was approved."""
+    return f"ci_approved:{author.lower()}"
+
+
+def mark_author(proxy: Proxy, author: str, repo: str, number: int, head: str, by: str) -> None:
+    """Remember across PRs that author's CI was approved, as today's ci_approvals did."""
+    if author and proxy.key_get(author_key(author)) is None:
+        proxy.key_put(author_key(author), {"repo": repo, "number": number, "head": head, "by": by})
 
 
 # --- evidence ----------------------------------------------------------------------------
@@ -755,6 +782,7 @@ class Evidence:
     held: list[HeldRun]
     approved: dict[str, Any] | None  # approved_head()
     now: datetime
+    approved_before: bool = False  # CI of another of the author's PRs was approved
     diff: str = ""  # the whole PR's diff
     judged_diff: str = ""  # what is judged: the whole diff, or the changes since approval
 
@@ -822,8 +850,7 @@ class Evidence:
             "login": author,
             "association": self.pr.association or UNKNOWN,
             "account_age_days": days,
-            # Only this PR's earlier heads: the state API keeps decisions per PR.
-            "ci_approved_before": self.approved is not None,
+            "ci_approved_before": self.approved is not None or self.approved_before,
         }
 
     def _follow_up(self, head: str) -> dict[str, Any] | None:
@@ -1188,6 +1215,13 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     github = GitHub(proxy, env.repo, env.number)
     pr = github.pr()
     done = proxy.state_get(pr.head_sha)
+    if done is not None and not done.get("approved_by") and done.get("run_ids"):
+        # Its runs left the hold without this agent: someone approved them on GitHub.
+        held = {r.id for r in github.held_runs(pr.head_sha)}
+        if not held.intersection(done["run_ids"]):
+            proxy.state_put(pr.head_sha, {**done, "approved_by": "other"})
+            mark_author(proxy, pr.author, pr.repo, pr.number, pr.head_sha, "other")
+            return result_line("NOT_CANDIDATE", "Its CI was approved on GitHub.")
     if done is not None:  # a rerun on a decided head says the same again
         return result_line(str(done.get("end")), str(done.get("detail", "")))
     held = github.held_runs(pr.head_sha) if pr.state == "open" and eligible(pr, s) else []
@@ -1202,7 +1236,14 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     index = proxy.state_get("") or {}
     heads = [h for h in index.get("heads") or [] if isinstance(h, str)]
     gathered = Evidence(
-        s, github, git, pr, held, approved_head(proxy, github, heads, pr.head_sha), now
+        s,
+        github,
+        git,
+        pr,
+        held,
+        approved_head(proxy, github, heads, pr.head_sha),
+        now,
+        approved_before=proxy.key_get(author_key(pr.author)) is not None,
     )
     evidence = gathered.gather()
     verdict = rule_verdict(s, evidence)
@@ -1215,6 +1256,8 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
         problem = approve(github, pr)
         approved = problem is None
     end, detail = outcome(s, verdict, problem, approved)
+    if approved:
+        mark_author(proxy, pr.author, pr.repo, pr.number, pr.head_sha, "auto")
     proxy.state_put(
         pr.head_sha,
         {

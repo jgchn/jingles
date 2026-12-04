@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -18,11 +19,17 @@ const (
 	ActionStateWrite = "state.write"
 )
 
-var headRE = regexp.MustCompile(`^(?:|[0-9a-f]{40}|[0-9a-f]{64})$`)
+var (
+	headRE = regexp.MustCompile(`^(?:|[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// keyRE is a keyed record's name: short, and safe to show in logs and audit.
+	keyRE = regexp.MustCompile(`^[A-Za-z0-9_.:/@+-]{1,200}$`)
+)
 
-// serveState is the script agents' state API: GET ?head=<sha> reads the run's
-// agent's record for the run's subject at that head (default: the run's head), and
-// PUT stores a core.StateRecord, which must be about the run's subject.
+// serveState is the script agents' state API, always the run's agent's own:
+//   - GET ?head=<sha> reads its record for the run's subject at that head (default:
+//     the run's head); GET ?key=<name> reads its keyed record, which spans subjects.
+//   - PUT stores a core.StateRecord: about the run's subject at a head, or, with
+//     key, by that name and nothing else.
 func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call) {
 	c.entry.Action = ActionStateRead
 	if r.Method == http.MethodPut {
@@ -34,22 +41,31 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 	}
 	switch r.Method {
 	case http.MethodGet:
-		head := c.run.HeadSHA
-		if r.URL.Query().Has("head") {
-			head = r.URL.Query().Get("head")
+		q := r.URL.Query()
+		rec := core.StateRecord{Subject: c.run.Subject, Head: c.run.HeadSHA}
+		if q.Has("head") {
+			rec.Head = q.Get("head")
 		}
-		if !headRE.MatchString(head) {
-			p.refuse(ctx, w, c, deny("head must be a full sha"))
+		if q.Has("key") {
+			rec = core.StateRecord{Key: q.Get("key")}
+		}
+		if ref := checkRecord(rec, q.Has("head") && q.Has("key")); ref != nil {
+			p.refuse(ctx, w, c, ref)
 			return
 		}
-		v, at, err := p.d.Store.GetScriptStateAt(ctx, c.run.Agent, c.run.Subject, head)
+		var v json.RawMessage
+		var err error
+		if rec.Key != "" {
+			v, rec.At, err = p.d.Store.GetScriptKey(ctx, c.run.Agent, rec.Key)
+		} else {
+			v, rec.At, err = p.d.Store.GetScriptStateAt(ctx, c.run.Agent, rec.Subject, rec.Head)
+		}
 		if errors.Is(err, store.ErrNotFound) {
-			p.fail(ctx, w, c, core.AuditOK, &refusal{status: http.StatusNotFound, reason: "no state for this subject at this head"})
+			p.fail(ctx, w, c, core.AuditOK, &refusal{status: http.StatusNotFound, reason: "no such state"})
 			return
 		}
-		var value map[string]any
 		if err == nil {
-			err = json.Unmarshal(v, &value)
+			err = json.Unmarshal(v, &rec.Value)
 		}
 		if err != nil {
 			p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusInternalServerError, reason: "cannot read the state"})
@@ -57,7 +73,7 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 		c.entry.Outcome, c.entry.Status = core.AuditOK, http.StatusOK
 		p.record(ctx, c)
-		writeJSON(w, http.StatusOK, core.StateRecord{Subject: c.run.Subject, Head: head, Value: value, At: at})
+		writeJSON(w, http.StatusOK, rec)
 	case http.MethodPut:
 		var rec core.StateRecord
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
@@ -66,24 +82,26 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 			p.refuse(ctx, w, c, deny("bad state record: %v", err))
 			return
 		}
-		if rec.Subject == (core.SubjectKey{}) {
+		keyed := rec.Key != ""
+		if !keyed && rec.Subject == (core.SubjectKey{}) {
 			rec.Subject = c.run.Subject
 		}
+		ref := checkRecord(rec, keyed && (rec.Head != "" || rec.Subject != core.SubjectKey{}))
 		switch {
-		case rec.Subject != c.run.Subject:
-			p.refuse(ctx, w, c, deny("state is about this run's subject, %s, not %s", c.run.Subject, rec.Subject))
-			return
-		case !headRE.MatchString(rec.Head):
-			p.refuse(ctx, w, c, deny("head must be a full sha"))
-			return
+		case ref != nil:
+		case !keyed && rec.Subject != c.run.Subject:
+			ref = deny("state is about this run's subject, %s, not %s", c.run.Subject, rec.Subject)
 		case rec.Value == nil:
-			p.refuse(ctx, w, c, deny("a state record needs a value"))
+			ref = deny("a state record needs a value")
+		}
+		if ref != nil {
+			p.refuse(ctx, w, c, ref)
 			return
 		}
 		b, _ := json.Marshal(rec.Value)
 		rec.At = p.d.Clock.Now().UTC()
 		c.entry.Body = string(b)
-		if err := p.d.Store.PutScriptState(ctx, c.run.Agent, rec.Subject, rec.Head, b, rec.At); err != nil {
+		if err := p.putState(ctx, c.run.Agent, rec, b, rec.At); err != nil {
 			p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusInternalServerError, reason: "cannot store the state"})
 			return
 		}
@@ -93,6 +111,27 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 	default:
 		p.refuse(ctx, w, c, deny("the state API takes GET and PUT"))
 	}
+}
+
+// checkRecord checks a record's address: a full sha for a head, a valid name for
+// a key, and never both (mixed).
+func checkRecord(rec core.StateRecord, mixed bool) *refusal {
+	switch {
+	case mixed:
+		return deny("a keyed record has no subject or head")
+	case rec.Key != "" && !keyRE.MatchString(rec.Key):
+		return deny("a key is 1 to 200 letters, digits, and _.:/@+-")
+	case rec.Key == "" && !headRE.MatchString(rec.Head):
+		return deny("head must be a full sha")
+	}
+	return nil
+}
+
+func (p *Proxy) putState(ctx context.Context, agent string, rec core.StateRecord, value []byte, at time.Time) error {
+	if rec.Key != "" {
+		return p.d.Store.PutScriptKey(ctx, agent, rec.Key, value, at)
+	}
+	return p.d.Store.PutScriptState(ctx, agent, rec.Subject, rec.Head, value, at)
 }
 
 // scriptOnly refuses the state API to agents that are not runtime: script in the

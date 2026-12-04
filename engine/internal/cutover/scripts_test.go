@@ -28,7 +28,13 @@ func scriptProxy(t *testing.T, st *store.Store, agent string, subject core.Subje
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/state" && r.Method == http.MethodGet:
-			v, _, err := st.GetScriptStateAt(ctx, agent, subject, r.URL.Query().Get("head"))
+			var v json.RawMessage
+			var err error
+			if q := r.URL.Query(); q.Has("key") {
+				v, _, err = st.GetScriptKey(ctx, agent, q.Get("key"))
+			} else {
+				v, _, err = st.GetScriptStateAt(ctx, agent, subject, q.Get("head"))
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				w.WriteHeader(http.StatusNotFound)
 				w.Write([]byte(`{"message": "no state"}`))
@@ -37,14 +43,21 @@ func scriptProxy(t *testing.T, st *store.Store, agent string, subject core.Subje
 			if err != nil {
 				t.Error(err)
 			}
-			json.NewEncoder(w).Encode(map[string]any{"head": r.URL.Query().Get("head"), "value": v})
+			json.NewEncoder(w).Encode(map[string]any{"value": v})
 		case r.URL.Path == "/state" && r.Method == http.MethodPut:
 			var rec struct {
 				Head  string          `json:"head"`
+				Key   string          `json:"key"`
 				Value json.RawMessage `json:"value"`
 			}
 			json.NewDecoder(r.Body).Decode(&rec)
-			if err := st.PutScriptState(ctx, agent, subject, rec.Head, rec.Value, t0); err != nil {
+			var err error
+			if rec.Key != "" {
+				err = st.PutScriptKey(ctx, agent, rec.Key, rec.Value, t0)
+			} else {
+				err = st.PutScriptState(ctx, agent, subject, rec.Head, rec.Value, t0)
+			}
+			if err != nil {
 				t.Error(err)
 			}
 			w.Write([]byte(`{}`))
@@ -53,6 +66,9 @@ func scriptProxy(t *testing.T, st *store.Store, agent string, subject core.Subje
 				"number": subject.Number, "state": "open", "user": map[string]any{"login": "bob"},
 				"head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"},
 			})
+		case strings.HasSuffix(r.URL.Path, "/actions/runs") && r.URL.Query().Get("head_sha") == headD:
+			// D's run is still held: the escalation stands.
+			w.Write([]byte(`{"workflow_runs": [{"id": 7, "workflow_id": 1, "event": "pull_request", "conclusion": "action_required"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
 			w.Write([]byte(`{"workflow_runs": []}`)) // nothing held any more
 		default:
@@ -125,7 +141,7 @@ func TestScriptsReadImportedState(t *testing.T) {
 		"spec = importlib.util.spec_from_file_location(sys.argv[1], sys.argv[2])\n" +
 		"m = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m; spec.loader.exec_module(m)\n" +
 		"import os; proxy = m.Proxy.from_environ(dict(os.environ))\n"
-	got := runPython(t, srv, pr(10), "-c", load+"print(json.dumps(m.Cache(proxy).emails, sort_keys=True))",
+	got := runPython(t, srv, pr(10), "-c", load+"print(json.dumps(m.Cache(proxy, 'o/r').emails, sort_keys=True))",
 		"assigner", filepath.Join(agentsDir, "assigner.py"))
 	if got != `{"alice@example.com": "alice", "nobody@example.com": ""}` {
 		t.Errorf("assigner email cache: %s", got)

@@ -13,6 +13,12 @@ triggers:
   held: >
     new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
     (old.ci.state != "awaiting_approval" || new.head != old.head || old.draft || old.state != "open")
+  # My decision on this head was left to me, and its runs left the hold: I approved
+  # them on GitHub, which the script records for the author's later PRs.
+  released: >
+    old.ci.state == "awaiting_approval" && new.ci.state != "awaiting_approval" &&
+    new.head == old.head && new.head == last_head &&
+    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED"]
 first_sight: >
   new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
   new.head != last_head
