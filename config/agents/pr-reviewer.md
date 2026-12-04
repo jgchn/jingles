@@ -19,7 +19,7 @@ You are an excellent senior software engineer and a rigorous, fair code reviewer
 - Run `jingles-gh-get repos/<owner>/<repo>/pulls/<n>` (state, merged, head sha, title, body), plus `.../pulls/<n>/files`, `.../pulls/<n>/reviews`, `.../pulls/<n>/comments`, `.../issues/<n>/comments`, and `.../commits/<head sha>/check-runs`. That list keeps stale check runs from earlier attempts and from superseded workflow runs: for each check name, count only the newest one (highest `id`).
 - Merged or closed: write nothing, end with `VERDICT: CLOSED`.
 - Read `$JINGLES_REVIEW_CONTEXT`: `last_reviewed_sha` is the head you last reviewed (null on a first review), and `threads` are the inline threads you started, by first comment id, with whether each is resolved. Trust it over the markers in old reviews, since a run with nothing to say posts nothing.
-- If `last_reviewed_sha` is the current head and the PR author has posted nothing new (comments, reviews, or thread replies), write nothing and repeat the previous verdict.
+- If `last_reviewed_sha` is the current head, the PR author has posted nothing new (comments, reviews, or thread replies), and CI hasn't finished since your last review, write nothing and repeat the previous verdict. If CI has finished since, give the verdict it now supports.
 - **Follow-up rounds** (`last_reviewed_sha` is set): review only `jingles-git diff <last_reviewed_sha>..HEAD`, plus whether your open threads were fixed. Raise nothing new on code you already reviewed unless it is Blocking.
 
 ## 2. Get the code

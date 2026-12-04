@@ -758,7 +758,11 @@ def test_comments_and_rerequests_skip_the_gate(conn, cfg, fake_launcher) -> None
     assert held(conn) is None
 
 
-def test_a_review_of_the_held_head_consumes_the_hold(conn, cfg, fake_launcher) -> None:
+@pytest.mark.parametrize("outcome", [Outcome.READY, Outcome.CONTINUE])
+def test_a_final_review_of_the_held_head_consumes_the_hold(
+    conn, cfg, fake_launcher, outcome
+) -> None:
+    """A READY covers the held head; a CONTINUE (CI still pending) keeps the hold."""
     _waiting(conn, cfg, fake_launcher)
     observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), T2)
     assert held(conn) == T2
@@ -767,12 +771,15 @@ def test_a_review_of_the_held_head_consumes_the_hold(conn, cfg, fake_launcher) -
     rerequest = make_pr(head_sha=B, checks=PENDING, review_requests=(request,))
     observe(conn, cfg, fake_launcher, rerequest, later)
     assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.REVIEW_REQUESTED)
-    finish(conn, cfg, fake_launcher, Outcome.READY, now=later)
-    assert state(conn) == PRState.DONE and held(conn) is None
+    finish(conn, cfg, fake_launcher, outcome, now=later)
+    assert held(conn) == (None if outcome == Outcome.READY else T2)
     count = len(fake_launcher.requests)
     green = make_pr(head_sha=B, checks=GREEN)  # the review cleared the request
     observe(conn, cfg, fake_launcher, green, later)
-    assert len(fake_launcher.requests) == count and state(conn) == PRState.DONE
+    if outcome == Outcome.READY:
+        assert len(fake_launcher.requests) == count and state(conn) == PRState.DONE
+    else:
+        assert kinds(fake_launcher)[count:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
 
 
 def test_push_during_a_run_holds_the_follow_up(conn, cfg, fake_launcher) -> None:
