@@ -224,9 +224,9 @@ func TestCI(t *testing.T) {
 			core.CI{State: core.CISuccess, Checks: []core.CheckRun{done("test", "success")}},
 		},
 		{
-			"only ignored checks is none",
+			"only ignored checks is success, not none",
 			[]any{check(1, "codecov/patch", "failure", 1)}, nil, []string{"codecov/patch"},
-			core.CI{State: core.CINone},
+			core.CI{State: core.CISuccess},
 		},
 		{
 			"ignore_checks never opens a held run",
@@ -358,15 +358,50 @@ func TestTeamsAreCachedForADay(t *testing.T) {
 		t.Errorf("Teams = %v, %v", teams, err)
 	}
 
-	// Without team requests, teams are never read; a failed read fails the snapshot.
+	// Without team requests, teams are never read.
 	f2 := newFake(t, prRoutes(pullJSON(nil)))
 	f2.set("/user/teams", status(403))
 	c2 := newClient(t, f2)
 	if _, err := c2.PRSnapshot(context.Background(), prKey, SnapshotOptions{}); err != nil || f2.count("/user/teams") != 0 {
 		t.Errorf("without teams: %v, %d reads", err, f2.count("/user/teams"))
 	}
-	if _, err := c2.PRSnapshot(context.Background(), prKey, SnapshotOptions{IncludeTeams: true}); !IsForbidden(err) {
-		t.Errorf("failed teams read: %v", err)
+}
+
+func TestFailedTeamsRefreshKeepsTheLastGoodList(t *testing.T) {
+	f := newFake(t, prRoutes(pullJSON(nil)))
+	var reported []error
+	c := newClient(t, f, func(o *Options) { o.OnTeamsError = func(err error) { reported = append(reported, err) } })
+	ctx := context.Background()
+	want := []string{"inference-sim/core", "other-org/elsewhere"}
+	if teams, err := c.Teams(ctx); err != nil || !slices.Equal(teams, want) {
+		t.Fatalf("Teams = %v, %v", teams, err)
+	}
+	c.clock.Advance(TeamsTTL)
+	f.set("/user/teams", status(403))
+	// The snapshot still succeeds, with the cached teams, and the failure is reported.
+	if _, err := c.PRSnapshot(ctx, prKey, SnapshotOptions{IncludeTeams: true}); err != nil {
+		t.Fatalf("snapshot with a failed teams refresh: %v", err)
+	}
+	if teams, _ := c.Teams(ctx); !slices.Equal(teams, want) {
+		t.Errorf("Teams after a failed refresh = %v", teams)
+	}
+	if len(reported) != 1 || !IsForbidden(reported[0]) {
+		t.Errorf("reported = %v", reported)
+	}
+	// It waits TeamsRetry before trying again.
+	n := f.count("/user/teams")
+	c.clock.Advance(TeamsRetry)
+	c.Teams(ctx)
+	if f.count("/user/teams") != n+1 || len(reported) != 2 {
+		t.Errorf("retry: %d reads, %d reports", f.count("/user/teams")-n, len(reported))
+	}
+
+	// Before any good list, a failure gives no teams rather than an error.
+	f2 := newFake(t, prRoutes(pullJSON(nil)))
+	f2.set("/user/teams", status(403))
+	c2 := newClient(t, f2)
+	if teams, err := c2.Teams(ctx); err != nil || len(teams) != 0 {
+		t.Errorf("first refresh failing: %v, %v", teams, err)
 	}
 }
 

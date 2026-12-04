@@ -332,11 +332,18 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 	return out, nil
 }
 
+// TeamsRetry is how long a failed team list refresh waits before the next try.
+const TeamsRetry = 5 * time.Minute
+
 // Teams is my team memberships as "org/slug", read with the teams token and cached
-// for TeamsTTL. A failed refresh is an error, not a silently stale list.
+// for TeamsTTL. A failed refresh keeps the last good list (empty before the first)
+// and is reported to Options.OnTeamsError, as today; it is retried after
+// TeamsRetry rather than on every snapshot.
 func (c *Client) Teams(ctx context.Context) ([]string, error) {
 	c.mu.Lock()
-	if !c.teamsAt.IsZero() && c.clock.Now().Sub(c.teamsAt) < TeamsTTL {
+	now := c.clock.Now()
+	fresh := !c.teamsAt.IsZero() && now.Sub(c.teamsAt) < TeamsTTL
+	if fresh || now.Before(c.teamsRetry) {
 		defer c.mu.Unlock()
 		return slices.Clone(c.teams), nil
 	}
@@ -349,7 +356,15 @@ func (c *Client) Teams(ctx context.Context) ([]string, error) {
 	}
 	list, err := GetAll[team](ctx, c, c.teamToken, "/user/teams?per_page=100", "")
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.teamsRetry = c.clock.Now().Add(TeamsRetry)
+		teams := slices.Clone(c.teams)
+		c.mu.Unlock()
+		c.teamsErr(fmt.Errorf("refreshing my teams (keeping the last good list): %w", err))
+		return teams, nil
 	}
 	teams := make([]string, 0, len(list))
 	for _, t := range list {
@@ -357,6 +372,6 @@ func (c *Client) Teams(ctx context.Context) ([]string, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.teams, c.teamsAt = teams, c.clock.Now()
+	c.teams, c.teamsAt, c.teamsRetry = teams, c.clock.Now(), time.Time{}
 	return slices.Clone(teams), nil
 }

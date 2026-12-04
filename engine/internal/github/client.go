@@ -68,6 +68,10 @@ type Options struct {
 	// members read). Both default to TokenRead: the caller decides to use another.
 	SnapshotToken core.Token
 	TeamsToken    core.Token
+	// OnTeamsError hears of a failed team list refresh. The snapshot goes on with
+	// the last good list, as today, so a missing Organization members permission
+	// never stops reviews.
+	OnTeamsError func(error)
 }
 
 // Client implements core.GitHub and the engine's reads on top of it. It is safe
@@ -85,10 +89,12 @@ type Client struct {
 
 	cache etagCache
 
-	mu      sync.Mutex
-	listed  map[string]map[int]listEntry // by kind and repo: the last listing
-	teams   []string
-	teamsAt time.Time
+	mu         sync.Mutex
+	listed     map[string]map[int]listEntry // by kind and repo: the last listing
+	teams      []string
+	teamsAt    time.Time
+	teamsRetry time.Time // after a failed refresh, the next try
+	teamsErr   func(error)
 }
 
 var _ core.GitHub = (*Client)(nil)
@@ -107,6 +113,7 @@ func New(o Options) (*Client, error) {
 		maxWait:   o.MaxWait,
 		snapToken: o.SnapshotToken,
 		teamToken: o.TeamsToken,
+		teamsErr:  o.OnTeamsError,
 		cache:     etagCache{entries: map[string]*cached{}},
 		listed:    map[string]map[int]listEntry{},
 	}
@@ -138,6 +145,9 @@ func New(o Options) (*Client, error) {
 	}
 	if c.teamToken == "" {
 		c.teamToken = core.TokenRead
+	}
+	if c.teamsErr == nil {
+		c.teamsErr = func(error) {}
 	}
 	return c, nil
 }

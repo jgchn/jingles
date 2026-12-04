@@ -45,10 +45,11 @@ func (c *Client) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []str
 }
 
 // ComputeCI is DESIGN 4.3's CI state of a head: awaiting_approval while any run is
-// held for a maintainer, none when no check is left after ignore, pending until
-// every check finished, then failure or success. Checks named in ignore are left
-// out of the result too. The engine can call it again on a shared snapshot's CI
-// with one agent's ignore_checks.
+// held for a maintainer, none when the head has no checks, success when every check
+// it has is ignored (as today, so a hold opens at once rather than after the
+// no-checks wait), pending until every check finished, then failure or success.
+// Checks named in ignore are left out of the result too. The engine can call it
+// again on a shared snapshot's CI with one agent's ignore_checks.
 func ComputeCI(checks []core.CheckRun, held []core.HeldRun, ignore []string) core.CI {
 	ci := core.CI{HeldRuns: held}
 	for _, ch := range checks {
@@ -59,8 +60,10 @@ func ComputeCI(checks []core.CheckRun, held []core.HeldRun, ignore []string) cor
 	switch {
 	case len(held) > 0:
 		ci.State = core.CIAwaitingApproval
-	case len(ci.Checks) == 0:
+	case len(checks) == 0:
 		ci.State = core.CINone
+	case len(ci.Checks) == 0:
+		ci.State = core.CISuccess
 	case slices.ContainsFunc(ci.Checks, func(ch core.CheckRun) bool { return ch.Status != "completed" }):
 		// A failure reads pending until every check finished, so all failures are
 		// known (and logs complete) before the fixer looks.
