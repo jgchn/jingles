@@ -47,7 +47,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         nodes {
           id isResolved path
           comments(first: 1) {
-            nodes { databaseId pullRequestReview { author { login } body } }
+            nodes { databaseId body pullRequestReview { author { login } body } }
           }
         }
       }
@@ -278,6 +278,7 @@ class GitHubClient:
                         path=t.get("path") or "",
                         review_author=_login(review.get("author")),
                         review_body=review.get("body") or "",
+                        body=first[0].get("body") or "",
                     )
                 )
             if not page["pageInfo"]["hasNextPage"]:

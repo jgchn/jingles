@@ -45,6 +45,8 @@ log = logging.getLogger(__name__)
 
 # A person asking for another look. Narrow on purpose: a reaction should never surprise.
 _ANOTHER_LOOK = re.compile(r"\b(ptal|re-?review|take another look)\b", re.IGNORECASE)
+# An optional nit's first comment (pr-reviewer.md); an open one never holds an approval.
+_NIT = re.compile(r"\s*\**\s*nit\b", re.IGNORECASE)
 _issue_reactions_refused = False  # logged once: the token lacks Issues write
 
 
@@ -213,7 +215,10 @@ def _blocks_approval(
         return "CI isn't green"
     if pr.mergeable != "MERGEABLE":
         return f"mergeable is {pr.mergeable}"
-    if any(not t.is_resolved and t.comment_id not in resolved for t in threads):
+    if any(
+        not t.is_resolved and t.comment_id not in resolved and not _NIT.match(t.body)
+        for t in threads
+    ):
         return "a Jingles thread is still unresolved"
     live = (DraftStatus.POSTING, DraftStatus.POSTED)
     if any(

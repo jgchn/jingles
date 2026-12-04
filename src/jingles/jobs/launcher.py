@@ -13,10 +13,12 @@ queue until there is one.
 Before a run's Job starts, the controller syncs the repo mirror the agent checks out from.
 Before a reviewer run's Job starts, the launcher saves its review-context.json (the last
 reviewed sha and Jingles' threads, reviewing.write_review_context). When it finishes, the
-launcher reads its review.json, validates it with types.parse_review, saves it as a draft
-unless it has nothing to post, carries out its allowed requests (reviewing.apply_requests:
-resolve threads, approve), and delivers the draft right away with posting.deliver_draft:
-my pending review in manual mode, a COMMENT (or approving) review in auto mode. Then
+launcher reads its review.json, validates it with types.parse_review, saves it as a held
+draft unless it has nothing to post, carries out its allowed requests
+(reviewing.apply_requests: resolve threads, approve), then releases the draft and delivers
+it right away with posting.deliver_draft: my pending review in manual mode, a COMMENT (or
+approving) review in auto mode. Holding it keeps the poller from posting it as a COMMENT
+before the approval is decided. Then
 reviewing.dismiss_stale_approvals takes back Jingles' approvals of older heads.
 Before a fixer run's Job starts, the launcher saves the PR's failed CI job logs into the
 run dir; when it finishes, it reads and validates fix.json (types.parse_fix), then hands
@@ -456,8 +458,10 @@ class JobLauncher:
             if result.review is not None and gh is not None:
                 args = (conn, self.cfg, gh, run, result, draft_id)
                 self._review_step(run, reviewing.apply_requests, *args)
-            if draft_id is not None and gh is not None:
-                self._deliver(conn, run, draft_id, self.clock())
+            if draft_id is not None:
+                db.release_held_draft(conn, draft_id)  # even if apply_requests failed
+                if gh is not None:
+                    self._deliver(conn, run, draft_id, self.clock())
             if run.kind == RunKind.REVIEWER and result.ok and gh is not None:
                 args = (conn, gh, run, result, draft_id)
                 self._review_step(run, reviewing.dismiss_stale_approvals, *args)

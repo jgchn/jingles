@@ -349,7 +349,7 @@ def test_dismiss_review_and_reactions_use_rest() -> None:
 
 def _thread(id: str, resolved: bool, comment_id: int, author: str = "jgchn") -> dict:
     review = {"author": {"login": author}, "body": "b"}
-    first = {"databaseId": comment_id, "pullRequestReview": review}
+    first = {"databaseId": comment_id, "body": f"c{comment_id}", "pullRequestReview": review}
     return {"id": id, "isResolved": resolved, "path": "a.go", "comments": {"nodes": [first]}}
 
 
@@ -379,9 +379,9 @@ def test_review_threads_pages_through_graphql_and_resolves() -> None:
 
     gh, _ = client(handler)
     threads = gh.review_threads(REPO, 7)
-    assert [(t.id, t.is_resolved, t.comment_id, t.review_author) for t in threads] == [
-        ("T1", False, 1, "jgchn"),
-        ("T2", True, 2, "bob"),
+    assert [(t.id, t.is_resolved, t.comment_id, t.review_author, t.body) for t in threads] == [
+        ("T1", False, 1, "jgchn", "c1"),
+        ("T2", True, 2, "bob", "c2"),
     ]
     assert [v["cursor"] for v in sent] == [None, "c1"]
     assert sent[0]["owner"] == REPO.split("/")[0] and sent[0]["number"] == 7
