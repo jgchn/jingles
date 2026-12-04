@@ -238,7 +238,11 @@ func (e *Engine) alert(ctx context.Context, kind, text string, key *core.Subject
 	}
 	a := core.Alert{Kind: kind, Subject: key, Text: text}
 	if key != nil {
-		a.URL = subjectURL(*key, "")
+		var k core.SubjectKind
+		if snap, err := e.subject(ctx, *key); err == nil {
+			k = snap.Kind()
+		}
+		a.URL = subjectURL(*key, k)
 	}
 	if err := e.d.Alerts.Send(ctx, a); err != nil {
 		e.d.Log.Error("sending an alert", "kind", kind, "err", err)

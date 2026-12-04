@@ -65,14 +65,15 @@ func (s *Sink) Send(ctx context.Context, a core.Alert) error {
 	return nil
 }
 
-// Format is the alert as one message: its text, then where to look.
+// Format is the alert as one message: its text, cut to fit, then where to look,
+// which a long detail never cuts off.
 func Format(a core.Alert) string {
 	text := a.Text
+	if len(text) > maxMessage {
+		text = strings.ToValidUTF8(text[:maxMessage], "") + "..."
+	}
 	if a.URL != "" && !strings.Contains(text, a.URL) {
 		text += " " + a.URL
-	}
-	if len(text) > maxMessage {
-		text = strings.ToValidUTF8(text[:maxMessage], "")
 	}
 	return text
 }

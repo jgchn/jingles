@@ -117,6 +117,20 @@ func TestGitHubCommentsOnTheIssue(t *testing.T) {
 	}
 }
 
+func TestFormatKeepsTheURL(t *testing.T) {
+	url := "https://github.com/o/r/pull/1"
+	if got := Format(core.Alert{Text: "Ready", URL: url}); got != "Ready "+url {
+		t.Errorf("Format = %q", got)
+	}
+	if got := Format(core.Alert{Text: "See " + url, URL: url}); got != "See "+url {
+		t.Errorf("a URL in the text is not repeated: %q", got)
+	}
+	long := Format(core.Alert{Text: strings.Repeat("x", 2*maxMessage), URL: url})
+	if !strings.HasSuffix(long, "... "+url) || len(long) > maxMessage+len(url)+4 {
+		t.Errorf("a long detail cut the URL off: ...%q", long[len(long)-60:])
+	}
+}
+
 func TestNoneOnlyLogs(t *testing.T) {
 	cfg := testConfig(t, "none")
 	s := &Sink{Config: func() *config.Config { return cfg }}

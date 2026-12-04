@@ -70,7 +70,7 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	}
 	key := p.Subject
 	return e.d.Pings.Send(ctx, core.Alert{
-		Kind: p.Kind, Subject: &key, Text: pingText(p, shared), URL: subjectURL(key, shared.Kind()),
+		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: subjectURL(key, shared.Kind()),
 	})
 }
 
@@ -90,8 +90,11 @@ func (e *Engine) ready(ctx context.Context, cfg *config.Config, agent string, sh
 	return (ci == core.CISuccess || ci == core.CINone || ci == "") && pr.Mergeable == "MERGEABLE"
 }
 
-// pingText is the message, in today's words for the kinds today has.
-func pingText(p store.PendingPing, snap core.Snapshot) string {
+// pingText is the message: today's words for the engine's own kinds, and for any
+// other kind (a script agent's, say) one built from the kind, the agent, the
+// subject and its author, and the end's detail, which says what happened. The
+// sink adds the subject's URL.
+func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) string {
 	what := label(snap)
 	detail := ""
 	if p.Detail != "" {
@@ -104,6 +107,9 @@ func pingText(p store.PendingPing, snap core.Snapshot) string {
 		return fmt.Sprintf(":warning: %s blocked on %s%s.", p.Agent, what, detail)
 	case PingRejected:
 		return fmt.Sprintf(":x: %s recommends rejecting %s%s.", p.Agent, what, detail)
+	}
+	if a := author(snap); a != "" && !cfg.IsMine(a) {
+		what += " (@" + a + ")"
 	}
 	return fmt.Sprintf(":bell: %s (%s) on %s%s", p.Kind, p.Agent, what, detail)
 }
