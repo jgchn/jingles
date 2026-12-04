@@ -173,7 +173,7 @@ class CIApprover:
         if auto:
             problem = self._approve(conn, snap, decision_id, "auto", now)
         if not auto or problem:  # a successful auto approval needs nothing from me
-            self._notify(_message(snap, verdict, self._cfg.ci_approver.mode, problem))
+            self._notify(_message(snap, verdict, problem))
         return db.latest_ci_decision(conn, snap.repo, snap.number)
 
     def approve_command(
@@ -286,7 +286,7 @@ class CIApprover:
         return None
 
 
-def _message(snap: PRSnapshot, verdict: Verdict, mode: str, problem: str | None) -> str:
+def _message(snap: PRSnapshot, verdict: Verdict, problem: str | None) -> str:
     """My Slack message about one decision."""
     link = f"<{snap.url}|{snap.repo.split('/')[-1]}#{snap.number}> {snap.title} (@{snap.author})"
     how = f"Comment `/approveci {snap.url}` on the control issue, or approve it on GitHub."
