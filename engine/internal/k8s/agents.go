@@ -90,6 +90,17 @@ func (a *AgentSets) Start(ctx context.Context) error {
 // Update loads cms, the agents ConfigMaps now present, and picks the current one.
 // Start calls it on every change; tests call it directly.
 func (a *AgentSets) Update(cms []*corev1.ConfigMap) {
+	// Reports go out after the lock is released, so report may call Current.
+	type report struct {
+		name string
+		err  error
+	}
+	var reports []report
+	defer func() {
+		for _, r := range reports {
+			a.report(r.name, r.err)
+		}
+	}()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	seen := map[string]*loadedSet{}
@@ -121,14 +132,14 @@ func (a *AgentSets) Update(cms []*corev1.ConfigMap) {
 			if a.current != "" {
 				err = fmt.Errorf("%w; keeping %s", err, a.current)
 			}
-			a.report(name, err)
+			reports = append(reports, report{name, err})
 		case name == a.current && len(ls.set.Problems) > 0:
 			a.reported[ls.uid] = true
 			var errs []error
 			for _, p := range ls.set.Problems {
 				errs = append(errs, p)
 			}
-			a.report(name, fmt.Errorf("agents disabled: %w", errors.Join(errs...)))
+			reports = append(reports, report{name, fmt.Errorf("agents disabled: %w", errors.Join(errs...))})
 		}
 	}
 }
