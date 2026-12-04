@@ -214,7 +214,7 @@ func TestCI(t *testing.T) {
 			core.CI{State: core.CIPending, Checks: []core.CheckRun{done("lint", "failure"), {Name: "test", Status: "in_progress"}}},
 		},
 		{
-			"timed out, cancelled, and action_required fail",
+			"timed_out fails; neutral and skipped pass",
 			[]any{check(1, "a", "timed_out", 1), check(2, "b", "neutral", 1), check(3, "c", "skipped", 1)}, nil, nil,
 			core.CI{State: core.CIFailure, Checks: []core.CheckRun{done("a", "timed_out"), done("b", "neutral"), done("c", "skipped")}},
 		},
