@@ -66,7 +66,7 @@ func run(t *testing.T, envText, agents string) (string, string, error) {
 }
 
 func TestRender(t *testing.T) {
-	out, log, err := run(t, env(t, map[string]string{"DISABLE_AGENTS": "pr-assigner"}), "testdata/agents")
+	out, log, err := run(t, env(t, map[string]string{"DISABLE_AGENTS": "pr-assigner", "ISSUES_BACKFILL": "false"}), "testdata/agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +90,9 @@ func TestRender(t *testing.T) {
 		cfg.Posting.MyPRs != config.ModeManual || cfg.Alerts.Sink != config.SinkSlack ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
+	}
+	if cfg.Issues.Backfill {
+		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
 	if cfg.Agents["pr-fixer"] == nil || cfg.Agents["pr-assigner"] != nil || cfg.Actions["pr.review.request"] == nil {
 		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions)

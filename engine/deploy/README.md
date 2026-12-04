@@ -70,7 +70,9 @@ A config change needs no restart. A new image, a Secret change, or a manifest ch
 
 A straight replace: the two never run at once. The Go controller keeps its state on its own volume, so the Python controller's volume and database stay as they were for a rollback.
 
-1. **Render** with `POSTING=manual` (the default) and `DISABLE_AGENTS=pr-assigner`: in manual mode api-proxy refuses the assigner's review request, which the script records as that head's `ERROR` decision and never retries. Review the overlay (section 3).
+1. **Render** with `POSTING=manual` (the default), `DISABLE_AGENTS=pr-assigner`, and `ISSUES_BACKFILL=false`, and review the overlay (section 3):
+   - In manual mode api-proxy refuses the assigner's review request, which the script records as that head's `ERROR` decision and never retries, so the assigner waits for auto.
+   - The issue reviewer's first sight is `issues.backfill`: on an empty store, every open issue gets a run. The Python controller already triaged them, and in manual mode those runs could post nothing, so turn it off. With it on, expect that burst, at most `limits.agent_jobs` at once behind PR work.
 2. **Stop the Python controller** and wait for its pod to go:
    ```bash
    oc scale deployment/jingles-controller --replicas=0
@@ -101,7 +103,7 @@ A straight replace: the two never run at once. The Go controller keeps its state
    ```
    On its first cycles it clones the mirrors into the new volume and gives every subject a first-sight baseline from markers on GitHub, so only what changed since its last review runs. Reviews stay your pending reviews; every other write is refused.
 7. **Verify** (section 5), and spot-check that run pods carry no GitHub token.
-8. **The next day**, if the pending reviews look right: set `POSTING=auto` and remove `pr-assigner` from `DISABLE_AGENTS`, then `make engine-deploy-config` and `oc apply -k engine/deploy/generated`. The controller reloads the config within a minute or so; no restart.
+8. **The next day**, if the pending reviews look right: set `POSTING=auto` and remove `pr-assigner` from `DISABLE_AGENTS` (leave `ISSUES_BACKFILL=false`: the issue reviewer has seen every issue by now, and backfill only acts at first sight), then `make engine-deploy-config` and `oc apply -k engine/deploy/generated`. The controller reloads the config within a minute or so; no restart.
 9. **Clean up** once nothing needs the logs: `oc delete job jingles-import jingles-import-plan`.
 
 **Rollback** (any time before the Python controller is deleted): `oc scale deployment/jingles-controller --replicas=0`, wait for the pod to go, then `oc apply -k deploy/generated` (the Python overlay: its Deployment, `jingles-config`, Role, Service, and NetworkPolicies come back) and `oc rollout status deployment/jingles-controller`. Its database on `jingles-data` is as it was at step 2. Run pods the Go controller started are Jobs labeled `jingles.io/role=agent`; delete any still running with `oc delete job -l app.kubernetes.io/name=jingles,jingles.io/role=agent`.

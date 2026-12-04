@@ -18,7 +18,7 @@ var (
 		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
-		"DISABLE_AGENTS", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN", "PYTHON_PVC"}
+		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN", "PYTHON_PVC"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -54,6 +54,7 @@ type values struct {
 	litellmPort                 int
 	depsCIDRs                   []string
 	posting, ciApproverMode     string
+	issuesBackfill              bool
 	alertSink                   string
 	disabled                    []string
 	pythonPVC                   string
@@ -194,6 +195,7 @@ func check(env map[string]string) (*values, error) {
 
 	v.posting = oneOf(env, "POSTING", "manual", []string{"manual", "auto"}, &errs)
 	v.ciApproverMode = oneOf(env, "CI_APPROVER_MODE", "suggest", []string{"suggest", "auto"}, &errs)
+	v.issuesBackfill = oneOf(env, "ISSUES_BACKFILL", "true", []string{"true", "false"}, &errs) == "true"
 	v.alertSink = oneOf(env, "ALERT_SINK", "slack", []string{"slack", "github", "none"}, &errs)
 	switch v.alertSink {
 	case "slack":

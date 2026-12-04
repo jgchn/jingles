@@ -7,7 +7,7 @@
 #
 # Set by configure from jingles.env: owner, namespace, timezone, repos, llm.base_url,
 # llm.litellm_aliases (LITELLM_MODEL_ALIAS), posting (POSTING), ci_approver.mode
-# (CI_APPROVER_MODE), alerts.sink and alerts.github_issue (ALERT_SINK, ALERT_ISSUE),
+# (CI_APPROVER_MODE), issues.backfill (ISSUES_BACKFILL), alerts.sink and alerts.github_issue (ALERT_SINK, ALERT_ISSUE),
 # and images (IMAGE).
 
 models:
@@ -65,7 +65,7 @@ ci_approver:                       # pr-ci-approver (config/agents/ci_approver.p
     - "**/*.md"
 
 issues:
-  backfill: true                   # triage the issues already open, behind every other run
+  backfill: true                   # ISSUES_BACKFILL sets it: triage the issues already open at first sight
   ask_timeout: 3d                  # an unanswered "can I assign you?" brings the reviewer back
   public_reads: 30                 # reads per run outside the watched repos
   repos: {}                        # per repo: { owner/name: { skip_labels: [...] } }
