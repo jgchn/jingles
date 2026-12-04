@@ -88,7 +88,11 @@ func TestClassification(t *testing.T) {
 		{"new PR", "issue", "POST", r + "/pulls", map[string]any{"title": "t"}, "pr.create"},
 		{"a ref by API", "issue", "POST", r + "/git/refs", map[string]any{"ref": "refs/heads/x"}, ""},
 
-		{"another repo", "pr", "GET", "/repos/other/repo/pulls/42", nil, ""},
+		{"a public repo", "issue", "GET", "/repos/vllm-project/vllm/issues/9/comments", nil, "public.read"},
+		{"a public repo's code", "issue", "GET", "/repos/vllm-project/vllm/contents/a/b.py", nil, "public.read"},
+		{"an unwatched repo", "pr", "GET", "/repos/inference-sim/accuracy-dashboard/pulls/42", nil, "public.read"},
+		{"a write to another repo", "issue", "POST", "/repos/vllm-project/vllm/issues/9/comments", map[string]any{"body": "b"}, ""},
+		{"a public repo's runs", "pr", "GET", "/repos/vllm-project/vllm/actions/runs", nil, ""},
 		{"encoded path", "pr", "GET", r + "/contents/a%2Fb", nil, ""},
 		{"dot segment", "pr", "GET", r + "/contents/../secrets", nil, ""},
 	}

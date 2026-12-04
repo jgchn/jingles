@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -51,20 +50,11 @@ func summary(req *Request) string {
 	return fmt.Sprintf("%s: %s %s", req.Action, req.Method, req.Path)
 }
 
-func grantEntry(g *config.Grant, action string) *config.GrantEntry {
-	for i := range g.Act {
-		if g.Act[i].Action == action {
-			return &g.Act[i]
-		}
-	}
-	return nil
-}
-
 // authorize runs the checks every write passes, in order: granted, posting mode,
 // subject binding, approval binding, count, and scope. The caller holds the run's
 // lock, so the count cannot be raced.
 func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.Action) *refusal {
-	e := grantEntry(c.grant, req.Action)
+	e := c.grant.ActEntry(req.Action)
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
 	}
@@ -311,28 +301,54 @@ func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req
 	writeResponse(w, resp)
 }
 
-// read forwards a read with the read token.
+// read forwards a read with the read token, or a public read with the public one.
+// A read is bound to the run's subject unless its grant entry has target: repo; a
+// public read, which classification kept outside the watched repos, is bound to
+// nothing. A read entry's max counts as an act: entry's does.
 func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
-	if !slices.Contains(c.grant.Read, req.Action) {
+	e := c.grant.ReadEntry(req.Action)
+	if e == nil {
 		p.refuse(ctx, w, c, deny("%s is not granted to %s", req.Action, c.run.Agent))
 		return
 	}
-	if ref := p.bind(ctx, c, req, bindRead); ref != nil {
-		p.refuse(ctx, w, c, ref)
-		return
+	token := core.TokenRead
+	switch {
+	case a.Token == config.TokenPublic:
+		token = core.TokenPublic
+	case e.Target == config.TargetRepo:
+		if ref := p.bind(ctx, c, req, bindRepo); ref != nil {
+			p.refuse(ctx, w, c, ref)
+			return
+		}
+	default:
+		if ref := p.bind(ctx, c, req, bindRead); ref != nil {
+			p.refuse(ctx, w, c, ref)
+			return
+		}
+	}
+	if e.Max > 0 {
+		unlock := p.lockRun(c.run.ID)
+		defer unlock()
+		used, err := p.used(ctx, c.run.ID, req.Action)
+		if err != nil {
+			p.refuse(ctx, w, c, deny("cannot count this run's calls: %v", err))
+			return
+		}
+		if used >= e.Max {
+			p.refuse(ctx, w, c, deny("%s may succeed %d times per run, and has", req.Action, e.Max))
+			return
+		}
 	}
 	if _, ok := p.begin(ctx, w, c); !ok {
 		return
 	}
-	// TODO(public reads): actions beyond the watched repos would use
-	// core.TokenPublic; config has no way to mark an action public yet.
 	var resp *core.Response
 	var err error
 	if req.GraphQL {
-		resp, err = p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: core.TokenRead, Query: g.query, Variables: g.vars})
+		resp, err = p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: token, Query: g.query, Variables: g.vars})
 	} else {
 		resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{
-			Token: core.TokenRead, Method: http.MethodGet, Path: withQuery(req), Header: acceptHeader(c),
+			Token: token, Method: http.MethodGet, Path: withQuery(req), Header: acceptHeader(c),
 		})
 		if err == nil && len(a.RedirectHosts) > 0 {
 			var ref *refusal

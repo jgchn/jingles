@@ -76,7 +76,6 @@ func (c *Config) validate() error {
 	}
 	for name, n := range map[string]int{
 		"assigner.max_diff_chars": c.Assigner.MaxDiffChars, "ci_approver.max_diff_chars": c.CIApprover.MaxDiffChars,
-		"issues.public_reads": c.Issues.PublicReads,
 	} {
 		if n < 0 {
 			e.add(name, "must not be negative")
@@ -153,14 +152,20 @@ func (c *Config) validateGrant(path, agent string, g *Grant, e *errs) {
 			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%q is not a watched repo", r)
 		}
 	}
-	for i, name := range g.Read {
+	for i, en := range g.Read {
 		p := fmt.Sprintf("%s.read[%d]", path, i)
-		a := c.Actions[name]
+		a := c.Actions[en.Action]
 		switch {
 		case a == nil:
-			e.add(p, "unknown action %q", name)
+			e.add(p, "unknown action %q", en.Action)
 		case !a.IsRead():
-			e.add(p, "%s is not a read action; grant it under act:", name)
+			e.add(p, "%s is not a read action; grant it under act:", en.Action)
+		case en.Scope != "":
+			e.add(p, "reads take no scope")
+		case en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo:
+			e.add(p, "target must be subject or repo, got %q", en.Target)
+		case slices.IndexFunc(g.Read, func(o GrantEntry) bool { return o.Action == en.Action }) != i:
+			e.add(p, "%s is granted twice", en.Action)
 		}
 	}
 	for i, en := range g.Act {
@@ -246,6 +251,19 @@ func (c *Config) validateAction(path, name string, a *Action, e *errs) {
 	}
 	if len(a.RedirectHosts) > 0 && !a.IsRead() {
 		e.add(path+".redirect_hosts", "only read actions follow redirects")
+	}
+	switch {
+	case a.Token == "":
+	case a.Token != TokenPublic:
+		e.add(path+".token", "the only token an action may name is public, got %q", a.Token)
+	case !a.IsRead() || len(a.GraphQL) > 0:
+		e.add(path+".token", "only REST reads may use the public token")
+	default:
+		for i, r := range a.REST {
+			if !strings.HasPrefix(r.Path, "/repos/{repo}") {
+				e.add(fmt.Sprintf("%s.rest[%d].path", path, i), "a public read names its repo: /repos/{repo}...")
+			}
+		}
 	}
 }
 

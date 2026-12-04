@@ -137,10 +137,9 @@ type CIApprover struct {
 }
 
 type Issues struct {
-	Backfill    bool                 `yaml:"backfill"`
-	AskTimeout  Duration             `yaml:"ask_timeout"`
-	PublicReads int                  `yaml:"public_reads"`
-	Repos       map[string]IssueRepo `yaml:"repos"`
+	Backfill   bool                 `yaml:"backfill"`
+	AskTimeout Duration             `yaml:"ask_timeout"`
+	Repos      map[string]IssueRepo `yaml:"repos"`
 }
 
 type IssueRepo struct {
@@ -225,7 +224,7 @@ func defaults() Config {
 				"**/npm-shrinkwrap.json", "**/requirements*.txt", "**/pyproject.toml"},
 			InertPaths: []string{"**/*.md"},
 		},
-		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour), PublicReads: 30},
+		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour)},
 		Limits: Limits{
 			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20,
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),
@@ -372,8 +371,36 @@ type Grant struct {
 	// every call; absent means every subject the agent's watch finds.
 	Subjects policy.Expr  `yaml:"subjects"`
 	Repos    []string     `yaml:"repos"`
-	Read     []string     `yaml:"read"`
+	Read     []GrantEntry `yaml:"read"` // no scopes; max and target as in act:
 	Act      []GrantEntry `yaml:"act"`
+}
+
+// ReadEntry is the grant's read: entry for action, or nil.
+func (g *Grant) ReadEntry(action string) *GrantEntry { return entry(g.Read, action) }
+
+// ActEntry is the grant's act: entry for action, or nil.
+func (g *Grant) ActEntry(action string) *GrantEntry { return entry(g.Act, action) }
+
+func entry(es []GrantEntry, action string) *GrantEntry {
+	for i := range es {
+		if es[i].Action == action {
+			return &es[i]
+		}
+	}
+	return nil
+}
+
+// RepoWide reports whether any entry may name another number in the subject's
+// repo (target: repo).
+func (g *Grant) RepoWide() bool {
+	for _, es := range [][]GrantEntry{g.Read, g.Act} {
+		for _, e := range es {
+			if e.Target == TargetRepo {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Grant entry targets.
@@ -382,7 +409,7 @@ const (
 	TargetRepo    = "repo"    // anywhere in the subject's repo, say issue.create
 )
 
-// GrantEntry is one act: entry, written as `action`, `action: scope`, or
+// GrantEntry is one read: or act: entry, written as `action`, `action: scope`, or
 // `action: {scope, max, target}`.
 type GrantEntry struct {
 	Action string
@@ -399,7 +426,14 @@ type Action struct {
 	Builtin    string         `yaml:"builtin"`     // review-delivery, push, or create-ref
 	// RedirectHosts are hosts a read may follow redirects to (Actions logs).
 	RedirectHosts []string `yaml:"redirect_hosts"`
+	// Token public makes a read go out with the public token (anonymous when none
+	// is configured) to a repo outside the watched ones, any number in it: public
+	// data, which no write and no read of a watched repo ever reaches this way.
+	Token string `yaml:"token"`
 }
+
+// TokenPublic is the one value of an action's token:.
+const TokenPublic = "public"
 
 // Built-ins: the two hardened engine paths.
 const (

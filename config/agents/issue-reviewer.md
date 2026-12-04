@@ -38,7 +38,7 @@ You act as me on one GitHub issue, without me watching. Do what I would do if I 
 
 ## Tools on the cluster
 
-- **GitHub reads:** `jingles-gh-get <api path>`, on the watched repo: the issue, its comments, timeline, and reactions, commits, contents, the repo itself, PR and issue lists, and issue, code, and commit search. Other issues and PRs are read through lists and search, not by number.
+- **GitHub reads:** `jingles-gh-get <api path>`, on the watched repo: the issue, its comments, timeline, and reactions, commits, contents, the repo itself, PR and issue lists, and issue, code, and commit search. Other issues and PRs of the repo can be read by number too (`.../issues/<n>`, `.../pulls/<n>` and their comments, files, and reviews), and so can public repos outside the watched ones, such as a dependency's issues and code; your grant caps those reads per run.
 - **GitHub writes:** `jingles-gh api <POST|PATCH> <path> --input <file>`, with a JSON body you wrote into `$JINGLES_RUN_DIR` with the Write tool. Your grant in the system prompt lists what you may do; anything else is refused.
 - **Git:** only `jingles-git <subcommand> ...` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`), in a worktree at the default branch's tip.
 - **Tests:** only `sandbox-run <cmd>`, when reading the code can't settle whether a bug is still there.
@@ -112,7 +112,7 @@ If GitHub didn't assign them (the response's `assignees` leaves them out), they 
 
 If nobody is a good fit, leave it unowned. That's better than a wrong ask.
 
-**Other repos.** When the issue depends on code in another public repo (vLLM, say), Jingles can't read it for you: say what would need checking there, link it, and never mention its maintainers.
+**Other repos.** When the issue depends on code in another public repo (vLLM, say), read only enough to settle whether the issue holds and whether the fix belongs here or there, then stop. Link that code in this thread; never comment there or mention its maintainers.
 
 ## My areas
 

@@ -30,7 +30,24 @@ func RenderGrant(cfg *config.Config, agent string) string {
 	repos := cfg.GrantRepos(agent)
 	fmt.Fprintf(&b, "- Repos: %s\n", strings.Join(repos, ", "))
 	if len(g.Read) > 0 {
-		fmt.Fprintf(&b, "- Read: %s\n", strings.Join(g.Read, ", "))
+		var reads []string
+		for _, en := range g.Read {
+			var notes []string
+			if a := cfg.Actions[en.Action]; a != nil && a.Token == config.TokenPublic {
+				notes = append(notes, "public repos outside the watched ones, any number")
+			} else if en.Target == config.TargetRepo {
+				notes = append(notes, "any number in the subject's repo")
+			}
+			if en.Max > 0 {
+				notes = append(notes, fmt.Sprintf("at most %d per run", en.Max))
+			}
+			if len(notes) > 0 {
+				reads = append(reads, fmt.Sprintf("%s (%s)", en.Action, strings.Join(notes, ", ")))
+			} else {
+				reads = append(reads, en.Action)
+			}
+		}
+		fmt.Fprintf(&b, "- Read: %s\n", strings.Join(reads, ", "))
 	}
 	if len(g.Act) == 0 {
 		b.WriteString("- Act: nothing; every write is refused.\n")

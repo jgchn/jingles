@@ -393,6 +393,62 @@ func TestReads(t *testing.T) {
 	}
 }
 
+func TestReadsByNumberAndPublicReads(t *testing.T) {
+	h := newHarness(t)
+	g := h.cfg.Agents["tester"]
+	h.cfg.Actions["public.read"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{
+		{Method: "GET", Path: "/repos/{repo}/issues/{number}"},
+		{Method: "GET", Path: "/repos/{repo}/pulls/{number}"},
+	}}
+	g.Read = append(g.Read, config.GrantEntry{Action: "public.read", Max: 2})
+	token, run := h.newRun("tester")
+	other := "/github/repos/" + repo + "/pulls/7"
+	h.gh.on("GET /repos/"+repo+"/pulls/7", 200, map[string]any{"number": 7})
+	h.gh.on("GET /repos/vllm-project/vllm/issues/9", 200, map[string]any{"number": 9})
+
+	// Another number in the run's repo: only with target: repo.
+	if res := h.do(token, "GET", other, nil); res.status != 403 || !strings.Contains(res.refused(), "not this run's subject") {
+		t.Errorf("another number: %d %s", res.status, res.body)
+	}
+	g.ReadEntry("pr.read").Target = config.TargetRepo
+	if res := h.do(token, "GET", other, nil); res.status != 200 {
+		t.Errorf("another number with target: repo: %d %s", res.status, res.body)
+	}
+
+	// A public repo: any number, with the public token, counted.
+	vllm := "/github/repos/vllm-project/vllm/issues/9"
+	if res := h.do(token, "GET", vllm, nil); res.status != 200 {
+		t.Fatalf("public read: %d %s", res.status, res.body)
+	}
+	if req := h.gh.calls[len(h.gh.calls)-1].(core.RESTRequest); req.Token != core.TokenPublic {
+		t.Errorf("public read with %s", req.Token)
+	}
+	if e := h.last(run.ID); e.Action != "public.read" || e.Outcome != core.AuditOK {
+		t.Errorf("audit = %+v", e)
+	}
+	h.do(token, "GET", vllm, nil)
+	if res := h.do(token, "GET", vllm, nil); res.status != 403 || !strings.Contains(res.refused(), "2 times per run") {
+		t.Errorf("third public read: %d %s", res.status, res.body)
+	}
+
+	// Never a watched repo: not the run's own, nor another one, with the public token.
+	calls := len(h.gh.calls)
+	for _, path := range []string{"/github/repos/" + repo + "/issues/42", "/github/repos/inference-sim/accuracy-dashboard/pulls/3"} {
+		if res := h.do(token, "GET", path, nil); res.status != 403 {
+			t.Errorf("%s: %d %s", path, res.status, res.body)
+		}
+	}
+	for _, c := range h.gh.calls[calls:] {
+		if req, ok := c.(core.RESTRequest); ok && req.Token == core.TokenPublic {
+			t.Errorf("a watched repo read with the public token: %+v", req)
+		}
+	}
+	// And never a write.
+	if res := h.do(token, "POST", "/github/repos/vllm-project/vllm/issues/9/comments", map[string]any{"body": "x"}); res.status != 403 {
+		t.Errorf("write to a public repo: %d %s", res.status, res.body)
+	}
+}
+
 func TestPush(t *testing.T) {
 	h := newHarness(t)
 	h.snaps.snap.(*core.PR).Author = "jgchn" // pr-fixer's subjects

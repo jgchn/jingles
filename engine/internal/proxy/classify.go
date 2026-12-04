@@ -108,6 +108,7 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 		return nil, deny("a GET takes no body")
 	}
 	var cands []*Request
+	var elsewhere string // a repo that only an action of another run's repo matched
 	for _, name := range sortedKeys(c.cfg.Actions) {
 		a := c.cfg.Actions[name]
 		for i := range a.REST {
@@ -126,8 +127,15 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 			if n, ok := params["number"]; ok {
 				req.Number, _ = strconv.Atoi(n)
 			}
-			if req.Repo != "" && !strings.EqualFold(req.Repo, c.run.Subject.Repo) {
-				return nil, deny("%s is not this run's repo, %s", req.Repo, c.run.Subject.Repo)
+			// A public read reaches only repos outside the watched ones; every other
+			// action only the run's repo.
+			if a.Token == config.TokenPublic {
+				if watched(c.cfg, req.Repo) {
+					continue
+				}
+			} else if req.Repo != "" && !strings.EqualFold(req.Repo, c.run.Subject.Repo) {
+				elsewhere = req.Repo
+				continue
 			}
 			ok, ref := p.routeHolds(ctx, c, req, rt.When, rt.Require)
 			if ref != nil {
@@ -139,7 +147,20 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 			}
 		}
 	}
+	if len(cands) == 0 && elsewhere != "" {
+		return nil, deny("%s is not this run's repo, %s", elsewhere, c.run.Subject.Repo)
+	}
 	return pick(cands, r.Method+" "+ghPath)
+}
+
+// watched reports whether repo is one of config's repos; GitHub ignores case.
+func watched(cfg *config.Config, repo string) bool {
+	for _, r := range cfg.Repos {
+		if strings.EqualFold(r, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyGraphQL finds the one action a GraphQL call is: by operation and field,
@@ -244,21 +265,20 @@ func (p *Proxy) routeHolds(ctx context.Context, c *call, req *Request, when poli
 }
 
 // targetSubject is what when: sees as subject. A number other than the run's is
-// refused right away unless some grant entry may act in the whole repo; then its
+// refused right away unless some grant entry may reach the whole repo; then its
 // kind is read from GitHub, so an issue comment on a PR number is still a PR
-// action.
+// action. Another repo (a public read) has no subject.
 func (p *Proxy) targetSubject(ctx context.Context, c *call, repo string, number int) (map[string]any, *refusal) {
+	if !strings.EqualFold(repo, c.run.Subject.Repo) && repo != "" {
+		return nil, nil
+	}
 	if number == 0 || number == c.run.Subject.Number {
 		return c.subject, nil
 	}
 	if s, ok := c.targets[number]; ok {
 		return s, nil
 	}
-	repoWide := false
-	for _, e := range c.grant.Act {
-		repoWide = repoWide || e.Target == config.TargetRepo
-	}
-	if !repoWide {
+	if !c.grant.RepoWide() {
 		return nil, deny("#%d is not this run's subject, %s", number, c.run.Subject)
 	}
 	v, err := p.getJSON(ctx, fmt.Sprintf("/repos/%s/issues/%d", repo, number))

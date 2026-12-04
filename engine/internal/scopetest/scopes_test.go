@@ -273,6 +273,32 @@ func TestGrantsBindAgents(t *testing.T) {
 	wantRefused(t, "the reviewer on a skipped label", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "outside issue-reviewer's grant")
 }
 
+// The issue agents read other issues and PRs of the repo by number, and public
+// repos outside the watched ones within their budget, as today's gh_get.py lets
+// them; the PR agents read neither.
+func TestIssueAgentsReadByNumberAndPublicRepos(t *testing.T) {
+	for _, agent := range []string{"issue-reviewer", "issue-implementer"} {
+		h := newHarness(t)
+		h.issue("frank", owner)
+		h.gh.on("GET "+r+"/issues/3", map[string]any{"number": 3, "user": map[string]any{"login": "erin"}, "state": "open"})
+		h.gh.on("GET "+r+"/pulls/4", map[string]any{"number": 4})
+		h.gh.on("GET /repos/vllm-project/vllm/issues/9", map[string]any{"number": 9})
+		token, _ := h.run(agent)
+		wantOK(t, agent+" reading another issue", h.do(token, "GET", r+"/issues/3", nil))
+		wantOK(t, agent+" reading a PR", h.do(token, "GET", r+"/pulls/4", nil))
+		vllm := "/repos/vllm-project/vllm/issues/9"
+		for i := 0; i < 30; i++ {
+			wantOK(t, agent+" reading vLLM", h.do(token, "GET", vllm, nil))
+		}
+		wantRefused(t, agent+" over its public reads", h.do(token, "GET", vllm, nil), "may succeed 30 times")
+	}
+	h := newHarness(t)
+	h.gh.on("GET "+r+"/pulls/4", map[string]any{"number": 4})
+	token, _ := h.run("pr-reviewer")
+	wantRefused(t, "the reviewer reading another PR", h.do(token, "GET", r+"/pulls/4", nil), "not this run's subject")
+	wantRefused(t, "the reviewer reading vLLM", h.do(token, "GET", "/repos/vllm-project/vllm/issues/9", nil), "not granted")
+}
+
 func TestScopeFewMentions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

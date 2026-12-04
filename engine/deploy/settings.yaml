@@ -67,7 +67,6 @@ ci_approver:                       # pr-ci-approver (config/agents/ci_approver.p
 issues:
   backfill: true                   # ISSUES_BACKFILL sets it: triage the issues already open at first sight
   ask_timeout: 3d                  # an unanswered "can I assign you?" brings the reviewer back
-  public_reads: 30                 # reads per run outside the watched repos
   repos: {}                        # per repo: { owner/name: { skip_labels: [...] } }
 
 limits:

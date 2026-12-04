@@ -31,7 +31,23 @@ agents:
     subjects: >
       !(subject.repo in config.issues.repos) ||
       !subject.labels.exists(l, l in config.issues.repos[subject.repo].skip_labels)
-    read: [issue.read, issue.comments.read, issue.timeline.read, issue.reactions.read, code.read, repo.read, commits.read, repo.lists.read, search.read]
+    # Other issues and PRs of the repo by number (target: repo), and public repos
+    # outside the watched ones (vLLM, say), as today's issue agents read them.
+    read:
+      - issue.read: { target: repo }
+      - issue.comments.read: { target: repo }
+      - issue.timeline.read: { target: repo }
+      - issue.reactions.read: { target: repo }
+      - pr.read: { target: repo }
+      - pr.files.read: { target: repo }
+      - pr.comments.read: { target: repo }
+      - pr.reviews.read: { target: repo }
+      - code.read
+      - repo.read
+      - commits.read
+      - repo.lists.read
+      - search.read
+      - public.read: { max: 30 }         # issues.public_reads today
     act:
       - issue.comment: { scope: few-mentions, max: 1 }
       - issue.close: { scope: stale, max: 1 }
@@ -39,7 +55,23 @@ agents:
       - issue.assign: { scope: consented, max: 1 }
   issue-implementer:
     subjects: me in subject.assignees
-    read: [issue.read, issue.comments.read, issue.timeline.read, issue.reactions.read, code.read, repo.read, commits.read, repo.lists.read, search.read]
+    # Other issues and PRs of the repo by number (target: repo), and public repos
+    # outside the watched ones (vLLM, say), as today's issue agents read them.
+    read:
+      - issue.read: { target: repo }
+      - issue.comments.read: { target: repo }
+      - issue.timeline.read: { target: repo }
+      - issue.reactions.read: { target: repo }
+      - pr.read: { target: repo }
+      - pr.files.read: { target: repo }
+      - pr.comments.read: { target: repo }
+      - pr.reviews.read: { target: repo }
+      - code.read
+      - repo.read
+      - commits.read
+      - repo.lists.read
+      - search.read
+      - public.read: { max: 30 }         # issues.public_reads today
     act:
       - repo.branch.create: issue-branch
       - pr.create: { scope: issue-draft, target: repo, max: 1 }
@@ -47,7 +79,7 @@ agents:
 
 actions:
   # Reads. GitHub numbers PRs and issues from one sequence, so a read naming a
-  # number must name the run's subject.
+  # number must name the run's subject, unless its grant entry has target: repo.
   pr.read:
     rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }]
   pr.files.read:
@@ -121,6 +153,27 @@ actions:
       - { method: GET, path: "/search/issues" }
       - { method: GET, path: "/search/code" }
       - { method: GET, path: "/search/commits" }
+  # The issue agents' reads of public repos outside the watched ones, with the
+  # public token (anonymous when none is set): any number, never a watched repo.
+  public.read:
+    token: public
+    rest:
+      - { method: GET, path: "/repos/{repo}" }
+      - { method: GET, path: "/repos/{repo}/issues" }
+      - { method: GET, path: "/repos/{repo}/issues/{number}" }
+      - { method: GET, path: "/repos/{repo}/issues/{number}/comments" }
+      - { method: GET, path: "/repos/{repo}/issues/{number}/timeline" }
+      - { method: GET, path: "/repos/{repo}/issues/{number}/reactions" }
+      - { method: GET, path: "/repos/{repo}/issues/comments/{id}/reactions" }
+      - { method: GET, path: "/repos/{repo}/pulls" }
+      - { method: GET, path: "/repos/{repo}/pulls/{number}" }
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/files" }
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/comments" }
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/reviews" }
+      - { method: GET, path: "/repos/{repo}/commits" }
+      - { method: GET, path: "/repos/{repo}/commits/{ref}" }
+      - { method: GET, path: "/repos/{repo}/contents" }
+      - { method: GET, path: "/repos/{repo}/contents/{path}" }
 
   # Reviews, through review delivery: posting modes, pending reviews, drafts.
   pr.review:

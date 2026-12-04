@@ -185,7 +185,7 @@ agents:
       - actions.rerun: { scope: once, max: 1 }
 ```
 
-- **Bound to the subject.** Every action is implicitly scoped to the run's subject: the repo and number in the path, or the PR or issue a node id resolves to, must be the run's. Only a grant entry with `target: repo` (say, `issue.create`) may act elsewhere in the subject's repo; no grant reaches another repo.
+- **Bound to the subject.** Every action is implicitly scoped to the run's subject: the repo and number in the path, or the PR or issue a node id resolves to, must be the run's. Only a grant entry with `target: repo` (say, `issue.create`, or a read of another issue by number) may reach elsewhere in the subject's repo. A read action marked `token: public` in `actions:` goes out with the public token to repos outside the watched ones, any number in them, and never to a watched repo; no write reaches another repo. Read entries take `target` and `max`, never a scope.
 - **Counted.** `max:` caps successful calls per run; without it the engine's default (20) applies.
 - **Default deny.** A request no action matches, or more than one matches, is refused.
 
@@ -201,7 +201,7 @@ Agent files and grants now sit behind the same gate: an apply to the `jchen` nam
 |---|---|---|
 | Write (`jingles-github`) | `inference-sim`, watched repos | Below |
 | Read (`jingles-github-read`) | `inference-sim`, watched repos | Metadata, Contents, Pull requests, Issues: read. Agent reads and scope fetches |
-| Public read (optional) | Public repositories, read-only | For `public-repos` reads beyond the watched repos (the issue reviewer); anonymous works at 60 requests an hour |
+| Public read (optional) | Public repositories, read-only | For `token: public` reads beyond the watched repos (the issue agents' `public.read`); anonymous works at 60 requests an hour |
 | `jgchn` (optional) | `jgchn`, `jgchn/jingles` | Issues write, only if the alert sink comments on a GitHub issue there; the board stays a GitHub Actions workflow with its own token |
 
 The write token covers the union of the vocabulary, not admin:
