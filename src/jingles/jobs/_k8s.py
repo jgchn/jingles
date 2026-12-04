@@ -75,9 +75,22 @@ def go_mod_cache(cfg: Config, run_id: int) -> Path:
 
 
 def remove_run_cache(cfg: Config, run_id: int) -> None:
-    """Delete the run's cache; Go writes its module cache read-only, so chmod first. A
-    symlink is never chmodded (that would change its target); unlinking needs only its
-    parent writable."""
+    """Delete the run's cache."""
+    _remove(run_cache(cfg, run_id), f"the cache of run {run_id}")
+
+
+def remove_worktree(cfg: Config, repo: str, number: int) -> None:
+    """Delete a PR's or issue's worktree once no run is on it: every run clones a fresh
+    one (agent_run.prepare_worktree), and a finished run's commits are in its bundle, so
+    nothing is lost. Each holds a full clone, so keeping them filled the PVC once issue
+    runs made one per issue."""
+    _remove(cfg.cluster.worktree_dir(repo, number), f"the worktree of {repo}#{number}")
+
+
+def _remove(path: Path, what: str) -> None:
+    """rmtree that gets through read-only files: Go writes its module cache read-only,
+    so chmod first. A symlink is never chmodded (that would change its target);
+    unlinking needs only its parent writable."""
 
     def writable(func, path, _exc) -> None:
         os.chmod(Path(path).parent, 0o700)  # a real dir: rmtree never follows symlinks
@@ -85,13 +98,12 @@ def remove_run_cache(cfg: Config, run_id: int) -> None:
             os.chmod(path, 0o700)
         func(path)
 
-    path = run_cache(cfg, run_id)
     if not path.exists():
         return
     try:
         shutil.rmtree(path, onexc=writable)
     except OSError as e:
-        log.warning("removing the cache of run %s failed: %s", run_id, e)
+        log.warning("removing %s failed: %s", what, e)
 
 
 def pull_policy(image: str) -> str:
