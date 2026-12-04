@@ -1,0 +1,37 @@
+# What the controller does with the Kubernetes API, in its own namespace only:
+# - jobs: run, sandbox, deps, and verify Jobs (engine/internal/k8s, sandbox, verify);
+# - pods, pods/log: the sandbox API reads a sandbox pod's output;
+# - configmaps: discovers the agents ConfigMaps and deletes old ones (it keeps the
+#   newest cluster.agents_kept and every one a queued or running run pins);
+# - secrets: each run's token Secret. Kubernetes cannot narrow list to a label, so
+#   list can read every Secret in the namespace; the controller holds those tokens anyway.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jingles-controller
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "update", "delete", "list"]
+---
+# The overlay's namespace also becomes the subject's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jingles-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jingles-controller
+subjects:
+  - kind: ServiceAccount
+    name: jingles-controller

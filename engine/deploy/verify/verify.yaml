@@ -1,0 +1,188 @@
+# Isolation checks. Run by hand, after the main overlay:
+#   oc apply -k engine/deploy/generated/verify
+#   oc wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
+#   oc logs job/jingles-verify-sandbox; oc logs job/jingles-verify-agent
+#   oc delete -k engine/deploy/generated/verify    # before running again
+#
+# jingles-verify-sandbox: a pod labeled like a sandbox Job, with its pod spec's shape. It
+# must have no secrets and no network at all.
+# jingles-verify-agent: the control, labeled like a run pod. It must reach DNS, the
+# LiteLLM proxy, and the controller (so the sandbox result is not just a broken network),
+# but not GitHub, arbitrary hosts, or the Kubernetes API.
+# The Jobs carry no app.kubernetes.io/name label, so the controller never mistakes them
+# for its own; only the agent pod has it, as run pods do, for the controller's ingress.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jingles-verify
+data:
+  verify.py: |
+    """Exit 0 when every isolation check for the given role holds, 1 otherwise."""
+    import os, socket, sys, urllib.parse
+
+    ROLE = sys.argv[1]  # sandbox | agent
+    TIMEOUT = 5
+    failures = []
+
+    def check(name, ok, detail=""):
+        print(f"{'PASS' if ok else 'FAIL'} {name} {detail}".rstrip(), flush=True)
+        if not ok:
+            failures.append(name)
+
+    def resolve(host):
+        try:
+            return socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+        except OSError as e:
+            return e
+
+    def connect(host, port):
+        """'open', 'refused' (something answered with RST), or 'blocked' (timeout/unreachable)."""
+        try:
+            with socket.create_connection((host, port), timeout=TIMEOUT):
+                return "open"
+        except ConnectionRefusedError:
+            return "refused"
+        except OSError:
+            return "blocked"
+
+    kube = os.environ.get("KUBERNETES_SERVICE_HOST", "172.30.0.1")
+    internal = os.environ.get("JINGLES_CONTROLLER_INTERNAL_SERVICE_HOST")
+    github = [("github", "140.82.112.3", 443), ("api.github.com range", "140.82.112.6", 443)]
+
+    if ROLE == "sandbox":
+        secret_env = {"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "GITHUB_ALERTS_TOKEN",
+                      "GH_TOKEN", "LITELLM_KEY", "ANTHROPIC_AUTH_TOKEN", "SLACK_WEBHOOK_URL",
+                      "JINGLES_RUN_TOKEN"}
+        leaked = [k for k in os.environ if k in secret_env or k.startswith("SLACK_")]
+        check("no secret env vars", not leaked, ",".join(leaked))
+        sa = "/var/run/secrets/kubernetes.io/serviceaccount"
+        check("no service account token", not os.path.exists(sa), sa)
+        # Secret volumes show up as files named after their keys; look in every mount.
+        # (The runtime's own /run/secrets, e.g. CRI-O subscription mounts, is not ours.)
+        keys = secret_env | {"token", "ca.crt"}
+        with open("/proc/self/mounts") as f:
+            mounts = [line.split()[1] for line in f]
+        found = []
+        for m in mounts:
+            if m.startswith(("/proc", "/sys", "/dev")) or m == "/":
+                continue
+            for root, dirs, files in os.walk(m):
+                if root.count("/") - m.count("/") > 3:
+                    dirs.clear()
+                found += [os.path.join(root, n) for n in files if n in keys]
+        check("no secret files mounted", not found, ",".join(found))
+        r = resolve("api.github.com")
+        check("DNS blocked", isinstance(r, Exception), f"api.github.com -> {r}")
+        targets = github + [("internet", "1.1.1.1", 443), ("public DNS", "8.8.8.8", 53), ("kube API", kube, 443)]
+        if internal:
+            targets += [("sandbox API", internal, 8081), ("api-proxy", internal, 8082)]
+        for name, host, port in targets:
+            state = connect(host, port)
+            check(f"{name} unreachable", state != "open", f"{host}:{port} {state}")
+    elif ROLE == "agent":
+        r = resolve("api.github.com")
+        check("DNS works", not isinstance(r, Exception), f"api.github.com -> {r}")
+        # Agents reach GitHub only through api-proxy.
+        targets = github + ([(f"GitHub at {r}", r, 443)] if isinstance(r, str) else [])
+        targets += [("internet", "1.1.1.1", 443), ("kube API", kube, 443)]
+        for name, host, port in targets:
+            state = connect(host, port)
+            check(f"{name} unreachable", state != "open", f"{host}:{port} {state}")
+        url = urllib.parse.urlsplit(os.environ["LITELLM_BASE_URL"])
+        port = int(os.environ["LITELLM_PORT"])
+        ip = resolve(url.hostname)
+        state = connect(ip, port) if isinstance(ip, str) else f"unresolved ({ip})"
+        check("LiteLLM reachable", state == "open", f"{url.hostname} -> {ip}:{port} {state}")
+        if internal:
+            for name, port in [("sandbox API", 8081), ("api-proxy", 8082)]:
+                state = connect(internal, port)
+                print(f"INFO {name} {internal}:{port} {state} (open once the controller runs)", flush=True)
+    else:
+        sys.exit(f"unknown role {ROLE}")
+
+    print("VERIFY:", "FAIL " + ", ".join(failures) if failures else "PASS", flush=True)
+    sys.exit(1 if failures else 0)
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: jingles-verify-sandbox
+  labels:
+    jingles.io/verify: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        jingles.io/role: sandbox
+        jingles.io/verify: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: jingles-agent
+      automountServiceAccountToken: false
+      enableServiceLinks: true  # only so the script learns the Service IPs it must not reach
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: verify
+          image: jingles
+          command: ["python3", "/verify/verify.py", "sandbox"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: verify, mountPath: /verify, readOnly: true }
+      volumes:
+        - name: verify
+          configMap: { name: jingles-verify }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: jingles-verify-agent
+  labels:
+    jingles.io/verify: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jingles
+        jingles.io/role: agent
+        jingles.io/verify: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: jingles-agent
+      automountServiceAccountToken: false
+      enableServiceLinks: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: verify
+          image: jingles
+          command: ["python3", "/verify/verify.py", "agent"]
+          env:  # the overlay replaces these with jingles.env's
+            - { name: LITELLM_BASE_URL, value: "https://litellm.invalid" }
+            - { name: LITELLM_PORT, value: "443" }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: verify, mountPath: /verify, readOnly: true }
+      volumes:
+        - name: verify
+          configMap: { name: jingles-verify }

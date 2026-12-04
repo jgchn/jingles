@@ -1,0 +1,6 @@
+# Isolation checks, applied by hand after the main overlay (../README.md, "Verify").
+# configure renders generated/verify/ with the namespace, image, and LiteLLM address.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - verify.yaml

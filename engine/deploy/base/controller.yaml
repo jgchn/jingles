@@ -1,0 +1,114 @@
+# The Go controller: one process running the engine loop, api-proxy (8082, agent pods'
+# only way to GitHub), the sandbox API (8081), and /healthz (8080, no data) for the
+# kubelet. It alone holds the GitHub tokens. Same name and selector as the Python
+# Deployment it replaces at cutover.
+# One replica with Recreate: SQLite on the PVC and one active run per subject assume a
+# single writer, and an old pod stops before a new one starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jingles-controller
+  labels:
+    jingles.io/role: controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jingles
+      jingles.io/role: controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jingles
+        jingles.io/role: controller
+    spec:
+      serviceAccountName: jingles-controller
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: jingles
+          imagePullPolicy: IfNotPresent  # configure accepts only sha tags and digests
+          command: ["jingles-controller"]
+          env:
+            - name: JINGLES_CONFIG
+              value: /etc/jingles/config.yaml
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-github, key: GITHUB_TOKEN }
+            - name: GITHUB_READ_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-github-read, key: GITHUB_READ_TOKEN }
+            - name: GITHUB_PUBLIC_TOKEN  # unset means anonymous public reads
+              valueFrom:
+                secretKeyRef: { name: jingles-github-public, key: GITHUB_PUBLIC_TOKEN, optional: true }
+            - name: LITELLM_KEY  # gates and judges; run pods' LLM sidecar reads jingles-litellm itself
+              valueFrom:
+                secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
+            # jingles-alerts holds only what alerts.sink uses: the Slack workflow webhook
+            # (alerts.slack_webhook_env) or the token that comments on alerts.github_issue.
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef: { name: jingles-alerts, key: SLACK_WEBHOOK_URL, optional: true }
+            - name: GITHUB_ALERTS_TOKEN
+              valueFrom:
+                secretKeyRef: { name: jingles-alerts, key: GITHUB_ALERTS_TOKEN, optional: true }
+          ports:
+            - name: health
+              containerPort: 8080
+            - name: sandbox-api
+              containerPort: 8081
+            - name: api-proxy
+              containerPort: 8082
+          # /healthz answers once the startup reconcile is done, which can take a while
+          # after a crash; the startup probe allows 5 minutes for it.
+          startupProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 2Gi }  # mirror fetches and pushes run git here
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # A directory, not a subPath, so the kubelet swaps config.yaml in place
+            # after an apply and the controller reloads it without a restart.
+            - name: config
+              mountPath: /etc/jingles
+              readOnly: true
+            - name: home
+              mountPath: /home/jingles
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: jingles-engine-data
+        - name: config
+          configMap:
+            name: jingles-config
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

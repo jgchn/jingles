@@ -1,0 +1,13 @@
+# The Go controller's manifests, with nothing specific to one install. Never applied
+# directly: engine/deploy/configure renders generated/, an overlay that adds the
+# namespace, image, config.yaml, agents ConfigMap, Secrets, LiteLLM and deps egress,
+# and StorageClass (../README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - serviceaccounts.yaml
+  - rbac.yaml
+  - pvc.yaml
+  - controller.yaml
+  - services.yaml
+  - networkpolicies.yaml

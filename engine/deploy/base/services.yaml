@@ -1,0 +1,18 @@
+# The controller as agent pods reach it (cluster.controller_internal_url): the sandbox
+# API on 8081 and api-proxy on 8082 (cluster.api_proxy_port). Not routed; the
+# jingles-controller-ingress NetworkPolicy admits only agent pods to either.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jingles-controller-internal
+spec:
+  selector:
+    app.kubernetes.io/name: jingles
+    jingles.io/role: controller
+  ports:
+    - name: sandbox-api
+      port: 8081
+      targetPort: sandbox-api
+    - name: api-proxy
+      port: 8082
+      targetPort: api-proxy
