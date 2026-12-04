@@ -36,7 +36,7 @@ review:
   include_team_requests: true
   stale_after: 48h
   ignore_checks: []              # check names that don't hold a review for green CI
-  approve: false                 # true: a READY review of others' PRs approves them (auto)
+  approve: true                  # true: a READY review of others' PRs approves them (auto)
 fixer:
   authors: []                    # configure.sh sets [GITHUB_USER] when FIXER=on
   max_rounds: 5
