@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-js lint fmt clean deploy-config
+.PHONY: venv test test-js lint fmt clean deploy-config go-test go-vet go-fmt-check
 
 venv: $(STAMP)
 
@@ -26,6 +26,16 @@ lint: venv
 fmt: venv
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
+
+# The Go engine in engine/, its own module.
+go-test:
+	cd engine && go test ./...
+
+go-vet:
+	cd engine && go vet ./...
+
+go-fmt-check:
+	@out="$$(gofmt -l engine)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # Render deploy/jingles.env into deploy/generated/ (client-side only; applies nothing).
 deploy-config: venv
