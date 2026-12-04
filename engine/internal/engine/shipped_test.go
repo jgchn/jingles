@@ -1,0 +1,226 @@
+package engine
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+// Scenarios for what the shipped agent files declare beyond the PR loop: the
+// reviewer's last_end rule, the issue agents, and paused: in config.
+
+type issueOpt func(*core.Issue)
+
+// issue is frank's open issue #n, unowned, with no comments of Jingles'.
+func issue(n int, opts ...issueOpt) *core.Issue {
+	is := &core.Issue{Repo: repo, Number: n, Title: "Crash on start", Author: "frank", State: "open",
+		BodyHash: "body-1", CreatedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour)}
+	for _, o := range opts {
+		o(is)
+	}
+	return is
+}
+
+func assigned(logins ...string) issueOpt { return func(is *core.Issue) { is.Assignees = logins } }
+func body(hash string) issueOpt          { return func(is *core.Issue) { is.BodyHash = hash } }
+func closed(is *core.Issue)              { is.State = "closed" }
+func commentAt(at time.Time) issueOpt    { return func(is *core.Issue) { is.HumanActivityAt = at } }
+
+// asked is the issue reviewer's ask of erin at at, with reactions.
+func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
+	return func(is *core.Issue) {
+		is.Asks = map[string]core.Ask{"issue-reviewer": {CommentID: id, Mentions: []string{"erin"}, CreatedAt: at, Reactions: reactions}}
+	}
+}
+
+func TestShippedAgentScenarios(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edits []func(*string, map[string]string)
+		run   func(t *testing.T, h *harness)
+	}{
+		{
+			// test_done_pr_wakes_only_on_new_commits_or_requests
+			name: "a finished review wakes on a request, not a comment",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.finish(1, "READY", "")
+				h.gh.set(pr(1, checks(green), human(h.clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a")
+				h.gh.set(pr(1, checks(green), human(h.clock.Now()), requested(h.clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "reviewer/requested/running/a")
+			},
+		},
+		{
+			// test_waiting_pr_wakes_on_a_comment
+			name: "an unfinished review wakes on a comment",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(2, checks(green)))
+				h.step()
+				h.finish(2, "CONTINUE", "") // alice's PR: no fixer
+				h.gh.set(pr(2, checks(green), human(h.clock.Now())))
+				h.step()
+				h.wantRuns(2, "reviewer/first_sight/succeeded/a", "reviewer/human/running/a")
+			},
+		},
+		{
+			name:  "paused: in config stops runs from starting",
+			edits: []func(*string, map[string]string){withConfig("limits: {", "paused: true\nlimits: {")},
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/queued/a")
+				if len(h.l.launched) != 0 {
+					t.Errorf("launched %d runs while paused", len(h.l.launched))
+				}
+			},
+		},
+		{
+			// test_issue_watcher: new issue, edited, unassigned, reopened
+			name: "an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(101))
+				h.step()
+				h.finish(101, "NOTHING", "no change")
+				h.gh.setIssue(issue(101, body("body-2")))
+				h.step()
+				h.finish(101, "NOTHING", "")
+				h.gh.setIssue(issue(101, body("body-2"), assigned("erin")))
+				h.step()
+				h.gh.setIssue(issue(101, body("body-2")))
+				h.step()
+				h.finish(101, "NOTHING", "")
+				h.gh.setIssue(issue(101, body("body-2"), closed))
+				h.step()
+				h.gh.setIssue(issue(101, body("body-2")))
+				h.step()
+				h.wantRuns(101, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/edited/succeeded/-",
+					"issue-reviewer/unowned/succeeded/-", "issue-reviewer/reopened/running/-")
+			},
+		},
+		{
+			// test_follow_asks: a thumbs-up brings the reviewer back to assign
+			name: "an ask posted during a run is held until a reaction",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(102))
+				h.step()
+				// The run asks erin; the watch sees the ask while it still runs.
+				h.gh.setIssue(issue(102, asked(9, h.clock.Now(), nil)))
+				h.step()
+				h.finish(102, "ACTED", "")
+				for range 3 {
+					h.step()
+				}
+				h.wantRuns(102, "issue-reviewer/first_sight/succeeded/-")
+				if st := h.agentSubject("issue-reviewer", 102); st.HoldSince.IsZero() || st.HoldTrigger != "asked" {
+					t.Fatalf("hold after the run = %+v; want the ask held", st)
+				}
+				h.gh.quietIssue(issue(102, asked(9, t0, map[string]int{"+1": 1}))) // a reaction moves no updated_at
+				h.step()
+				h.wantRuns(102, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/asked/running/-")
+				if st := h.agentSubject("issue-reviewer", 102); !st.HoldSince.IsZero() {
+					t.Errorf("the hold outlived its run: %+v", st)
+				}
+			},
+		},
+		{
+			// test_follow_asks: no answer within issues.ask_timeout
+			name: "an unanswered ask lapses after the timeout, not at dormancy",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(103))
+				h.step()
+				h.finish(103, "ACTED", "")
+				h.gh.setIssue(issue(103, asked(9, h.clock.Now(), nil)))
+				h.step()
+				h.at(49 * time.Hour)
+				if st := h.agentSubject("issue-reviewer", 103); st.Dormant || st.HoldSince.IsZero() {
+					t.Fatalf("at 49h: %+v; want the ask still held", st)
+				}
+				h.at(71 * time.Hour)
+				h.wantRuns(103, "issue-reviewer/first_sight/succeeded/-")
+				h.at(73 * time.Hour)
+				h.wantRuns(103, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/asked/running/-")
+			},
+		},
+		{
+			// test_follow_asks: a thumbs-down brings the reviewer back too
+			name: "a thumbs-down on an ask releases it",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(104))
+				h.step()
+				h.finish(104, "ACTED", "")
+				h.gh.setIssue(issue(104, asked(9, h.clock.Now(), nil)))
+				h.step()
+				h.gh.quietIssue(issue(104, asked(9, h.clock.Now(), map[string]int{"-1": 1, "eyes": 2})))
+				h.step()
+				h.wantRuns(104, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/asked/running/-")
+			},
+		},
+		{
+			// test_issue_implementer_trigger, test_needs_input_answer_brings_it_back
+			name: "the implementer starts when I'm assigned and comes back for an answer",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(105))
+				h.step()
+				h.finish(105, "NOTHING", "")
+				h.gh.setIssue(issue(105, assigned(owner)))
+				h.step()
+				h.finish(105, "NEEDS_INPUT", "which flag?")
+				h.gh.setIssue(issue(105, assigned(owner), commentAt(h.clock.Now())))
+				h.step()
+				h.finish(105, "DONE", "implemented") // one run at a time: the implementer was queued first
+				h.step()
+				h.finish(105, "NOTHING", "")
+				h.gh.setIssue(issue(105, assigned(owner), commentAt(h.clock.Now())))
+				h.step()
+				h.finish(105, "NOTHING", "")
+				h.step()
+				h.wantRuns(105, "issue-reviewer/first_sight/succeeded/-", "issue-implementer/assigned/succeeded/-",
+					"issue-implementer/answered/succeeded/-", "issue-reviewer/human/succeeded/-",
+					"issue-reviewer/human/succeeded/-") // done: a comment no longer wakes it
+			},
+		},
+		{
+			// test_already_done_brings_the_reviewer_back
+			name: "an implementer that finds it done hands the issue to the reviewer",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(106))
+				h.step()
+				h.finish(106, "NOTHING", "")
+				h.gh.setIssue(issue(106, assigned(owner)))
+				h.step()
+				h.finish(106, "ALREADY_DONE", "fixed by #12")
+				h.step()
+				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-implementer/assigned/succeeded/-",
+					"issue-reviewer/next/running/-")
+			},
+		},
+		{
+			// test_blocked_implementer_pings
+			name: "a blocked implementer pings",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(107, assigned("erin")))
+				h.step()
+				h.finish(107, "NOTHING", "")
+				h.gh.setIssue(issue(107, assigned("erin", owner)))
+				h.step()
+				h.finish(107, "BLOCKED", "too big")
+				h.step()
+				if got := h.pings.kinds(); !slices.Contains(got, "blocked") {
+					t.Errorf("pings = %v, want blocked", got)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.edits...)
+			tc.run(t, h)
+		})
+	}
+}
