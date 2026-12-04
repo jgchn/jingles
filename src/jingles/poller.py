@@ -142,8 +142,9 @@ class Poller:
         seen = self._seen_updated.get((item.repo, item.number))
         if row is None or row.review_held_since is not None:  # CI moves without updated_at
             return True
-        if row.checks_state == "awaiting_approval":  # so is approving it
-            return True
+        in_scope = self._cfg.ci_approver.scope == "all" or row.review_requested_ever
+        if self._ci_approver and in_scope and row.checks_state == "awaiting_approval":
+            return True  # so is approving it
         return row.head_sha != item.head_sha or seen != item.updated_at
 
     def _poll_issues(self, conn: sqlite3.Connection, repo: str, now: datetime) -> None:

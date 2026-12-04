@@ -63,9 +63,9 @@ ci_approver:                     # approves outside contributors' held CI (DESIG
     - .github/**
     - scripts/ci-*
     - k8s/ci/**
-    - Makefile
+    - "**/Makefile"
     - "**/*.mk"
-    - Dockerfile*
+    - "**/Dockerfile*"
     - .golangci*
   dependency_paths:              # new third-party code; the model is told to look at it
     - "**/go.mod"
@@ -77,7 +77,6 @@ ci_approver:                     # approves outside contributors' held CI (DESIG
     - "**/pyproject.toml"
   inert_paths:                   # files CI never runs: changing only these is approved
     - "**/*.md"
-    - docs/**
 
 limits:
   agent_jobs: 8

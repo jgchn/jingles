@@ -359,7 +359,7 @@ Git runs in the controller with the same memory-capped, hook-free settings as it
 
 GitHub holds the `pull_request` workflow runs of an outside contributor's PR until a maintainer approves them, and the green-CI gate (4.3) holds the review until CI passes, so without an approval neither CI nor the reviewer ever runs. Approving the runs doesn't approve the PR: it lets the PR's code run on the repo's runners. Fork runs get a read-only token and no secrets, but they use runner minutes, reach the network, and in inference-sim can pick the cluster's self-hosted runners, since `ci.yml` chooses runners with the PR's own copy of `scripts/ci-runners.sh`. So the question for each held head is whether its code, if hostile, could do anything in CI beyond building and testing itself. Like the assigner, the CI approver is a step of the poller, not an agent Job: the controller gathers evidence, hard rules settle the clear cases, and one LLM call with no tools judges the rest.
 
-**Held runs.** GitHub reports a held run as `status: completed`, `conclusion: action_required`, with no check runs, so the head looks like one without CI. `get_pr` reads them from the Actions runs it already lists for the head (`PRSnapshot.held_runs`): only `pull_request` runs, since comment-triggered ones (in inference-sim, the Claude Code Action and the Deliver verify workflow) aren't the PR's CI. A head with held runs has `checks_state` `awaiting_approval`: the green-CI gate stays shut, the reviewer can't approve the PR, and the poller fetches the PR every cycle, since approving doesn't change `updated_at`.
+**Held runs.** GitHub reports a held run as `status: completed`, `conclusion: action_required`, with no check runs, so the head looks like one without CI. `get_pr` reads them from the Actions runs it already lists for the head (`PRSnapshot.held_runs`): only `pull_request` runs, since comment-triggered ones (in inference-sim, the Claude Code Action and the Deliver verify workflow) aren't the PR's CI. A head with held runs has `checks_state` `awaiting_approval`: the green-CI gate stays shut, the reviewer can't approve the PR, and, while the CI approver is on and the PR is in its scope, the poller fetches the PR every cycle, since approving doesn't change `updated_at`.
 
 **Candidates.** Each poll, after the assigner, every open, non-draft PR not by me or a bot (bot PRs' CI comes from `workflow_dispatch` in the delivery loop) whose head is `awaiting_approval` and has no decision yet, oldest first, at most 3 per repo. With `ci_approver.scope: reviewed` (the default), only PRs that requested my review, since those are the ones the gate holds; `all` takes every PR. A decided head whose runs started without the CI approver (someone approved them on GitHub) is recorded as approved by `other`, which also counts as the author having had CI approved before.
 
@@ -729,9 +729,9 @@ ci_approver:                     # 4.8; criteria live in config/agents/pr-ci-app
   scope: reviewed                # reviewed: PRs that requested my review; all: every PR
   max_diff_chars: 40000
   min_account_age: 30d
-  ci_paths: [.github/**, scripts/ci-*, k8s/ci/**, Makefile, "**/*.mk", Dockerfile*, .golangci*]
+  ci_paths: [.github/**, scripts/ci-*, k8s/ci/**, "**/Makefile", "**/*.mk", "**/Dockerfile*", .golangci*]
   dependency_paths: ["**/go.mod", "**/go.sum", "**/package.json", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/requirements*.txt", "**/pyproject.toml"]
-  inert_paths: ["**/*.md", docs/**]
+  inert_paths: ["**/*.md"]
 
 limits:
   agent_jobs: 8

@@ -143,9 +143,9 @@ class CIApproverConfig(_Model):
         ".github/**",
         "scripts/ci-*",
         "k8s/ci/**",
-        "Makefile",
+        "**/Makefile",
         "**/*.mk",
-        "Dockerfile*",
+        "**/Dockerfile*",
         ".golangci*",
     ]
     # New third-party code that runs in CI; the model is told to look at it.
@@ -159,7 +159,7 @@ class CIApproverConfig(_Model):
         "**/pyproject.toml",
     ]
     # Files CI never executes: a PR changing only these is approved without the model.
-    inert_paths: list[str] = ["**/*.md", "docs/**"]
+    inert_paths: list[str] = ["**/*.md"]
 
 
 class LimitsConfig(_Model):
