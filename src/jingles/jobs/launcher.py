@@ -361,6 +361,8 @@ class JobLauncher:
             conn = self._conn()
             for run in db.list_runs(conn, req.repo, req.number, [RunStatus.QUEUED]):
                 if run.kind == req.kind:
+                    if run.trigger == Trigger.BACKFILL and req.trigger != Trigger.BACKFILL:
+                        db.set_run_trigger(conn, run.id, req.trigger)  # updates go first
                     return run.id
             model, sha = self.cfg.model_for(req.kind.value), claude_config.current_sha(self.cfg)
             return db.create_run(conn, req, model, self.clock(), sha)

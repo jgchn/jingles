@@ -90,7 +90,8 @@ def apply_issue(
     now: datetime | None = None,
 ) -> Applied:
     """Carry out a finished issue run's decision (module docstring). A refused decision or
-    a failed push fails the run, with an alert; a GitHub error leaves it to the caller."""
+    a failed push or GitHub error fails the run, with an alert; only an unexpected
+    exception is left to the caller."""
     if not result.ok:
         return Applied(result)
     now = now or utcnow()

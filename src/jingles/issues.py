@@ -103,6 +103,7 @@ class IssueWatcher:
             updated_at=item.updated_at,
             seen_at=seen,
             first_seen_at=now,
+            events_at=now,  # reopens from before Jingles watched never count
             implemented_at=now,
         )
         db.upsert_watched_issue(conn, row)

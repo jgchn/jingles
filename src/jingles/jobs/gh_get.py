@@ -119,7 +119,8 @@ def check(path: str, repos: list[str], kind: RunKind | None = None) -> tuple[str
         repo = m.groupdict().get("repo")
         if repo is None:  # search: public unless scoped to a watched repo
             q = dict((k, v) for k, _, v in params)["q"]
-            scoped = any(f"repo:{r}".lower() in q.lower() for r in repos)
+            scopes = {s.lower() for s in re.findall(r"(?i)repo:([^+\s]+)", q)}
+            scoped = bool(scopes) and scopes <= {r.lower() for r in repos}
             return None, "" if scoped else "search"
         if repo in repos:
             return None, ""

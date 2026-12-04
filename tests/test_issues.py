@@ -250,6 +250,18 @@ def test_first_poll_backfills_open_issues_without_fetching_them(
     assert len(fake_launcher.requests) == 1 and not hub.calls
 
 
+def test_backfill_never_counts_reopens_from_before_jingles_watched(
+    watcher, conn, hub: IssueHub, fake_launcher: FakeLauncher
+) -> None:
+    old = NOW - timedelta(days=30)
+    hub.add_issue(events=(IssueEvent("reopened", "bob", old), IssueEvent("reopened", "bob", old)))
+    watcher.poll_repo(conn, REPO, NOW)
+    hub.comment("bob", "Any news?")
+    watcher.poll_repo(conn, REPO, hub.tick())
+    assert db.get_watched_issue(conn, REPO, N).human_reopens == 0
+    assert _kinds(fake_launcher)[-1] == (RunKind.ISSUE_REVIEWER, Trigger.HUMAN_COMMENT)
+
+
 def test_without_backfill_old_issues_wait_for_a_change(
     issues_cfg: Config, conn, hub: IssueHub, fake_launcher: FakeLauncher, alert
 ) -> None:
@@ -720,6 +732,18 @@ def test_queue_serves_pr_runs_then_issue_updates_then_a_capped_backfill(
     assert any("-tip-" in name for name in batch.jobs)
     conn = db.connect(db_path)
     assert db.get_run(conn, backfill[2]).status == RunStatus.QUEUED
+
+
+def test_an_update_promotes_a_queued_backfill_run(issues_cfg: Config, db_path: Path, alert) -> None:
+    install_agent_config(issues_cfg)
+    launcher = JobLauncher(
+        issues_cfg, db_path, FakeBatch(), None, on_finished=lambda *_: None, alert=alert
+    )
+    issue = lambda t: RunRequest(REPO, N, RunKind.ISSUE_REVIEWER, t, "", "auto")  # noqa: E731
+    run_id = launcher.enqueue(issue(Trigger.BACKFILL))
+    assert launcher.enqueue(issue(Trigger.HUMAN_COMMENT)) == run_id
+    assert launcher.enqueue(issue(Trigger.BACKFILL)) == run_id
+    assert db.get_run(db.connect(db_path), run_id).trigger == Trigger.HUMAN_COMMENT
 
 
 def test_each_reopen_counts_once_even_before_its_run(

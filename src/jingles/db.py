@@ -611,6 +611,12 @@ def set_run_config_sha(conn: sqlite3.Connection, run_id: int, config_sha: str) -
         conn.execute("UPDATE runs SET config_sha=? WHERE id=?", (config_sha, run_id))
 
 
+def set_run_trigger(conn: sqlite3.Connection, run_id: int, trigger: Trigger) -> None:
+    """Re-label a queued run, e.g. promote a backfill run a later update joined."""
+    with conn:
+        conn.execute("UPDATE runs SET trigger=? WHERE id=?", (trigger.value, run_id))
+
+
 def get_run(conn: sqlite3.Connection, run_id: int) -> RunRecord | None:
     row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     return _from_db(RunRecord, row) if row else None

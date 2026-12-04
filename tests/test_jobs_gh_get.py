@@ -8,6 +8,7 @@ import pytest
 from conftest import REPO
 from jingles.config import Config
 from jingles.jobs import gh_get
+from jingles.types import RunKind
 
 SHA = "a" * 40
 P = f"repos/{REPO}"
@@ -190,6 +191,18 @@ def test_issue_runs_read_more_of_the_watched_repos_for_free(
 ) -> None:
     assert gh_get.main([path], _github(sent)) == 0
     assert len(sent) == 1 and not (issue_run / "public-reads").exists()
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        f"repo:{REPO}+repo:{UPSTREAM}+foo",  # GitHub ORs repo: qualifiers
+        f"repo:{REPO}-evil+foo",
+        "foo",
+    ],
+)
+def test_searches_not_scoped_to_watched_repos_are_public(q: str) -> None:
+    assert gh_get.check(f"search/code?q={q}", [REPO], RunKind.ISSUE_REVIEWER) == (None, "search")
 
 
 def test_issue_runs_read_public_repos_within_a_budget(
