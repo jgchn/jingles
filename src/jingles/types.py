@@ -272,10 +272,6 @@ class Discussion:
     assignees: tuple[str, ...] = ()
     participants: tuple[str, ...] = ()  # commenters, and reviewers on a PR
 
-    def involves(self, login: str) -> bool:
-        me = login.lower()
-        return any(u.lower() == me for u in (self.author, *self.assignees, *self.participants))
-
 
 # --- Runs and drafts -------------------------------------------------------------
 

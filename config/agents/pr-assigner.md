@@ -1,6 +1,6 @@
 # When a PR needs my review
 
-You decide whether I should be added as a reviewer on a pull request I didn't author and wasn't asked to review. Clear cases are already settled before you see the PR: an @-mention of me, a revert of my code, or a sensitive path means I'm assigned; an approval on the current head, or a requested reviewer who wrote more of the changed code than I did, means I'm not. You judge everything else.
+You decide whether I should be added as a reviewer on a pull request I didn't author and wasn't asked to review. Clear cases are already settled before you see the PR: an @-mention of me, a revert of my code, or a sensitive path means I'm assigned; an approval that is still its reviewer's latest word, or a requested or reviewing person who wrote more of the changed code than I did, means I'm not. You judge everything else.
 
 You get the PR (title, body, paths, diff) and the evidence the controller computed. Trust the evidence for facts about authorship and discussion; use the diff to judge how much the change matters. An evidence field marked unknown means it couldn't be computed, not that the answer is no.
 

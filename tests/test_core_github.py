@@ -551,7 +551,6 @@ def test_get_discussion_collects_pr_participants() -> None:
     d = gh.get_discussion(REPO, 5)
     assert (d.is_pr, d.author, d.assignees) == (True, "frank", ("jgchn",))
     assert d.participants == ("bob", "carol", "ghost")
-    assert d.involves("JGCHN") and not d.involves("dave")
 
 
 def test_get_discussion_of_an_issue_skips_review_endpoints() -> None:

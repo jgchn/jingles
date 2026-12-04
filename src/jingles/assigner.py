@@ -150,6 +150,8 @@ class Assigner:
         gathered = Evidence(self._cfg, conn, self._github, snap, teams, now)
         evidence = gathered.gather()
         verdict = rule_verdict(evidence)
+        if verdict is not None and verdict.decision == "skip" and gathered.incomplete:
+            return None  # authorship may be undercounted; retry when the email cache is warmer
         config_sha, text = criteria
         if verdict is None:
             if self._llm_down == now:
@@ -264,6 +266,7 @@ class Evidence:
         self.git = Git(cfg.cluster.mirror_dir(snap.repo))
         self.lookups = MAX_EMAIL_LOOKUPS
         self.unresolved: set[str] = set()  # emails whose commit GitHub didn't have, this time
+        self.incomplete = False  # the lookup budget ran out, so authorship may be undercounted
         self.base = self.head = ""
         self.diff = ""  # the full diff, for the model
 
@@ -321,7 +324,10 @@ class Evidence:
         cached = db.get_email_login(self.conn, email)
         if cached is not None:
             return cached or None
-        if self.lookups <= 0 or email in self.unresolved:
+        if email in self.unresolved:
+            return None
+        if self.lookups <= 0:
+            self.incomplete = True  # decide() won't record a rule skip on partial evidence
             return None
         self.lookups -= 1
         found = self.github.commit_login(self.snap.repo, sha)
@@ -564,11 +570,9 @@ class Evidence:
         person who wrote more of the changed lines than I did."""
         latest: dict[str, str] = {}
         for a in self.snap.activity:
-            if a.kind == "review" and a.review_state in (
-                "APPROVED",
-                "CHANGES_REQUESTED",
-                "DISMISSED",
-            ):
+            if a.is_bot or a.kind != "review":
+                continue
+            if a.review_state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
                 latest[a.author.lower()] = a.review_state
         author = self.snap.author.lower()
         approved = sorted(
@@ -855,7 +859,8 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 def parse_codeowners(text: str) -> list[tuple[re.Pattern[str], tuple[str, ...]]]:
     """(path regex, owners) per CODEOWNERS rule, in file order (the last match wins).
     gitignore-style: a leading or inner `/` anchors to the root, a trailing `/` means a
-    directory, and a match on a directory covers everything under it."""
+    directory, and a match on a directory covers everything under it (but `dir/*` covers only
+    the files directly in `dir`)."""
     rules = []
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip() if not raw.lstrip().startswith("\\#") else raw.strip()
@@ -865,6 +870,6 @@ def parse_codeowners(text: str) -> list[tuple[re.Pattern[str], tuple[str, ...]]]
         anchored = "/" in pattern.rstrip("/")
         body = glob_regex(pattern.strip("/")).pattern
         prefix = "" if anchored else "(?:.*/)?"
-        suffix = "/.*" if pattern.endswith("/") else "(?:/.*)?"
+        suffix = "/.*" if pattern.endswith("/") else "" if pattern.endswith("/*") else "(?:/.*)?"
         rules.append((re.compile(prefix + body + suffix), tuple(owners)))
     return rules

@@ -218,6 +218,15 @@ def test_an_approval_covers_it(setup, conn, now, fake_github):
     assert (rec.decision, rec.reason) == ("skip", "Already covered by bob.")
 
 
+def test_a_bot_approval_does_not_cover_it(setup, conn, now, fake_github):
+    approval = PRActivity("review", "auto", now, "", False, review_state="APPROVED", is_bot=True)
+    a, pr = setup(ScriptedLLM(SKIP), files={"sched.go": "package sim\n"}, activity=(approval,))
+
+    rec = a.decide(conn, pr, [], now)
+
+    assert rec.decided_by == "llm"
+
+
 def test_a_bigger_owner_reviewing_covers_it(setup, conn, now, mirror, fake_github):
     bobs = "package sim\n\nfunc Other() int {\n\tx := 2\n\treturn x * 3\n}\n"
     mirror.commit({"sched.go": bobs}, "Bob", BOB)  # 3 of the 5 lines it removes are bob's
@@ -402,6 +411,14 @@ def test_parse_reply_takes_the_last_line():
     assert asg.parse_reply("") is None
 
 
+def test_no_rule_skip_when_the_lookup_budget_runs_out(setup, conn, now, monkeypatch):
+    monkeypatch.setattr(asg, "MAX_EMAIL_LOOKUPS", 0)
+    a, pr = setup(ScriptedLLM())
+
+    assert a.decide(conn, pr, [], now) is None  # alice's email unresolved: retry next poll
+    assert db.latest_assignment(conn, REPO, pr.number) is None
+
+
 def test_glob_regex():
     rx = asg.glob_regex(".github/workflows/**")
     assert rx.fullmatch(".github/workflows/ci.yml") and rx.fullmatch(".github/workflows/a/b.yml")
@@ -425,6 +442,8 @@ def test_codeowners_last_match_wins_and_gitignore_anchoring():
     assert owners("sim/a.go") == ("@sim",)
     assert owners("sim/x/a.go") == ("@all",)  # * stays within a directory
     assert owners("pkg/README") == ("@me",)  # no slash: any depth
+    nested = asg.parse_codeowners("docs/* @me\n")
+    assert nested[0][0].fullmatch("docs/a.md") and not nested[0][0].fullmatch("docs/x/b.md")
 
 
 def test_references_and_mentions_skip_code():
