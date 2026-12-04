@@ -94,7 +94,7 @@ if [ -n "${JCFG_CONTROL_ISSUE:-}" ]; then
 fi
 case "${JCFG_FIXER:-off}" in on | off) ;; *) die "FIXER must be on or off" ;; esac
 case "${JCFG_ASSIGNER:-off}" in on | off) ;; *) die "ASSIGNER must be on or off" ;; esac
-case "${JCFG_CI_APPROVER:-off}" in on | off) ;; *) die "CI_APPROVER must be on or off" ;; esac
+case "${JCFG_CI_APPROVER:-off}" in on | auto | off) ;; *) die "CI_APPROVER must be on, auto, or off" ;; esac
 # Only immutable images: a full commit sha tag (what CI pushes) or a digest, so a new push
 # can't change a running deploy and imagePullPolicy IfNotPresent is safe.
 image=$(v IMAGE)
@@ -157,7 +157,9 @@ cfg["slack"]["team_channel"] = os.environ.get("JCFG_SLACK_TEAM_CHANNEL", "")
 cfg["fixer"]["authors"] = [env("GITHUB_USER")] if os.environ.get("JCFG_FIXER") == "on" else []
 cfg["assigner"]["enabled"] = os.environ.get("JCFG_ASSIGNER") == "on"
 # Approving held runs needs GITHUB_TOKEN with Actions write (deploy/README.md).
-cfg["ci_approver"]["enabled"] = os.environ.get("JCFG_CI_APPROVER") == "on"
+cfg["ci_approver"]["enabled"] = os.environ.get("JCFG_CI_APPROVER") in ("on", "auto")
+if os.environ.get("JCFG_CI_APPROVER") == "auto":
+    cfg["ci_approver"]["mode"] = "auto"
 if "JCFG_CONTROL_ISSUE" in os.environ:  # optional; set but empty disables the control issue
     cfg["control"]["issue"] = env("CONTROL_ISSUE")
 cfg["cluster"]["image"] = env("IMAGE")

@@ -16,8 +16,9 @@ approve or escalate, and nothing is ever posted to the PR.
 
 In `suggest` mode every decision is a Slack message to me, and the runs start only when I
 approve them (on GitHub, or /approveci on the control issue). In `auto` mode approve
-decisions are carried out right away and the rest come to me. Before approving, the
-controller re-reads the PR: it must still be open at the decision's head with runs held.
+decisions are carried out right away without a message, and the rest come to me. Before
+approving, the controller re-reads the PR: it must still be open at the decision's head with
+runs held.
 """
 
 import json
@@ -168,9 +169,11 @@ class CIApprover:
             "CI approver: %s#%s %s (%s)", snap.repo, snap.number, verdict.decision, verdict.reason
         )
         problem = None
-        if verdict.decision == "approve" and self._cfg.ci_approver.mode == "auto":
+        auto = verdict.decision == "approve" and self._cfg.ci_approver.mode == "auto"
+        if auto:
             problem = self._approve(conn, snap, decision_id, "auto", now)
-        self._notify(_message(snap, verdict, self._cfg.ci_approver.mode, problem))
+        if not auto or problem:  # a successful auto approval needs nothing from me
+            self._notify(_message(snap, verdict, self._cfg.ci_approver.mode, problem))
         return db.latest_ci_decision(conn, snap.repo, snap.number)
 
     def approve_command(
@@ -288,8 +291,6 @@ def _message(snap: PRSnapshot, verdict: Verdict, mode: str, problem: str | None)
     link = f"<{snap.url}|{snap.repo.split('/')[-1]}#{snap.number}> {snap.title} (@{snap.author})"
     how = f"Comment `/approveci {snap.url}` on the control issue, or approve it on GitHub."
     if verdict.decision == "approve":
-        if mode == "auto" and problem is None:
-            return f":white_check_mark: Approved CI for {link}: {verdict.reason}"
         if problem:
             return f":warning: Couldn't approve CI for {link}: {problem}. {how}"
         return (

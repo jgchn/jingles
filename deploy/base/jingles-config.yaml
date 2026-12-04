@@ -58,8 +58,8 @@ assigner:                        # DESIGN.md 4.7
     - Dockerfile
 
 ci_approver:                     # approves outside contributors' held CI (DESIGN.md 4.8)
-  enabled: false                 # configure.sh sets true when CI_APPROVER=on
-  mode: suggest                  # suggest: Slack me, approve on /approveci; auto: approve safe ones
+  enabled: false                 # configure.sh sets true when CI_APPROVER=on or auto
+  mode: suggest                  # suggest: Slack me, approve on /approveci; auto (CI_APPROVER=auto): approve safe ones quietly
   scope: reviewed                # reviewed: PRs that requested my review; all: every PR
   max_diff_chars: 40000          # a longer diff comes to me, not the model
   min_account_age: 30d           # younger accounts with no contributions come to me

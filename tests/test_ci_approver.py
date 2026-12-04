@@ -130,7 +130,7 @@ def test_auto_mode_approves_what_the_model_finds_safe(setup, conn) -> None:
 
     assert setup.gh.approved_runs == [(REPO, 41), (REPO, 42)]
     assert (rec.approved_by, rec.approved_at) == ("auto", NOW)
-    assert setup.pings[0].startswith(":white_check_mark: Approved CI for")
+    assert setup.pings == []  # nothing for me to do
 
 
 def test_not_safe_escalates_with_the_concerns_even_in_auto_mode(setup, conn) -> None:
