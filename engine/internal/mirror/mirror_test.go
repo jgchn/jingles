@@ -166,3 +166,28 @@ func TestGitGetsTheTokenUnderTheCap(t *testing.T) {
 		t.Errorf("credential fill = %q, %v", out, err)
 	}
 }
+
+func TestSyncKeepsJinglesRefs(t *testing.T) {
+	root, prHead := upstream(t)
+	m := &Mirrors{DataDir: t.TempDir(), Remote: root}
+	if err := m.Sync(ctx, repo, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	dir := m.Dir(repo)
+	bare := filepath.Join(root, repo+".git")
+	run(t, bare, "update-ref", "refs/heads/gone", prHead)
+	if err := m.Sync(ctx, repo, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	// The push built-in's temporary ref survives a sync; a branch deleted
+	// upstream is still pruned.
+	run(t, dir, "update-ref", "refs/jingles/push/1", prHead)
+	run(t, bare, "update-ref", "-d", "refs/heads/gone")
+	if err := m.Sync(ctx, repo, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	refs := run(t, dir, "for-each-ref", "--format=%(refname)")
+	if !strings.Contains(refs, "refs/jingles/push/1") || strings.Contains(refs, "refs/heads/gone") {
+		t.Errorf("refs after sync:\n%s", refs)
+	}
+}

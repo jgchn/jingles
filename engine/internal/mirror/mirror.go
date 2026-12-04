@@ -50,6 +50,11 @@ var gitAuthEnv = []string{
 	"GIT_TERMINAL_PROMPT=0",
 }
 
+// syncRefspecs are what Sync fetches and prunes: GitHub's own namespaces. A
+// mirror clone's default refspec is refs/*, whose prune would delete the push
+// built-in's temporary refs (refs/jingles/*) while a push is using them.
+var syncRefspecs = []string{"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", "+refs/pull/*:refs/pull/*"}
+
 // GitHubURL is where mirrors are cloned from.
 const GitHubURL = "https://github.com"
 
@@ -77,7 +82,8 @@ func (m *Mirrors) Sync(ctx context.Context, repo, token string) error {
 	}
 	dir := m.Dir(repo)
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
-		_, err := Git(ctx, dir, token, "fetch", "--prune", "origin")
+		args := append([]string{"fetch", "--prune", "origin"}, syncRefspecs...)
+		_, err := Git(ctx, dir, token, args...)
 		return err
 	}
 	// First use, or a clone that died partway.

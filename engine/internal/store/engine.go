@@ -12,7 +12,7 @@ import (
 
 func init() {
 	migrations = append(migrations,
-		// 2: what the engine tracks per agent and subject beyond agent_subjects, and
+		// 3: what the engine tracks per agent and subject beyond agent_subjects, and
 		// pings waiting for their moment (green CI, the end of quiet hours).
 		`
 CREATE TABLE agent_marks (
