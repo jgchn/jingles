@@ -7,7 +7,9 @@ name: Pages
 # since scheduled runs can be late or skipped.
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Every 30 minutes, off the top and half of the hour: GitHub delays or drops scheduled
+    # runs queued at busy minutes, and "*/30" ran once in 8 hours (2026-12-03).
+    - cron: "13,43 * * * *"
   push:
     branches: [main]
     paths:
