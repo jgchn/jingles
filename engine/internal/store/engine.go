@@ -1,0 +1,149 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+// Accessors and tables the engine's watch and run loop need beyond the shared ones.
+
+func init() {
+	migrations = append(migrations,
+		// 3: what the engine tracks per agent and subject beyond agent_subjects, and
+		// pings waiting for their moment (green CI, the end of quiet hours).
+		`
+CREATE TABLE agent_marks (
+	agent     TEXT    NOT NULL,
+	repo      TEXT    NOT NULL,
+	number    INTEGER NOT NULL,
+	active_at INTEGER NOT NULL DEFAULT 0, -- last trigger, run, or wake; dormancy counts from it
+	acked_at  INTEGER NOT NULL DEFAULT 0, -- newest comment hold.ack reacted to
+	PRIMARY KEY (agent, repo, number)
+);
+
+CREATE TABLE pending_pings (
+	agent      TEXT    NOT NULL,
+	repo       TEXT    NOT NULL,
+	number     INTEGER NOT NULL,
+	kind       TEXT    NOT NULL,
+	head       TEXT    NOT NULL,
+	detail     TEXT    NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (agent, repo, number)
+);
+`)
+}
+
+// Marks are the engine's per agent and subject times that agent_subjects lacks.
+type Marks struct {
+	ActiveAt time.Time
+	AckedAt  time.Time
+}
+
+// GetMarks returns the agent's marks on a subject; zero when there are none.
+func (s *Store) GetMarks(ctx context.Context, agent string, key core.SubjectKey) (Marks, error) {
+	var active, acked int64
+	err := s.db.QueryRowContext(ctx, `SELECT active_at, acked_at FROM agent_marks
+		WHERE agent = ? AND repo = ? AND number = ?`, agent, key.Repo, key.Number).Scan(&active, &acked)
+	if err = notFound(err); errors.Is(err, ErrNotFound) {
+		return Marks{}, nil
+	}
+	return Marks{ActiveAt: fromTS(active), AckedAt: fromTS(acked)}, err
+}
+
+// PutMarks stores the agent's marks on a subject.
+func (s *Store) PutMarks(ctx context.Context, agent string, key core.SubjectKey, m Marks) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_marks (agent, repo, number, active_at, acked_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number) DO UPDATE SET
+		active_at = excluded.active_at, acked_at = excluded.acked_at`,
+		agent, key.Repo, key.Number, ts(m.ActiveAt), ts(m.AckedAt))
+	return err
+}
+
+// PendingPing is a ping an end state asked for that has not gone out yet.
+type PendingPing struct {
+	Agent     string
+	Subject   core.SubjectKey
+	Kind      string
+	Head      string
+	Detail    string
+	CreatedAt time.Time
+}
+
+// PutPendingPing stores p, replacing any ping the agent still had pending on the
+// subject: its newer end state is what counts.
+func (s *Store) PutPendingPing(ctx context.Context, p PendingPing) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_pings (agent, repo, number, kind, head,
+		detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number) DO UPDATE SET
+		kind = excluded.kind, head = excluded.head, detail = excluded.detail, created_at = excluded.created_at`,
+		p.Agent, p.Subject.Repo, p.Subject.Number, p.Kind, p.Head, p.Detail, ts(p.CreatedAt))
+	return err
+}
+
+// DeletePendingPing drops the agent's pending ping on a subject, if any.
+func (s *Store) DeletePendingPing(ctx context.Context, agent string, key core.SubjectKey) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM pending_pings WHERE agent = ? AND repo = ? AND number = ?",
+		agent, key.Repo, key.Number)
+	return err
+}
+
+// PendingPings are every pending ping, oldest first.
+func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent, repo, number, kind, head, detail, created_at
+		FROM pending_pings ORDER BY created_at, agent, repo, number`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PendingPing
+	for rows.Next() {
+		var p PendingPing
+		var at int64
+		if err := rows.Scan(&p.Agent, &p.Subject.Repo, &p.Subject.Number, &p.Kind, &p.Head, &p.Detail, &at); err != nil {
+			return nil, err
+		}
+		p.CreatedAt = fromTS(at)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// RepoSnapshots are the stored snapshots of a repo's subjects of one kind.
+func (s *Store) RepoSnapshots(ctx context.Context, repo string, kind core.SubjectKind) ([]core.Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT snapshot FROM subjects WHERE repo = ? AND kind = ? ORDER BY number",
+		repo, string(kind))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.Snapshot
+	for rows.Next() {
+		var js string
+		if err := rows.Scan(&js); err != nil {
+			return nil, err
+		}
+		snap, err := decodeSnapshot(js)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, snap)
+	}
+	return out, rows.Err()
+}
+
+// PushedBy reports whether a Jingles run pushed sha to the subject: a built-in
+// push whose audit entry landed with that commit. A person's push wakes a
+// subject; the fixer's own does not.
+func (s *Store) PushedBy(ctx context.Context, key core.SubjectKey, sha string) (bool, error) {
+	if sha == "" {
+		return false, nil
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE repo = ? AND number = ?
+		AND path = ? AND outcome = ? AND response_id = ?`,
+		key.Repo, key.Number, core.ProxyPushPath, string(core.AuditOK), sha).Scan(&n)
+	return n > 0, err
+}

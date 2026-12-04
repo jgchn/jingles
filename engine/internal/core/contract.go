@@ -1,0 +1,117 @@
+package core
+
+import "time"
+
+// The wire contract between a run's pod and the controller pod. The in-pod helpers
+// (jingles-gh, jingles-gh-get, jingles-push, sandbox-run) and the servers (api-proxy,
+// the sandbox API) both build on these names, so they never drift apart.
+
+// Ports and paths of api-proxy, served by jingles-controller on cluster.api_proxy_port.
+const (
+	// ProxyGitHubPrefix forwards a GitHub REST call: METHOD /github/repos/o/r/... with
+	// the same query and body as api.github.com would take.
+	ProxyGitHubPrefix = "/github"
+	// ProxyGraphQLPath takes one GraphQL request body ({"query", "variables"}).
+	ProxyGraphQLPath = "/github/graphql"
+	// ProxyPushPath asks for the built-in push of the run's bundle (PushRequest).
+	ProxyPushPath = "/builtin/push"
+	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord).
+	ProxyStatePath = "/state"
+)
+
+// RunTokenHeader carries the per-run token on every call to api-proxy and the
+// sandbox API, as "Authorization: Bearer <token>".
+const RunTokenHeader = "Authorization"
+
+// Refusal is api-proxy's answer, with status 403, when a call is not allowed, and
+// with 409 when it is allowed but cannot be done now (for example the head moved).
+// A forwarded call returns GitHub's own status and body unchanged.
+type Refusal struct {
+	Refused string `json:"refused"` // one line, safe to show the agent
+	Action  string `json:"action,omitempty"`
+}
+
+// PushRequest asks for pr.push (fast-forward of the PR head) or, with Create, the
+// create-ref variant. The bundle is BundleFile in the run dir; the controller reads it
+// from the PVC and never trusts the pod's claim about its contents.
+type PushRequest struct {
+	Commit string `json:"commit"`           // the full sha the bundle ends at
+	Branch string `json:"branch,omitempty"` // create-ref only: the new branch name
+	Create bool   `json:"create,omitempty"`
+}
+
+// PushResult is the answer to a PushRequest that was carried out.
+type PushResult struct {
+	Pushed string `json:"pushed"` // the commit now at the branch tip
+	Branch string `json:"branch"`
+}
+
+// StateRecord is one script-agent decision, keyed by agent (from the run token),
+// subject, and head.
+type StateRecord struct {
+	Subject SubjectKey     `json:"subject"`
+	Head    string         `json:"head,omitempty"`
+	Value   map[string]any `json:"value"`
+	At      time.Time      `json:"at"`
+}
+
+// Files in a run's directory (cluster.data_dir/runs/<id>/), shared by the agent pod
+// and the controller through the PVC.
+const (
+	RunContextFile = "run-context.json" // written by the controller before launch
+	TranscriptFile = "transcript.jsonl"
+	ResultFile     = "result.json" // written by jingles-agent-run, always, even on failure
+	BundleFile     = "push.bundle" // written by jingles-push before it calls ProxyPushPath
+)
+
+// Environment variables a run's pod gets.
+const (
+	EnvRunContext = "JINGLES_RUN_CONTEXT" // path of RunContextFile
+	EnvRunDir     = "JINGLES_RUN_DIR"
+	EnvWorktree   = "JINGLES_WORKTREE"
+	EnvProxyURL   = "JINGLES_PROXY_URL"   // base URL of api-proxy
+	EnvSandboxURL = "JINGLES_SANDBOX_URL" // base URL of the sandbox API
+	EnvTokenFile  = "JINGLES_RUN_TOKEN_FILE"
+)
+
+// RunContext is what the controller tells a run before it starts. It replaces
+// review-context.json and the per-agent output files.
+type RunContext struct {
+	RunID    int64       `json:"run_id"`
+	Agent    string      `json:"agent"`
+	Subject  SubjectKey  `json:"subject"`
+	Kind     SubjectKind `json:"kind"`
+	Trigger  string      `json:"trigger"`
+	HeadSHA  string      `json:"head_sha,omitempty"`
+	LastHead string      `json:"last_head,omitempty"` // this agent's last successful run's head
+	// Grant is the run's grant rendered for the prompt: what it may read and do.
+	Grant string `json:"grant"`
+	// Posting is the subject's posting mode, manual or auto.
+	Posting string `json:"posting"`
+	// Earlier lists the audit entries of an earlier run on this head that a crash cut
+	// short, so a rerun knows what is already done.
+	Earlier []AuditEntry `json:"earlier,omitempty"`
+	// Feedback is what my edits to this agent's recent pending reviews said about
+	// its findings (DESIGN 6.3), newest first.
+	Feedback []Feedback `json:"feedback,omitempty"`
+}
+
+// Feedback is one signal from my edit to an agent's pending review: a finding I
+// deleted (bad) or rewrote (edited) before submitting.
+type Feedback struct {
+	Subject SubjectKey `json:"subject"`
+	Path    string     `json:"path,omitempty"`
+	Line    int        `json:"line,omitempty"`
+	Finding string     `json:"finding"`
+	Signal  string     `json:"signal"`
+	At      time.Time  `json:"at"`
+}
+
+// RunResult is ResultFile: how the run ended, as jingles-agent-run saw it.
+type RunResult struct {
+	ResultLine string  `json:"result_line,omitempty"` // for example "VERDICT: CONTINUE"
+	EndState   string  `json:"end_state,omitempty"`   // "CONTINUE"
+	Detail     string  `json:"detail,omitempty"`
+	CostUSD    float64 `json:"cost_usd,omitempty"`
+	Error      string  `json:"error,omitempty"`
+}

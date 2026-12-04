@@ -1,0 +1,419 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/policy"
+)
+
+var (
+	actionNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
+	scopeNameRE  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	agentNameRE  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	identRE      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+	typeNameRE   = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	placeholder  = regexp.MustCompile(`\{([^{}]*)\}`)
+	bodyFieldRE  = regexp.MustCompile(`^[a-z_]+(\[\])?(\.[a-z_]+(\[\])?)*$`)
+	configKeyRE  = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)*$`)
+	issueRefRE   = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
+	restMethods  = []string{"GET", "POST", "PATCH", "PUT", "DELETE"}
+)
+
+// errs collects validation errors with their paths, so one load reports all of
+// them.
+type errs []error
+
+func (e *errs) add(path, format string, args ...any) {
+	*e = append(*e, fmt.Errorf("%s: %s", path, fmt.Sprintf(format, args...)))
+}
+
+func (e *errs) wrap(path string, err error) {
+	if err != nil {
+		*e = append(*e, fmt.Errorf("%s: %w", path, err))
+	}
+}
+
+func (c *Config) validate() error {
+	var e errs
+	if c.Owner == "" {
+		e.add("owner", "required")
+	}
+	loc, err := time.LoadLocation(c.Timezone)
+	e.wrap("timezone", err)
+	c.loc = loc
+	if len(c.Repos) == 0 {
+		e.add("repos", "list at least one owner/name")
+	}
+	for i, r := range c.Repos {
+		if !core.ValidRepo(r) {
+			e.add(fmt.Sprintf("repos[%d]", i), "want owner/name, got %q", r)
+		} else if slices.Index(c.Repos, r) != i {
+			e.add(fmt.Sprintf("repos[%d]", i), "%s listed twice", r)
+		}
+	}
+	if c.LLM.BaseURL == "" {
+		e.add("llm.base_url", "required")
+	}
+	for _, m := range []struct {
+		path string
+		v    Mode
+	}{{"posting.my_prs", c.Posting.MyPRs}, {"posting.others_prs", c.Posting.OthersPRs}} {
+		if m.v != ModeManual && m.v != ModeAuto {
+			e.add(m.path, "must be manual or auto, got %q", m.v)
+		}
+	}
+	if c.CIApprover.Mode != "suggest" && c.CIApprover.Mode != "auto" {
+		e.add("ci_approver.mode", "must be suggest or auto")
+	}
+	if c.CIApprover.Scope != "reviewed" && c.CIApprover.Scope != "all" {
+		e.add("ci_approver.scope", "must be reviewed or all")
+	}
+	for name, n := range map[string]int{
+		"assigner.max_diff_chars": c.Assigner.MaxDiffChars, "ci_approver.max_diff_chars": c.CIApprover.MaxDiffChars,
+		"issues.public_reads": c.Issues.PublicReads,
+	} {
+		if n < 0 {
+			e.add(name, "must not be negative")
+		}
+	}
+	for name, n := range map[string]int{
+		"limits.agent_jobs": c.Limits.AgentJobs, "limits.sandbox_jobs": c.Limits.SandboxJobs,
+		"limits.calls_per_run": c.Limits.CallsPerRun, "cluster.agents_kept": c.Cluster.AgentsKept,
+	} {
+		if n < 1 {
+			e.add(name, "must be at least 1")
+		}
+	}
+	for repo := range c.Issues.Repos {
+		if !slices.Contains(c.Repos, repo) {
+			e.add("issues.repos."+repo, "not a watched repo")
+		}
+	}
+	c.validateAlerts(&e)
+	for _, k := range []string{"agent", "sandbox"} {
+		if c.Images[k] == "" {
+			e.add("images."+k, "required")
+		}
+	}
+
+	c.values = c.celValues()
+	for _, name := range sortedKeys(c.Actions) {
+		c.validateAction("actions."+name, name, c.Actions[name], &e)
+	}
+	for _, name := range sortedKeys(c.Scopes) {
+		c.validateScope("scopes."+name, name, c.Scopes[name], &e)
+	}
+	for _, name := range sortedKeys(c.Agents) {
+		c.validateGrant("agents."+name, name, c.Agents[name], &e)
+	}
+	return errors.Join(e...)
+}
+
+func (c *Config) validateAlerts(e *errs) {
+	a := c.Alerts
+	switch a.Sink {
+	case SinkNone:
+	case SinkSlack:
+		if a.SlackWebhookEnv == "" {
+			e.add("alerts.slack_webhook_env", "required for the slack sink")
+		}
+	case SinkGitHub:
+		if !issueRefRE.MatchString(a.GitHubIssue) {
+			e.add("alerts.github_issue", "want owner/repo#number for the github sink, got %q", a.GitHubIssue)
+		}
+	default:
+		e.add("alerts.sink", "must be none, slack, or github, got %q", a.Sink)
+	}
+	if a.QuietHours != "" {
+		r, err := parseTimeRange(a.QuietHours)
+		e.wrap("alerts.quiet_hours", err)
+		c.quiet = r
+	}
+}
+
+func (c *Config) validateGrant(path, agent string, g *Grant, e *errs) {
+	if !agentNameRE.MatchString(agent) {
+		e.add(path, "agent names are lowercase words joined by -")
+	}
+	if g == nil {
+		e.add(path, "empty grant")
+		return
+	}
+	if !g.Subjects.IsZero() {
+		e.wrap(path+".subjects", g.Subjects.Compile(policy.MustEnv(policy.SubjectVars...), true))
+	}
+	for i, r := range g.Repos {
+		if !slices.Contains(c.Repos, r) {
+			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%q is not a watched repo", r)
+		}
+	}
+	for i, name := range g.Read {
+		p := fmt.Sprintf("%s.read[%d]", path, i)
+		a := c.Actions[name]
+		switch {
+		case a == nil:
+			e.add(p, "unknown action %q", name)
+		case !a.IsRead():
+			e.add(p, "%s is not a read action; grant it under act:", name)
+		}
+	}
+	for i, en := range g.Act {
+		p := fmt.Sprintf("%s.act[%d]", path, i)
+		a := c.Actions[en.Action]
+		switch {
+		case a == nil:
+			e.add(p, "unknown action %q", en.Action)
+		case a.IsRead():
+			e.add(p, "%s is a read action; grant it under read:", en.Action)
+		}
+		if en.Scope != "" && c.Scopes[en.Scope] == nil {
+			e.add(p, "unknown scope %q", en.Scope)
+		}
+		if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
+			e.add(p, "target must be subject or repo, got %q", en.Target)
+		}
+		if slices.IndexFunc(g.Act, func(o GrantEntry) bool { return o.Action == en.Action }) != i {
+			// Two entries for one action would make matching ambiguous.
+			e.add(p, "%s is granted twice", en.Action)
+		}
+	}
+}
+
+func (c *Config) validateAction(path, name string, a *Action, e *errs) {
+	if !actionNameRE.MatchString(name) {
+		e.add(path, "action names are resource.action, for example pr.review")
+	}
+	if a == nil || (len(a.REST) == 0 && len(a.GraphQL) == 0 && a.Builtin == "") {
+		e.add(path, "needs rest, graphql, or builtin")
+		return
+	}
+	env := policy.MustEnv(policy.RequestVars...)
+	for i := range a.REST {
+		r := &a.REST[i]
+		p := fmt.Sprintf("%s.rest[%d]", path, i)
+		if !slices.Contains(restMethods, r.Method) {
+			e.add(p+".method", "must be one of %s", strings.Join(restMethods, ", "))
+		}
+		if !strings.HasPrefix(r.Path, "/") {
+			e.add(p+".path", "must start with /")
+		}
+		for _, m := range placeholder.FindAllStringSubmatch(r.Path, -1) {
+			if !identRE.MatchString(m[1]) {
+				e.add(p+".path", "bad placeholder {%s}", m[1])
+			}
+		}
+		if !r.When.IsZero() {
+			e.wrap(p+".when", r.When.Compile(env, true))
+		}
+		for _, f := range r.Require {
+			if !identRE.MatchString(f) {
+				e.add(p+".require", "bad field %q", f)
+			}
+		}
+	}
+	for i := range a.GraphQL {
+		g := &a.GraphQL[i]
+		p := fmt.Sprintf("%s.graphql[%d]", path, i)
+		if (g.Mutation == "") == (g.Query == "") {
+			e.add(p, "needs exactly one of mutation or query")
+		} else if !identRE.MatchString(g.Mutation + g.Query) {
+			e.add(p, "bad field name %q", g.Mutation+g.Query)
+		}
+		if !g.When.IsZero() {
+			e.wrap(p+".when", g.When.Compile(env, true))
+		}
+		for v, typ := range g.Node {
+			if !identRE.MatchString(v) || !typeNameRE.MatchString(typ) {
+				e.add(p+".node", "want variable: TypeName, got %s: %s", v, typ)
+			}
+		}
+	}
+	for _, f := range a.BodyFields {
+		if !bodyFieldRE.MatchString(f) {
+			e.add(path+".body_fields", "bad field %q", f)
+		}
+	}
+	switch a.Builtin {
+	case "", BuiltinReviewDelivery, BuiltinPush, BuiltinCreateRef:
+	default:
+		e.add(path+".builtin", "unknown built-in %q", a.Builtin)
+	}
+	if len(a.RedirectHosts) > 0 && !a.IsRead() {
+		e.add(path+".redirect_hosts", "only read actions follow redirects")
+	}
+}
+
+func (c *Config) validateScope(path, name string, s *Scope, e *errs) {
+	if !scopeNameRE.MatchString(name) {
+		e.add(path, "scope names are lowercase words joined by -")
+	}
+	if s == nil || (s.Allow.IsZero() && s.Verify == nil) {
+		e.add(path, "needs allow or verify")
+		return
+	}
+	// Each fetch and let sees the engine's variables and the names before it.
+	vars := slices.Clone(policy.RequestVars)
+	declare := func(p, n string) {
+		if !identRE.MatchString(n) || policy.IsBuiltinVar(n) || slices.Contains(vars, n) {
+			e.add(p, "%q cannot be a variable name here", n)
+			return
+		}
+		vars = append(vars, n)
+	}
+	for i := range s.Fetch {
+		it := &s.Fetch[i]
+		p := path + ".fetch." + it.Name
+		c.validateFetch(p, it.Name, &it.Value, vars, e)
+		declare(p, it.Name)
+	}
+	for i := range s.Let {
+		it := &s.Let[i]
+		p := path + ".let." + it.Name
+		e.wrap(p, it.Value.Compile(policy.MustEnv(vars...), false))
+		declare(p, it.Name)
+	}
+	env := policy.MustEnv(vars...)
+	if !s.Allow.IsZero() {
+		e.wrap(path+".allow", s.Allow.Compile(env, true))
+	}
+	if j := s.Judge; j != nil {
+		if s.Allow.IsZero() {
+			e.add(path+".judge", "a judge only narrows allow, which is missing")
+		}
+		if !strings.HasSuffix(j.Criteria, ".md") || strings.Contains(j.Criteria, "/") {
+			e.add(path+".judge.criteria", "want a criteria file name like consent-criteria.md")
+		}
+		if j.Input.IsZero() {
+			e.add(path+".judge.input", "required")
+		} else {
+			e.wrap(path+".judge.input", j.Input.Compile(env, false))
+		}
+		if !j.SkipIf.IsZero() {
+			e.wrap(path+".judge.skip_if", j.SkipIf.Compile(env, true))
+		}
+	}
+	for in, shape := range s.Inputs {
+		if !identRE.MatchString(in) {
+			e.add(path+".inputs", "bad input name %q", in)
+		}
+		if !InputShapes[shape] {
+			e.add(path+".inputs."+in, "shape must be sha, int, or login, got %q", shape)
+		}
+	}
+	if v := s.Verify; v != nil {
+		if c.Images[v.Image] == "" {
+			e.add(path+".verify.image", "%q is not a key of images", v.Image)
+		}
+		if strings.TrimSpace(v.Script) == "" {
+			e.add(path+".verify.script", "required")
+		}
+	}
+}
+
+func (c *Config) validateFetch(path, name string, f *Fetch, vars []string, e *errs) {
+	kinds := 0
+	for _, set := range []bool{f.GraphQL != "", f.REST != "", f.Audit != nil, f.Snapshot != ""} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds != 1 {
+		e.add(path, "needs exactly one of graphql, rest, audit, or snapshot")
+		return
+	}
+	env := policy.MustEnv(vars...)
+	for v, x := range f.Vars {
+		e.wrap(path+".vars."+v, x.Compile(env, false))
+		f.Vars[v] = x
+	}
+	switch {
+	case f.GraphQL != "":
+		if f.Paginate.All {
+			e.add(path+".paginate", "a GraphQL fetch lists the connections to page through")
+		}
+	case f.REST != "":
+		method, rest, _ := strings.Cut(f.REST, " ")
+		if method != "GET" || !strings.HasPrefix(rest, "/") {
+			e.add(path+".rest", `want "GET /path", got %q`, f.REST)
+		}
+		for _, m := range placeholder.FindAllStringSubmatch(rest, -1) {
+			if _, err := env.Compile(m[1]); err != nil {
+				e.wrap(path+".rest", err)
+			}
+		}
+		if len(f.Paginate.Connections) > 0 {
+			e.add(path+".paginate", "a REST fetch paginates with true")
+		}
+		if len(f.Vars) > 0 {
+			e.add(path+".vars", "REST fetches take values in {placeholders}")
+		}
+	case f.Audit != nil:
+		a := f.Audit
+		if a.Agent.IsZero() {
+			e.add(path+".audit.agent", "required")
+		} else {
+			e.wrap(path+".audit.agent", a.Agent.Compile(env, false))
+		}
+		if c.Actions[a.Action] == nil {
+			e.add(path+".audit.action", "unknown action %q", a.Action)
+		}
+		if !a.Mentions.IsZero() {
+			e.wrap(path+".audit.mentions", a.Mentions.Compile(env, false))
+		}
+	case f.Snapshot != "":
+		if f.Snapshot != SnapshotCI && f.Snapshot != SnapshotSubject {
+			e.add(path+".snapshot", "must be ci or subject, got %q", f.Snapshot)
+		}
+	}
+	if f.IgnoreChecks != "" {
+		if f.Snapshot != SnapshotCI {
+			e.add(path+".ignore_checks", "only a ci snapshot ignores checks")
+		} else if _, err := c.StringList(f.IgnoreChecks); err != nil {
+			e.wrap(path+".ignore_checks", err)
+		}
+	}
+	if (f.Paginate.All || len(f.Paginate.Connections) > 0) && (f.Audit != nil || f.Snapshot != "") {
+		e.add(path+".paginate", "only GraphQL and REST fetches paginate")
+	}
+	if r := f.RetryWhile; r != nil {
+		// The condition reads the fetch's own result.
+		e.wrap(path+".retry_while.expr", r.Expr.Compile(policy.MustEnv(append(slices.Clone(vars), name)...), true))
+		if r.Times < 1 || r.Times > 10 {
+			e.add(path+".retry_while.times", "must be 1 to 10")
+		}
+		if r.Every.D() <= 0 {
+			e.add(path+".retry_while.every", "must be positive")
+		}
+	}
+}
+
+type timeRange struct{ start, end int } // minutes after midnight
+
+func parseTimeRange(s string) (*timeRange, error) {
+	a, b, ok := strings.Cut(s, "-")
+	if !ok {
+		return nil, fmt.Errorf("invalid time range %q; use HH:MM-HH:MM", s)
+	}
+	start, err1 := time.Parse("15:04", strings.TrimSpace(a))
+	end, err2 := time.Parse("15:04", strings.TrimSpace(b))
+	if err1 != nil || err2 != nil {
+		return nil, fmt.Errorf("invalid time range %q; use HH:MM-HH:MM", s)
+	}
+	return &timeRange{start.Hour()*60 + start.Minute(), end.Hour()*60 + end.Minute()}, nil
+}
+
+// contains reports whether t's local time of day is in the range, which may wrap
+// past midnight.
+func (r *timeRange) contains(t time.Time) bool {
+	m := t.Hour()*60 + t.Minute()
+	if r.start <= r.end {
+		return m >= r.start && m < r.end
+	}
+	return m >= r.start || m < r.end
+}

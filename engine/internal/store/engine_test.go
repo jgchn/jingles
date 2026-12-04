@@ -1,0 +1,99 @@
+package store
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+func TestMarks(t *testing.T) {
+	s, _ := open(t)
+	if m, err := s.GetMarks(ctx, "pr-reviewer", pr); err != nil || m != (Marks{}) {
+		t.Fatalf("unset marks = %+v, %v", m, err)
+	}
+	want := Marks{ActiveAt: t0, AckedAt: t0.Add(time.Minute)}
+	if err := s.PutMarks(ctx, "pr-reviewer", pr, want); err != nil {
+		t.Fatal(err)
+	}
+	want.ActiveAt = t0.Add(time.Hour)
+	if err := s.PutMarks(ctx, "pr-reviewer", pr, want); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.GetMarks(ctx, "pr-reviewer", pr); err != nil || m != want {
+		t.Errorf("marks = %+v, %v", m, err)
+	}
+	if m, _ := s.GetMarks(ctx, "pr-fixer", pr); m != (Marks{}) {
+		t.Errorf("another agent's marks = %+v", m)
+	}
+}
+
+func TestPendingPings(t *testing.T) {
+	s, _ := open(t)
+	p := PendingPing{Agent: "pr-reviewer", Subject: pr, Kind: "ready", Head: "abc", CreatedAt: t0}
+	if err := s.PutPendingPing(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	// A newer end state replaces the agent's pending ping.
+	p.Kind, p.Detail, p.CreatedAt = "rejected", "duplicate", t0.Add(time.Minute)
+	if err := s.PutPendingPing(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	other := PendingPing{Agent: "pr-fixer", Subject: pr, Kind: "blocked", Head: "abc", CreatedAt: t0}
+	if err := s.PutPendingPing(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.PendingPings(ctx)
+	if err != nil || len(got) != 2 || got[0] != other || got[1] != p {
+		t.Fatalf("pending = %+v, %v", got, err)
+	}
+	if err := s.DeletePendingPing(ctx, "pr-fixer", pr); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.PendingPings(ctx); len(got) != 1 || got[0] != p {
+		t.Errorf("after delete = %+v", got)
+	}
+}
+
+func TestRepoSnapshots(t *testing.T) {
+	s, _ := open(t)
+	for _, snap := range []core.Snapshot{
+		&core.PR{Repo: pr.Repo, Number: 2, HeadSHA: "b"},
+		&core.PR{Repo: pr.Repo, Number: 1, HeadSHA: "a"},
+		&core.Issue{Repo: pr.Repo, Number: 3},
+		&core.PR{Repo: "o/other", Number: 4},
+	} {
+		if err := s.PutSubject(ctx, snap, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindPR)
+	if err != nil || len(got) != 2 || got[0].Head() != "a" || got[1].Head() != "b" {
+		t.Errorf("RepoSnapshots = %v, %v", got, err)
+	}
+}
+
+func TestPushedBy(t *testing.T) {
+	s, _ := open(t)
+	run := &core.Run{Agent: "pr-fixer", Kind: core.KindPR, Subject: pr, Status: core.RunRunning, CreatedAt: t0}
+	if err := s.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*core.AuditEntry{
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: "pushed"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditRefused, ResponseID: "refused"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/github/repos/x", Outcome: core.AuditOK, ResponseID: "other"},
+	} {
+		if err := s.AppendAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for sha, want := range map[string]bool{"pushed": true, "refused": false, "other": false, "": false} {
+		if got, err := s.PushedBy(ctx, pr, sha); err != nil || got != want {
+			t.Errorf("PushedBy(%q) = %v, %v", sha, got, err)
+		}
+	}
+	if got, _ := s.PushedBy(ctx, core.SubjectKey{Repo: pr.Repo, Number: 7}, "pushed"); got {
+		t.Error("PushedBy matched another subject")
+	}
+}
