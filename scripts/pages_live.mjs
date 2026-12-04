@@ -303,7 +303,6 @@ export function diffSearch(known, result) {
   return { changed, removed };
 }
 
-/** One rate limit bucket, tracked from GitHub's x-ratelimit headers. */
 // --- the viewer's token ------------------------------------------------------------------
 
 /** A pasted token, trimmed, if it looks like a GitHub token; else null. */
@@ -344,6 +343,7 @@ export function budgets(token) {
   return token ? { search: new Budget(30), core: new Budget(5000) } : { search: new Budget(10), core: new Budget(60) };
 }
 
+/** One rate limit bucket, tracked from GitHub's x-ratelimit headers. */
 export class Budget {
   constructor(limit) {
     this.remaining = limit;
@@ -578,12 +578,17 @@ function tickClock(row, cfg, now) {
 // --- the page ----------------------------------------------------------------------------
 
 class RateLimited extends Error {}
-class TokenRejected extends Error {}
+class TokenRejected extends Error {
+  constructor(token) {
+    super("token rejected");
+    this.token = token;
+  }
+}
 
 async function get(url, budget, token) {
   // no-cache revalidates instead of reusing GitHub's 60 s cached responses.
   const res = await fetch(url, { headers: requestHeaders(token), cache: "no-cache" });
-  if (res.status === 401 && token) throw new TokenRejected();
+  if (res.status === 401 && token) throw new TokenRejected(token);
   budget.update(res.headers);
   if ((res.status === 403 || res.status === 429) && budget.remaining === 0) throw new RateLimited();
   if (!res.ok) throw new Error(`${res.status} from ${url}`);
@@ -750,8 +755,11 @@ function start(doc) {
       failing = false;
     } catch (err) {
       if (err instanceof TokenRejected) {
-        setToken(null);
-        tokenRejected = true;
+        // A poll started with an older token must not remove one saved since.
+        if (err.token === token) {
+          setToken(null);
+          tokenRejected = true;
+        }
       } else {
         failing = !(err instanceof RateLimited);
       }
