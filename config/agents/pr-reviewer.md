@@ -40,7 +40,7 @@ The PR head is already checked out at `$JINGLES_WORKTREE`, your working director
 
 Write everything as one JSON object to `$REVIEW_OUT` with the Write tool: `commit_id`, `event: "COMMENT"`, `body`, and `comments` (`path`, `line`, `side: "RIGHT"`, `start_line` for ranges). The controller validates and posts it; never try to post it yourself.
 
-- **Inline comments** for every finding on a changed line, prefixed **Blocking**, **Should fix**, or **Nit (optional)**. Give the problem in one or two sentences plus a fix, using a ```` ```suggestion ```` block for direct replacements. Skip nits when blocking issues exist; on follow-up rounds, raise nits only on lines changed since the last review.
+- **Inline comments** for every finding on a changed line, prefixed **Blocking**, **Should fix**, or **Nit (optional)**. Give the problem in one or two sentences plus a fix, using a ```` ```suggestion ```` block for direct replacements. When a failing test is the evidence, give the command so the author can reproduce it; never list tests that passed. Skip nits when blocking issues exist; on follow-up rounds, raise nits only on lines changed since the last review.
 - **No repeats:** count unfixed findings as still open instead of re-posting them. You can't reply in threads, so answer author replies briefly in the body.
 - **Fixed is silent:** never write "X is fixed". Put the thread's first comment id in `resolve` instead.
 - **Writing nothing is valid:** with no new findings and no author reply to answer, don't write `$REVIEW_OUT` at all (or write only `resolve` and `react`). Never write a review that is only a verdict, unless the verdict changed since your last review: then write a one-line body with the new verdict (and `event: "APPROVE"` for READY).
@@ -51,7 +51,6 @@ Write everything as one JSON object to `$REVIEW_OUT` with the Write tool: `commi
   **Summary:** <what the author must do>
   - <one line per main problem, most severe first>
 
-  **Tests run:** <commands and results; leave this line out when nothing ran>
   <!-- pr-reviewer sha=<head sha> -->
   ```
 
