@@ -274,6 +274,8 @@ def _on_run_finished(
         follow_up = RunKind.FIXER if state == PRState.FIXING else RunKind.REVIEWER
         state = PRState.FIXING if follow_up == RunKind.FIXER else PRState.REVIEWING
     held = pr.review_held_since
+    if run.kind == RunKind.REVIEWER and result.ok and pr.head_sha == run.head_sha:
+        held = None  # this head was just reviewed; green CI shouldn't review it again
     if follow_up == RunKind.REVIEWER and pr.head_sha != run.head_sha:
         # New code since the run started: its review waits for green CI. A push of the
         # fixer's is a head first seen now.
