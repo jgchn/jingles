@@ -120,6 +120,18 @@ func (p *LLMProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// LLMProxyCheck is jingles-llm-proxy --check, the sidecar's exec probe: it
+// listens on loopback only, so a kubelet TCP probe of the pod IP cannot reach it.
+func LLMProxyCheck(stderr io.Writer) int {
+	conn, err := net.DialTimeout("tcp", LLMProxyAddr, 2*time.Second)
+	if err != nil {
+		fmt.Fprintf(stderr, "jingles-llm-proxy: %v\n", err)
+		return 1
+	}
+	conn.Close()
+	return 0
+}
+
 // LLMProxyMain is jingles-llm-proxy. It exits 0 on SIGTERM (ctx canceled): as
 // PID 1 in its container it would otherwise wait out the grace period and be killed.
 func LLMProxyMain(ctx context.Context, stderr io.Writer) int {

@@ -201,11 +201,24 @@ func TestLLMProxyMainExitsCleanlyWhenStopped(t *testing.T) {
 	t.Setenv(EnvLiteLLMKey, llmKey)
 	t.Setenv(EnvLLMUpstream, "https://litellm.test")
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(200*time.Millisecond, cancel)
 	var stderr bytes.Buffer
-	code := LLMProxyMain(ctx, &stderr)
-	// Port 4000 may be taken on a dev machine; then it fails to listen instead.
-	if code != 0 && !strings.Contains(stderr.String(), "address already in use") {
-		t.Errorf("%d %s", code, stderr.String())
+	done := make(chan int)
+	go func() { done <- LLMProxyMain(ctx, &stderr) }()
+	// The probe passes once it listens.
+	checked := false
+	for range 50 {
+		if LLMProxyCheck(io.Discard) == 0 {
+			checked = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	code := <-done
+	if strings.Contains(stderr.String(), "address already in use") {
+		t.Skip("port 4000 is taken on this machine")
+	}
+	if code != 0 || !checked {
+		t.Errorf("exit %d, probe passed %v: %s", code, checked, stderr.String())
 	}
 }

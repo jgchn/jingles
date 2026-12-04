@@ -1,5 +1,5 @@
 // Command jingles-llm-proxy is the run pod's LiteLLM sidecar, the only holder of
-// the LiteLLM key.
+// the LiteLLM key. With --check it is the sidecar's probe: exit 0 once it listens.
 package main
 
 import (
@@ -12,6 +12,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--check" {
+		os.Exit(runner.LLMProxyCheck(os.Stderr))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	code := runner.LLMProxyMain(ctx, os.Stderr)
 	stop()
