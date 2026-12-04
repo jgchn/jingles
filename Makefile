@@ -2,7 +2,8 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-agents test-js lint fmt clean deploy-config go-test go-vet go-fmt-check
+.PHONY: venv test test-agents test-js lint fmt clean deploy-config go-test go-vet go-fmt-check \
+	engine-deploy-config engine-image engine-image-check
 
 venv: $(STAMP)
 
@@ -45,6 +46,22 @@ go-fmt-check:
 # Render deploy/jingles.env into deploy/generated/ (client-side only; applies nothing).
 deploy-config: venv
 	PYTHON=$(abspath $(PY)) deploy/configure.sh
+
+# Render engine/deploy/jingles.env into engine/deploy/generated/ for the Go controller
+# (client-side only; applies nothing). engine/deploy/README.md says what to apply when.
+engine-deploy-config:
+	cd engine && go run ./deploy/configure
+
+# Build the Go engine's image for this machine, and check it as the cluster runs pods.
+# DOCKER=podman to use podman. CI builds and checks it for linux/amd64 (image.yml).
+DOCKER ?= docker
+ENGINE_IMAGE ?= jingles-engine:local
+
+engine-image:
+	$(DOCKER) build -t $(ENGINE_IMAGE) engine
+
+engine-image-check: engine-image
+	DOCKER=$(DOCKER) scripts/engine-image-check.sh $(ENGINE_IMAGE)
 
 clean:
 	rm -rf $(VENV) .pytest_cache .ruff_cache

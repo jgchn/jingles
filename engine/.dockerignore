@@ -1,0 +1,4 @@
+# The image needs go.mod, go.sum, cmd/, internal/, and deploy/image/ only.
+deploy/jingles.env
+deploy/generated/
+**/testdata
