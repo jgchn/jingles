@@ -85,6 +85,8 @@ Fine-grained PATs have no Checks permission; reading check runs on public repos 
 
 **The fixer** (DESIGN.md 4.4) is off until you set `FIXER=on`; then a `pr-fixer` loop runs on your own PRs and the controller pushes its commits and posts its replies as you. Before turning it on, edit `GITHUB_TOKEN`'s permissions on GitHub (the token value stays the same) to add Contents read and write (pushes), Actions read and write (failed CI logs and one re-run of flaky jobs), and, if a fix may touch `.github/workflows`, Workflows read and write. Then `make deploy-config` and apply. `GITHUB_READ_TOKEN` stays read-only: agents never push. The fixer pushes only to branches in the watched repo itself, so open your PRs from a branch there, not from a fork, and set `review.posting.my_prs` to `auto` (the deployed default) so it can reply in the reviewer's threads.
 
+**The assigner** (DESIGN.md 4.7) is off until you set `ASSIGNER=on`; then each poll it requests your review on others' open PRs that need you, and the reviewer picks them up. It needs no new token permissions (`GITHUB_TOKEN` already has Pull requests write). Its first polls work through every open PR, a few per repo each minute, and each author sees you added as a reviewer. Review `assigner.sensitive_paths` in `deploy/base/jingles-config.yaml` first: touching one assigns you without asking the model. Then `make deploy-config`, apply, and restart.
+
 ## 4. Render the overlay
 
 ```bash

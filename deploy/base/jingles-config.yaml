@@ -21,6 +21,7 @@ models:
     summary: claude-opus-5-5
     digest: claude-opus-5-5
     feedback: claude-opus-5-5
+    assigner: claude-opus-5-5
 llm:
   base_url: https://litellm.example.internal
   litellm_aliases: {}            # e.g. { claude-opus-5-5: <proxy model name> }
@@ -43,6 +44,15 @@ fixer:
   respond_to_human_comments: true
   commit_name: ""                # commit author; empty means the owner login
   commit_email: ""               # empty means <owner>@users.noreply.github.com
+
+assigner:                        # DESIGN.md 4.7
+  enabled: false                 # configure.sh sets true when ASSIGNER=on
+  max_diff_chars: 20000
+  sensitive_paths:               # globs; touching one assigns me without asking the model
+    - .github/workflows/**
+    - Makefile
+    - go.mod
+    - Dockerfile
 
 limits:
   agent_jobs: 8

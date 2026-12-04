@@ -340,6 +340,23 @@ def test_fixer_is_off_by_default_and_on_enables_it_for_me(deploy: Path) -> None:
     assert config["fixer"]["authors"] == ["jgchn"]
 
 
+def test_assigner_is_off_by_default_and_on_enables_it(deploy: Path) -> None:
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["assigner"]["enabled"] is False
+    assert config["llm"]["litellm_aliases"].keys() >= {"claude-opus-5-5"}
+    _set(deploy, ASSIGNER="on")
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["assigner"]["enabled"] is True
+
+
+def test_bad_assigner_value_fails(deploy: Path) -> None:
+    _set(deploy, ASSIGNER="yes")
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "ASSIGNER must be on or off" in proc.stderr
+
+
 def test_bad_fixer_value_fails(deploy: Path) -> None:
     _set(deploy, FIXER="yes")
     proc = _run(deploy)
