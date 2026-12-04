@@ -51,9 +51,10 @@ class RunStatus(StrEnum):
 
 
 class DraftStatus(StrEnum):
-    """A saved review's way onto GitHub (DESIGN.md 4.6). Live: PENDING, WAITING, POSTING,
-    ON_GITHUB; the rest are final."""
+    """A saved review's way onto GitHub (DESIGN.md 4.6). Live: HELD, PENDING, WAITING,
+    POSTING, ON_GITHUB; the rest are final."""
 
+    HELD = "held"  # saved by its run; nothing posts it until the run's requests are done
     PENDING = "pending"  # saved; not on GitHub yet (a failed attempt is retried next poll)
     WAITING = "waiting"  # manual: I have my own pending review on the PR; retried next poll
     POSTING = "posting"  # claimed; a GitHub call is in flight
@@ -534,6 +535,7 @@ class ReviewThread:
     path: str
     review_author: str
     review_body: str
+    body: str = ""  # the first comment's
 
 
 @dataclass(frozen=True)

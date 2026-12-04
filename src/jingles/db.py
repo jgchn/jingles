@@ -625,7 +625,8 @@ def finish_run(
     set, replaces the run's head_sha with the commit actually reviewed.
 
     With pr (repo, number) and a result.review with something to post, also saves it as
-    a pending draft in the same transaction (see create_draft) and returns the draft id. A
+    a held draft in the same transaction (see create_draft) and returns the draft id; the
+    caller releases it once the run's requests are carried out (release_held_draft). A
     successful fixer run gets fix_state pending until settle_fix records what was applied.
     """
     status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
@@ -650,7 +651,7 @@ def finish_run(
             ),
         )
         if pr and result.review and not result.review.is_empty:
-            return _insert_draft(conn, result.run_id, *pr, result.review, now)
+            return _insert_draft(conn, result.run_id, *pr, result.review, now, DraftStatus.HELD)
     return None
 
 
@@ -700,7 +701,7 @@ def create_draft(
     now: datetime,
 ) -> int:
     """Save a pending draft and mark older drafts on the same PR that never reached GitHub
-    (pending or waiting) superseded. One already on GitHub is superseded when posting
+    (held, pending, or waiting) superseded. One already on GitHub is superseded when posting
     deletes its pending review."""
     with conn:
         return _insert_draft(conn, run_id, repo, number, payload, now)
@@ -713,14 +714,16 @@ def _insert_draft(
     number: int,
     payload: ReviewPayload,
     now: datetime,
+    status: DraftStatus = DraftStatus.PENDING,
 ) -> int:
     """create_draft without the commit, for use inside a caller's transaction."""
     conn.execute(
-        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status IN (?,?)",
+        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status IN (?,?,?)",
         (
             DraftStatus.SUPERSEDED.value,
             repo,
             number,
+            DraftStatus.HELD.value,
             DraftStatus.PENDING.value,
             DraftStatus.WAITING.value,
         ),
@@ -735,7 +738,7 @@ def _insert_draft(
             payload.commit_id,
             payload.body,
             _comments_to_json(payload.comments),
-            DraftStatus.PENDING.value,
+            status.value,
             _iso(now),
         ),
     )
@@ -792,6 +795,23 @@ def _move_draft(
     with conn:
         cur = conn.execute(sql, args)
     return cur.rowcount == 1
+
+
+def release_held_draft(conn: sqlite3.Connection, draft_id: int) -> bool:
+    """held -> pending: its run's requests are carried out, so it may be delivered."""
+    return _move_draft(conn, draft_id, DraftStatus.HELD, DraftStatus.PENDING)
+
+
+def release_held_drafts(conn: sqlite3.Connection) -> int:
+    """Every held draft -> pending, at startup: a crash came after its run finished and
+    before its requests were carried out, so it posts with the event it has (COMMENT unless
+    an approval was already allowed). Returns how many."""
+    with conn:
+        cur = conn.execute(
+            "UPDATE drafts SET status=? WHERE status=?",
+            (DraftStatus.PENDING.value, DraftStatus.HELD.value),
+        )
+    return cur.rowcount
 
 
 def claim_draft_for_posting(conn: sqlite3.Connection, draft_id: int) -> bool:

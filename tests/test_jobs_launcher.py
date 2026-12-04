@@ -12,7 +12,7 @@ from kubernetes.client import ApiClient, V1Job, V1JobCondition, V1JobList, V1Job
 from kubernetes.client.exceptions import ApiException
 
 from conftest import CONFIG_SHA, NOW, REPO, FakeGitHub, install_agent_config, make_pr
-from jingles import db, fixing
+from jingles import db, fixing, reviewing
 from jingles.config import Config
 from jingles.github import GitHubError
 from jingles.jobs import (
@@ -422,6 +422,21 @@ def test_manual_mode_creates_my_pending_review(
     assert draft.status is DraftStatus.ON_GITHUB and draft.review_id == pending.id
     assert pending.body == f"x\n\n<!-- pr-reviewer sha={SHA} draft={draft.id} -->"
     assert gh.posted == []
+
+
+def test_failed_requests_still_release_and_deliver_the_draft(
+    launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn, alerts, monkeypatch
+) -> None:
+    gh = launcher.github = FakeGitHub()
+
+    def down(*_):
+        raise GitHubError("GraphQL: down")
+
+    monkeypatch.setattr(reviewing, "apply_requests", down)
+    launcher.enqueue(_req(posting="auto"))
+    _finish_with_review(launcher, batch, cfg, conn, {"commit_id": SHA, "body": "x"})
+    assert db.list_drafts(conn, None)[0].status is DraftStatus.POSTED and len(gh.posted) == 1
+    assert [k for k, _ in alerts] == [AlertKind.GITHUB_ERROR]
 
 
 def test_without_github_the_draft_waits_for_the_poller(
