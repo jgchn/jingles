@@ -177,7 +177,7 @@ These were not testable off-cluster; check each on first deploy:
 | `JINGLES_TIMEZONE` | `America/New_York` | Time zone for the "Updated" time |
 | `JINGLES_REFRESH_MINUTES` | `5` | Minutes between board rebuilds while the ticker runs |
 
-Viewers get live updates through GitHub's API without a token, which allows 60 requests an hour per IP. **Use a token** on the board saves your own token in your browser for 5,000 an hour. Create a fine-grained token with **Repository access: Public repositories** and no permissions. The page only accepts text shaped like a GitHub token, and **Remove token** deletes it.
+Viewers get live updates through GitHub's API without a token, which allows 60 requests an hour per IP. When that runs out, the board offers **Keep it live with a GitHub token**, which saves your own token in your browser for 5,000 an hour. Create a fine-grained token with **Repository access: Public repositories** and no permissions (the form links to GitHub's page for it). The page only accepts text shaped like a GitHub token, and **Remove my token** deletes it.
 
 In a fork, also enable workflows once on the **Actions** tab, since GitHub keeps them off in new forks. Coming from an older deploy, `oc delete route/jingles service/jingles-controller secret/jingles-oauth-proxy` removes what the overlay no longer manages.
 

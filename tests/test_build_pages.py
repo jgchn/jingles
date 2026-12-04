@@ -337,12 +337,14 @@ def test_page_shows_public_data_escaped_and_theme_toggle() -> None:
     assert '<span class="clock idle">' in page and "11.9d with author</span>" in page
     assert '<span class="reason">Requested directly</span>' in page
     assert '<span class="chip v-cont">' in page and "<small>2 blocking, 1 should fix<" in page
-    assert 'title="CI failing" aria-label="CI failing"' in page and ">Draft</span>" in page
-    assert '<div class="s-row r-review"' in page  # #103 waits on my review
+    assert 'title="CI failing" aria-label="CI failing"' in page
+    assert '<span class="sr-only">(Draft)</span>' in page
+    assert 'class="draft"' not in page and page.count(" is-draft") == 1  # a gray title, no badge
+    assert '<div class="s-row r-review is-draft"' in page  # #103 waits on my review
     assert '<span class="n">2</span>' in page and '<option value="clock">Waiting longest<' in page
     assert "Updated <strong>Dec 2, 2026, 8:00 AM EST</strong>" in page
     assert ">Your reviews<" in page and "5.0h <small" in page  # from the team request
-    assert "100% within 24h" in page and page.count('<svg class="spark ') == 2
+    assert "100% within 24h" in page and page.count('<svg class="spark ') == 3
     assert "All three" in page and ">accuracy-dashboard</a></td>" in page
     assert not bp.MARKER_RE.search(page) and not re.search(r"draft=\d", page)  # no markers
     assert "—" not in page and "–" not in page
@@ -367,7 +369,7 @@ def test_page_carries_what_the_live_layer_needs() -> None:
         in page
     )
     assert '<option value="inference-sim/accuracy-dashboard">accuracy-dashboard</option>' in page
-    assert '<script type="module" src="live.js"></script>' in page
+    assert f'<script type="module" src="live.js?v={bp._version(bp.LIVE)}"></script>' in page
     assert '<span class="live" id="live" role="status" hidden>' in page
 
 
@@ -397,12 +399,15 @@ def test_main_writes_index(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(bp, "GraphQL", lambda token: gql)
     monkeypatch.setenv("JINGLES_REPOS", REPO)
     monkeypatch.setenv("JINGLES_TEAMS", TEAMS[0])
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)  # CI sets it; the default is under test
     assert bp.main([str(tmp_path / "site"), "--target-hours", "12"]) == 0
     page = (tmp_path / "site/index.html").read_text()
-    assert "Jingles <span>PR board</span>" in page and "within 12h" in page
+    assert "Jingles <span>Board</span>" in page and "within 12h" in page
+    assert 'href="https://github.com/jgchn/jingles"' in page
     with pytest.raises(SystemExit):
         bp.main([str(tmp_path / "site"), "--target-hours", "0"])
     assert (tmp_path / "site/live.js").read_text() == bp.LIVE.read_text()
+    assert (tmp_path / "site/logo.svg").read_text() == bp.LOGO.read_text()
 
 
 def test_pages_workflow_is_pinned_and_scoped() -> None:

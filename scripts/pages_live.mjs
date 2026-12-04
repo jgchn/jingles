@@ -4,9 +4,10 @@
 // (.github/workflows/pages-ticker.yml). This module runs its search, filter, and sort, and
 // keeps its lanes current from GitHub's public REST API, so every request counts against the
 // viewer's own limits: without a token, 10 searches a minute and 60 core requests an hour from
-// the viewer's IP. "Use a token" stores a viewer's own token in this browser only (localStorage,
-// TOKEN_KEY) and sends it to api.github.com, which raises those to 30 and 5,000; a token GitHub
-// rejects is dropped and the page goes on without one.
+// the viewer's IP. Once a limit pauses updates, the page offers to store the viewer's own
+// token in this browser only (localStorage, TOKEN_KEY) and send it to api.github.com, which
+// raises those to 30 and 5,000; a token GitHub rejects is dropped and the page goes on
+// without one.
 //   - Every 30 s, one search query lists the open PRs of all watched repos. Search has its
 //     own budget, separate from the core one.
 //   - A PR that is new or whose updated_at moved costs 5 core requests: the PR, its reviews,
@@ -422,14 +423,127 @@ export function applyView(doc, view) {
     chip.setAttribute("aria-label", `Show all repos, not only ${option?.textContent ?? view.repo}`);
   }
   const select = doc.getElementById("repo");
-  if (select) select.value = view.repo;
+  if (select) {
+    select.value = view.repo;
+    pickers.get(select)?.();
+  }
+}
+
+// --- dropdowns ---------------------------------------------------------------------------
+// Each toolbar <select> gets a button and a menu drawn like the rest of the page, since a native
+// select's list can't be styled. The select stays in the page, hidden, as the source of truth:
+// picking an option sets its value and fires "change", so everything else reads only the
+// select, and without this script the native one still works. pickers maps a select to its
+// menu's sync, for code that sets the select's value directly.
+const pickers = new WeakMap();
+
+function enhanceSelect(doc, select) {
+  const wrap = select.parentElement;
+  const label = select.getAttribute("aria-label");
+  const btn = el(doc, "button", "sel-btn");
+  btn.type = "button";
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
+  const text = el(doc, "span");
+  btn.append(text, icon(doc, "i-chev"));
+  const menu = el(doc, "ul", "sel-menu");
+  menu.id = `${select.id}-menu`;
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", label);
+  menu.tabIndex = -1;
+  menu.hidden = true;
+  btn.setAttribute("aria-controls", menu.id);
+  const items = [...select.options].map((option, i) => {
+    const li = el(doc, "li", "sel-opt", option.textContent);
+    li.id = `${menu.id}-${i}`;
+    li.setAttribute("role", "option");
+    return li;
+  });
+  menu.append(...items);
+  select.hidden = true;
+  select.tabIndex = -1;
+  wrap.append(btn, menu);
+
+  let active = 0;
+  const sync = () => {
+    const chosen = Math.max(select.selectedIndex, 0);
+    text.textContent = select.options[chosen]?.textContent ?? "";
+    btn.setAttribute("aria-label", `${label}: ${text.textContent}`);
+    items.forEach((li, i) => li.setAttribute("aria-selected", String(i === chosen)));
+  };
+  const highlight = (i) => {
+    active = (i + items.length) % items.length;
+    items.forEach((li, n) => li.classList.toggle("active", n === active));
+    menu.setAttribute("aria-activedescendant", items[active].id);
+    items[active].scrollIntoView?.({ block: "nearest" });
+  };
+  const open = () => {
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    highlight(Math.max(select.selectedIndex, 0));
+    menu.focus();
+  };
+  const close = (refocus) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    if (refocus) btn.focus();
+  };
+  const pick = (i) => {
+    if (select.selectedIndex !== i) {
+      select.selectedIndex = i;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    sync();
+    close(true);
+  };
+  const keys = {
+    ArrowDown: () => highlight(active + 1),
+    ArrowUp: () => highlight(active - 1),
+    Home: () => highlight(0),
+    End: () => highlight(items.length - 1),
+    Enter: () => pick(active),
+    " ": () => pick(active),
+    Escape: () => close(true),
+  };
+  // Safari and Firefox on macOS don't focus a clicked button, so without this the mousedown
+  // would blur the open menu (closing it) and the click would open it again.
+  btn.addEventListener("mousedown", (e) => e.preventDefault());
+  btn.addEventListener("click", () => (menu.hidden ? open() : close(true)));
+  btn.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    open();
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (!keys[e.key]) return;
+    e.preventDefault();
+    keys[e.key]();
+  });
+  menu.addEventListener("click", (e) => {
+    const li = e.target.closest(".sel-opt");
+    if (li) pick(items.indexOf(li));
+  });
+  menu.addEventListener("mousemove", (e) => {
+    const li = e.target.closest(".sel-opt");
+    if (li && !li.classList.contains("active")) highlight(items.indexOf(li));
+  });
+  menu.addEventListener("focusout", (e) => {
+    if (!wrap.contains(e.relatedTarget)) close(false);
+  });
+  doc.addEventListener("click", (e) => {
+    if (!wrap.contains(e.target)) close(false);
+  });
+  pickers.set(select, sync);
+  sync();
 }
 
 function setupView(doc) {
-  const view = { q: "", role: "all", repo: "all", sort: "clock" };
+  const view = { q: "", role: "all", repo: "all", sort: "repo" };
   const bar = doc.getElementById("toolbar");
   if (!bar) return view;
   const redraw = () => applyView(doc, view);
+  for (const id of ["repo", "sort"]) enhanceSelect(doc, doc.getElementById(id));
   doc.getElementById("q").addEventListener("input", (e) => {
     view.q = e.target.value;
     redraw();
@@ -496,7 +610,8 @@ function link(doc, url, cls) {
 
 /** The same markup as build_pages._row. */
 export function renderRow(doc, m, pr, cfg) {
-  const row = el(doc, "div", `s-row${{ mine: " r-mine", review: " r-review" }[m.role] ?? ""}`);
+  const edge = { mine: " r-mine", review: " r-review" }[m.role] ?? "";
+  const row = el(doc, "div", `s-row${edge}${m.draft ? " is-draft" : ""}`);
   Object.assign(row.dataset, {
     pr: m.key,
     repo: m.repo,
@@ -512,7 +627,9 @@ export function renderRow(doc, m, pr, cfg) {
 
   const title = link(doc, m.href, "prlink");
   title.title = "Opens in a new tab";
-  title.append(m.title, icon(doc, "i-ext"));
+  title.append(m.title);
+  if (m.draft) title.append(" ", el(doc, "span", "sr-only", "(Draft)")); // shown by its gray title
+  title.append(icon(doc, "i-ext"));
   const ci = el(doc, "span", `ci ${m.ci[0]}`);
   Object.assign(ci, { title: m.ci[1] });
   ci.setAttribute("role", "img");
@@ -537,11 +654,6 @@ export function renderRow(doc, m, pr, cfg) {
     meta.append(you);
   } else {
     meta.append(el(doc, "span", "who", m.author));
-  }
-  if (m.draft) {
-    const draft = el(doc, "span", "draft");
-    draft.append(icon(doc, "i-pen"), "Draft");
-    meta.append(draft);
   }
   const t = el(doc, "div", "t");
   t.append(title, meta);
@@ -737,6 +849,9 @@ function start(doc) {
     pill.dataset.state = state;
     pill.querySelector(".live-text").textContent = text;
     pill.hidden = false;
+    // A token is offered only once GitHub's free limit has paused updates, or after GitHub
+    // rejected one, where the reason is in view; with one saved, the button removes it.
+    if (toggle && form) toggle.hidden = !(token || tokenRejected || state === "waiting" || !form.hidden);
   }
 
   async function poll() {
@@ -771,7 +886,7 @@ function start(doc) {
     }
   }
 
-  // "Use a token": the button opens a one-field form; with a token saved it removes it.
+  // The token button opens a one-field form; with a token saved it removes it.
   const toggle = doc.getElementById("token-toggle");
   const form = doc.getElementById("token-form");
   const input = doc.getElementById("token-input");
@@ -781,14 +896,13 @@ function start(doc) {
     saveToken(storage, next);
     ({ search, core } = budgets(next));
     if (toggle) {
-      toggle.textContent = next ? "Remove token" : "Use a token";
+      toggle.textContent = next ? "Remove my token" : "Keep it live with a GitHub token";
       toggle.setAttribute("aria-expanded", "false");
     }
     if (form) form.hidden = true;
   }
 
   if (toggle && form && input) {
-    toggle.hidden = false;
     setToken(token);
     toggle.addEventListener("click", () => {
       if (token) {

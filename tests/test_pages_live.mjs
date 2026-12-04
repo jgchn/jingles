@@ -338,7 +338,8 @@ test("a rendered row opens links in a new tab and says whose move it is", () => 
     review("jgchn", `**Verdict:** Continue (1 blocking)\n${MARKER}`, "2026-12-01T21:00:00Z"),
   ]);
   const row = renderRow(doc, rowModel(mine, cfg, NOW), mine, cfg);
-  assert.equal(row.className, "s-row r-mine");
+  assert.equal(row.className, "s-row r-mine is-draft"); // a draft is a gray title, no badge
+  assert.equal(row.all((n) => n.className === "draft").length, 0);
   assert.deepEqual([row.dataset.lane, row.dataset.why, row.dataset.since], ["me", "feedback", "2026-12-01T21:00:00Z"]);
   const links = row.all((n) => n.tag === "a");
   assert.deepEqual(

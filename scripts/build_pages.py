@@ -1,4 +1,4 @@
-"""Build the public Jingles PR board for GitHub Pages (DESIGN.md 6.1).
+"""Build the public Jingles Board for GitHub Pages (DESIGN.md 6.1).
 
 Reads PUBLIC GitHub data only, through GraphQL (the workflow's GITHUB_TOKEN is used just
 for its rate limit), and writes one static page: three turnaround cards, then the open PRs
@@ -28,6 +28,7 @@ JINGLES_TIMEZONE (default America/New_York).
 """
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -50,6 +51,7 @@ DEFAULT_TARGET = 24.0  # hours; the review turnaround target (--target-hours)
 MAX_TRIES = 5
 MAX_WAIT_S = 300.0
 PAGE_SIZE = 25
+DEFAULT_SOURCE = "jgchn/jingles"  # the header's GitHub link; GITHUB_REPOSITORY in Actions
 DEFAULT_REPOS = (
     "inference-sim/inference-sim,inference-sim/accuracy-dashboard,inference-sim/blis-config-search"
 )
@@ -645,11 +647,11 @@ ICONS = {  # CI class or verdict chip class -> icon
     "v-reject": "i-x",
 }
 FILTERS = (("all", "All"), ("review", "To review"), ("mine", "Mine"), ("other", "Others"))
-SORTS = (
+SORTS = (  # the first is the default, as in live.js setupView
+    ("repo", "Repo"),
     ("clock", "Waiting longest"),
     ("age", "Oldest opened"),
     ("updated", "Recently updated"),
-    ("repo", "Repo"),
 )
 
 
@@ -669,7 +671,6 @@ def _row(pr: PR, mv: Move, owner: str, teams: set[str], now: datetime, target: f
         if mv.role == "mine"
         else f'<span class="who">{_e(pr.author)}</span>'
     )
-    draft = f'<span class="draft">{_icon("i-pen")}Draft</span>' if pr.is_draft else ""
     ci_text = f"CI {ci_label.lower()}"
     meta = (
         f'<span class="ci {ci_cls}" role="img" title="{ci_text}" aria-label="{ci_text}">'
@@ -683,7 +684,7 @@ def _row(pr: PR, mv: Move, owner: str, teams: set[str], now: datetime, target: f
             "repo-ext",
             f' title="Open {_e(name)} on GitHub" aria-label="Open {_e(name)} on GitHub"',
         )
-        + f"</span>{who}{draft}"
+        + f"</span>{who}"
     )
     if cls == "v-none":
         said = f'<span class="reason">{_e(detail or label)}</span>'
@@ -700,8 +701,11 @@ def _row(pr: PR, mv: Move, owner: str, teams: set[str], now: datetime, target: f
         f' data-lane="{mv.lane}" data-why="{mv.why}" data-role="{mv.role}" data-text="{_e(text)}"'
     )
     edge = {"mine": " r-mine", "review": " r-review"}.get(mv.role, "")
+    # A draft is told by its gray title; screen readers get the word.
+    draft = ' <span class="sr-only">(Draft)</span>' if pr.is_draft else ""
+    edge += " is-draft" if pr.is_draft else ""
     tab = ' title="Opens in a new tab"'
-    title = _link(pr.url, f"{_e(pr.title)}{_icon('i-ext')}", "prlink", tab)
+    title = _link(pr.url, f"{_e(pr.title)}{draft}{_icon('i-ext')}", "prlink", tab)
     return f"""        <div class="s-row{edge}" {attrs}>
           <div class="t">{title}<div class="s-meta">{meta}</div></div>
           <div class="wait"><span class="clock {clock}">{_icon(icon)}{_e(wait)}</span></div>
@@ -715,7 +719,10 @@ def _lanes(prs: list[PR], owner: str, teams: set[str], now: datetime, target: fl
     moves = [(p, move(p, owner, teams)) for p in prs]
     out = []
     for key, heading, icon in LANES:
-        here = sorted(((p, m) for p, m in moves if m.lane == key), key=lambda pm: pm[1].since)
+        here = sorted(
+            ((p, m) for p, m in moves if m.lane == key),
+            key=lambda pm: (pm[0].repo.lower(), -pm[0].number),  # by repo, newest first
+        )
         rows = "\n".join(_row(p, m, owner, teams, now, target) for p, m in here)
         empty = ""
         if key == "me":
@@ -757,8 +764,8 @@ def _toolbar(prs: list[PR], repos: Iterable[str], owner: str, teams: set[str]) -
     return f"""  <div class="toolbar" id="toolbar">
     <label class="search">{_icon("i-search", "i")}{search}</label>
     <div class="seg" role="group" aria-label="Show">{seg}</div>
-    <label class="sel">{_icon("i-repo", "i")}{repo}</label>
-    <label class="sel">{_icon("i-sort", "i")}{sort}</label>
+    <div class="sel">{_icon("i-repo", "i")}{repo}</div>
+    <div class="sel">{_icon("i-sort", "i")}{sort}</div>
     <button type="button" class="active-filter" id="clear-repo" hidden></button>
   </div>"""
 
@@ -800,7 +807,8 @@ def _kpis(everything: list[PR], owner: str, teams: set[str], now: datetime, targ
     mine = [p for p in everything if p.author.lower() == owner.lower()]
     reviews = list(my_first_reviews(everything, owner, teams))
     reviewed = list(time_to_first_review(mine))
-    you, got, merged = w.stat(reviews), w.stat(reviewed), w.stat(time_to_merge(mine))
+    merges = list(time_to_merge(mine))
+    you, got, merged = w.stat(reviews), w.stat(reviewed), w.stat(merges)
     share = within_target(you, target)
     within = f" · {share}% within {fmt_target(target)}" if share is not None else ""
     return "\n".join(
@@ -817,8 +825,15 @@ def _kpis(everything: list[PR], owner: str, teams: set[str], now: datetime, targ
                 got,
                 spark(daily_medians(reviewed, now), "mine"),
                 f"Median over {_plural(len(got.current), 'PR')}",
+                "mine",
             ),
-            _kpi("Your PRs merge in", merged, "", f"Median over {len(merged.current)} merged"),
+            _kpi(
+                "Your PRs merge in",
+                merged,
+                spark(daily_medians(merges, now), "merged"),
+                f"Median over {len(merged.current)} merged",
+                "merged",
+            ),
         ]
     )
 
@@ -875,6 +890,7 @@ def render(
     now: datetime,
     tz: ZoneInfo,
     target: float = DEFAULT_TARGET,
+    source: str = DEFAULT_SOURCE,
 ) -> str:
     teams = set(teams)
     w = Windows(now)
@@ -885,12 +901,9 @@ def render(
         name = _e(repo.split("/")[1])
         rows.append(_repo_row(_link(f"https://github.com/{repo}", name, "repo-link"), prs, w))
     rows.append(_repo_row("All three" if len(repos) == 3 else "All repos", everything, w, "all"))
-    orgs = {repo.split("/")[0] for repo in repos}
-    where = f"the {next(iter(orgs))} repos" if len(orgs) == 1 else "the watched repos"
     local = now.astimezone(tz)
     updated = f"{local:%b} {local.day}, {local.year}, {local.hour % 12 or 12}:{local:%M %p %Z}"
     return string.Template(TEMPLATE.read_text()).substitute(
-        where=_e(where),
         updated=_e(updated),
         kpis=_kpis(everything, owner, teams, now, target),
         toolbar=_toolbar(open_prs, repos, owner, teams),
@@ -898,11 +911,21 @@ def render(
         owner=_e(owner),
         rows="\n".join(f"          {row}" for row in rows),
         config=_config(repos, owner, teams, now, target),
+        source=_e(source),
+        live_v=_version(LIVE),
+        logo_v=_version(LOGO),
     )
 
 
 TEMPLATE = Path(__file__).with_name("pages_template.html")
 LIVE = Path(__file__).with_name("pages_live.mjs")
+LOGO = Path(__file__).parent.parent / "assets/chime-logo.svg"
+
+
+def _version(path: Path) -> str:
+    """A short hash of a file the page loads, for its URL: GitHub Pages lets browsers cache
+    files for 10 minutes, so a new page must not get yesterday's live.js."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:10]
 
 
 def build(
@@ -913,10 +936,11 @@ def build(
     now: datetime,
     tz: ZoneInfo,
     target: float = DEFAULT_TARGET,
+    source: str = DEFAULT_SOURCE,
 ) -> str:
     since = now - 2 * WINDOW
     prs = {repo: fetch_prs(gql, repo, since) for repo in repos}
-    return render(prs, owner, teams, now, tz, target)
+    return render(prs, owner, teams, now, tz, target, source)
 
 
 def _list(value: str) -> list[str]:
@@ -931,7 +955,7 @@ def _positive(value: str) -> float:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build the public Jingles PR board.")
+    parser = argparse.ArgumentParser(description="Build the public Jingles Board.")
     parser.add_argument("out_dir", nargs="?", default="_site")
     parser.add_argument(
         "--target-hours",
@@ -950,10 +974,12 @@ def main(argv: list[str] | None = None) -> int:
         datetime.now(UTC),
         ZoneInfo(env.get("JINGLES_TIMEZONE") or "America/New_York"),
         args.target_hours,
+        env.get("GITHUB_REPOSITORY") or DEFAULT_SOURCE,
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "index.html").write_text(page)
     (out / "live.js").write_text(LIVE.read_text())
+    (out / "logo.svg").write_text(LOGO.read_text())
     print(f"wrote {out / 'index.html'}")
     return 0
 

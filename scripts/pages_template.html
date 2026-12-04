@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jingles PR Board</title>
+<title>Jingles Board</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg?v=$logo_v">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
   /* One column: header, turnaround cards, toolbar, then lanes by whose move it is, whose rows
      stack on phones, then repo turnaround. Light by default whatever the OS says; the header
@@ -16,8 +17,9 @@
     --accent: #0f766e; --accent-soft: #e2f2ef; --mine: #5b4bc4; --mine-soft: #ece9fb;
     --ready: #1a7f37; --ready-soft: #dcf3e2; --cont: #9a6700; --cont-soft: #fbefd0;
     --reject: #c2362b; --reject-soft: #fbe1de; --none: #6b7775; --none-soft: #eceff0;
-    --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
-    --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+    /* The brand's fonts, from the wordmark: Baloo 2 for all text, JetBrains Mono for code. */
+    --font-display: "Baloo 2", "Segoe UI", system-ui, sans-serif;
+    --font-body: "Baloo 2", "Segoe UI", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
     color-scheme: light;
   }
@@ -41,12 +43,16 @@
   .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
   .i.sm { width: 13px; height: 13px; vertical-align: -2px; }
 
-  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
-  .brand { display: grid; gap: 4px; min-width: 0; }
-  h1 { font-family: var(--font-display); font-weight: 600; font-size: 28px; letter-spacing: -0.01em; margin: 0; }
+  /* One row: the title, then the live status, then the theme and GitHub icons in the top right
+     corner. The token form gets a full-width row so it never squeezes the title. */
+  header { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 20px; }
+  .brand { min-width: 0; grid-column: 1; grid-row: 1; }
+  .head-tools { grid-column: 3; grid-row: 1; display: flex; gap: 8px; }
+  h1 { font-family: var(--font-display); font-weight: 800; font-size: 30px; line-height: 1.2; margin: 0; }
+  h1 { display: flex; align-items: center; gap: 10px; }
+  h1 img { width: 34px; height: 34px; flex: none; }
   h1 span { color: var(--accent); }
-  .sub { color: var(--muted); margin: 0; }
-  .head-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .head-right { grid-column: 2; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
   .live { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .live .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
   .live[data-state="live"] .dot { color: var(--ready); }
@@ -58,7 +64,12 @@
   .theme-toggle { font-size: 13px; font-weight: 500; color: var(--fg); background: var(--surface);
     border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
   .theme-toggle:hover { border-color: var(--accent); }
-  .token-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-basis: 100%; justify-content: flex-end; }
+  .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; color: var(--muted); }
+  .icon-btn:hover { color: var(--fg); text-decoration: none; }
+  .icon-btn .i { width: 17px; height: 17px; }
+  .icon-btn .i-gh { fill: currentColor; stroke: none; }
+  :root[data-theme="dark"] .show-light, :root:not([data-theme="dark"]) .show-dark { display: none; }
+  .token-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
   .token-form[hidden] { display: none; }
   .token-form input { font-size: 13px; background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; flex: 1 1 260px; min-width: 0; }
   .token-form input:focus { outline: none; border-color: var(--accent); }
@@ -72,17 +83,23 @@
   /* turnaround cards */
   .kpi-block { display: grid; gap: 8px; }
   .s-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-  .b-kpi { padding: 12px 14px; display: grid; gap: 4px; min-width: 0; align-content: start; }
-  .b-kpi .big { font-size: 24px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .b-kpi .big small { font-family: var(--font-body); font-size: 12px; font-weight: 500; }
-  .b-kpi .spark { width: 100%; height: 30px; display: block; }
-  .b-kpi .spark-empty { height: 30px; }
+  /* The three turnaround stats lead the page: big numbers, each card in its own color (--kpi),
+     washed into the top of the card. */
+  .b-kpi { --kpi: var(--accent); --kpi-soft: var(--accent-soft); padding: 16px 18px 14px; display: grid; gap: 6px; min-width: 0; align-content: start;
+    background: linear-gradient(180deg, var(--kpi-soft), var(--surface) 75%); box-shadow: inset 0 3px 0 var(--kpi); }
+  .b-kpi.mine { --kpi: var(--mine); --kpi-soft: var(--mine-soft); }
+  .b-kpi.merged { --kpi: var(--ready); --kpi-soft: var(--ready-soft); }
+  .b-kpi .k { font-size: 13.5px; font-weight: 600; color: var(--fg); }
+  .b-kpi .big { font-size: 44px; font-weight: 800; line-height: 1; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .b-kpi .big small { font-family: var(--font-body); font-size: 12.5px; font-weight: 600; letter-spacing: 0; line-height: 1.6;
+    padding: 0 9px; border-radius: 999px; background: color-mix(in srgb, currentColor 13%, transparent); }
+  .b-kpi .spark { width: 100%; height: 44px; display: block; }
+  .b-kpi .spark-empty { height: 44px; }
   .spark .area { fill: currentColor; fill-opacity: 0.12; stroke: none; }
   .spark .line { fill: none; stroke: currentColor; stroke-width: 1.6; vector-effect: non-scaling-stroke; }
   .spark circle { fill: currentColor; }
-  .spark.you { color: var(--accent); } .spark.mine { color: var(--mine); }
-  .b-kpi .d { font-size: 12px; color: var(--muted); }
-  .b-kpi.you { box-shadow: inset 3px 0 0 var(--accent); }
+  .spark.you { color: var(--accent); } .spark.mine { color: var(--mine); } .spark.merged { color: var(--ready); }
+  .b-kpi .d { font-size: 12.5px; color: var(--muted); }
   .caption { color: var(--muted); font-size: 12px; }
 
   /* toolbar */
@@ -97,6 +114,23 @@
   .sel { display: inline-flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 0 0 0 9px; color: var(--muted); }
   .sel select { border: 0; background: none; padding: 5px 8px 5px 0; cursor: pointer; color: var(--fg); }
   .sel option { background: var(--surface); color: var(--fg); }
+  /* live.js swaps each select for a button and a menu in the page's own style. */
+  .sel { position: relative; }
+  .sel:hover, .sel:focus-within { border-color: var(--accent); }
+  .sel-btn { border: 0; background: none; padding: 5px 9px 5px 0; cursor: pointer; color: var(--fg); display: inline-flex; align-items: center; gap: 6px; }
+  .sel-btn:focus-visible { outline: none; }
+  .sel-btn .i { color: var(--muted); transition: transform 0.15s; }
+  .sel-btn[aria-expanded="true"] .i { transform: rotate(180deg); }
+  .sel-menu { position: absolute; top: calc(100% + 4px); left: -1px; min-width: calc(100% + 2px); z-index: 20; margin: 0; padding: 4px; list-style: none;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgb(0 0 0 / 0.14); max-height: 300px; overflow: auto; }
+  .sel + .sel .sel-menu { left: auto; right: -1px; }
+  .sel-menu:focus { outline: none; }
+  .sel-opt { position: relative; padding: 6px 12px 6px 30px; border-radius: 5px; cursor: pointer; color: var(--fg); white-space: nowrap; }
+  .sel-opt.active { background: var(--accent-soft); }
+  .sel-opt[aria-selected="true"] { color: var(--accent); font-weight: 600; }
+  .sel-opt[aria-selected="true"]::before { content: ""; position: absolute; left: 11px; top: 50%; width: 9px; height: 5px;
+    border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-75%) rotate(-45deg); }
+  @media (prefers-reduced-motion: reduce) { .sel-btn .i { transition: none; } }
   .active-filter { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; background: var(--accent-soft); color: var(--accent); border: 0; border-radius: 999px; padding: 3px 9px; cursor: pointer; }
 
   /* lanes and rows */
@@ -112,12 +146,17 @@
     padding: 11px 16px; border-top: 1px solid var(--line); margin-top: -1px; }
   .s-row.r-mine { box-shadow: inset 3px 0 0 var(--mine); }
   .s-row.r-review { box-shadow: inset 3px 0 0 var(--accent); }
+  /* Drafts sit on a gray background with a gray title, so they read apart from ready PRs. */
+  .s-row.is-draft { background: var(--none-soft); }
   .s-row.flash { animation: flash 2.4s ease-out; }
   @keyframes flash { from { background: var(--accent-soft); } to { background: transparent; } }
   @media (prefers-reduced-motion: reduce) { .s-row.flash { animation: none; } }
   .s-row .t { display: grid; gap: 3px; min-width: 0; justify-items: start; }
   .prlink { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
   .prlink:hover { color: var(--accent); }
+  .s-row.is-draft .prlink { color: var(--muted); font-weight: 400; }
+  .s-row.is-draft .prlink:hover { color: var(--accent); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .prlink .i { color: var(--muted); margin-left: 3px; opacity: 0.7; }
   .s-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
   .num { font-family: var(--font-mono); font-size: 12px; }
@@ -133,7 +172,6 @@
   .repo-ext:hover { color: var(--accent); }
   .you-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
     color: var(--mine); background: var(--mine-soft); border-radius: 4px; padding: 1px 6px; }
-  .draft { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; display: inline-flex; gap: 3px; align-items: center; }
   .clock { display: inline-flex; gap: 5px; align-items: center; font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 500; white-space: nowrap; }
   .clock.ok { color: var(--ready); } .clock.warn { color: var(--cont); } .clock.late { color: var(--reject); } .clock.idle { color: var(--muted); font-weight: 400; }
   .s-v { display: grid; gap: 2px; justify-items: start; font-size: 12.5px; }
@@ -160,6 +198,9 @@
   .repo-link:hover { color: var(--accent); }
 
   footer { color: var(--muted); font-size: 13px; display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: 16px; }
+  @media (max-width: 640px) {
+    .head-right { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
+  }
   @media (max-width: 900px) {
     .s-kpis { grid-template-columns: 1fr; }
     .s-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -177,32 +218,37 @@
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
   <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 19.5V4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5zm0 0A1.5 1.5 0 0 0 6.5 21H19v-3"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
-  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
   <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9M6 7.5c0 3 3 4.5 9.5 4.5"/></symbol>
   <symbol id="i-hand" viewBox="0 0 24 24"><path d="M5 12h4l3-7 3 7h4M7 19h10"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-github" viewBox="0 0 16 16"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></symbol>
   <symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9"/></symbol>
 </svg>
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1>Jingles <span>PR board</span></h1>
-      <p class="sub">Open pull requests in $where, by whose move it is, with the latest Jingles review on each.</p>
+      <h1><img src="logo.svg?v=$logo_v" alt="">Jingles <span>Board</span></h1>
+    </div>
+    <div class="head-tools">
+      <button type="button" id="theme-toggle" class="theme-toggle icon-btn" aria-pressed="false" aria-label="Dark mode" title="Dark mode"><svg class="i show-light" aria-hidden="true"><use href="#i-moon"/></svg><svg class="i show-dark" aria-hidden="true"><use href="#i-sun"/></svg></button>
+      <a class="theme-toggle icon-btn" href="https://github.com/$source" target="_blank" rel="noopener noreferrer" aria-label="Jingles on GitHub" title="Jingles on GitHub"><svg class="i i-gh" aria-hidden="true"><use href="#i-github"/></svg></a>
     </div>
     <div class="head-right">
       <span class="live" id="live" role="status" hidden><span class="dot"></span><span class="live-text"></span></span>
       <div class="updated">Updated <strong>$updated</strong></div>
-      <button type="button" id="token-toggle" class="theme-toggle" aria-controls="token-form" aria-expanded="false" hidden>Use a token</button>
-      <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false">Dark mode</button>
-      <form id="token-form" class="token-form" novalidate hidden>
-        <span class="hint">Saved in this browser only.</span>
-        <input id="token-input" type="password" autocomplete="off" spellcheck="false" aria-label="GitHub token, fine-grained, public repositories read-only" placeholder="Fine-grained token, public read-only">
-        <button type="submit" class="theme-toggle">Save</button>
-      </form>
+      <button type="button" id="token-toggle" class="theme-toggle" aria-controls="token-form" aria-expanded="false" hidden>Keep it live with a GitHub token</button>
     </div>
+    <form id="token-form" class="token-form" novalidate hidden>
+      <span class="hint">Without a token, GitHub allows 60 requests an hour. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create one</a> (public repositories, no permissions) for 5,000; it stays in this browser.</span>
+      <input id="token-input" type="password" autocomplete="off" spellcheck="false" aria-label="GitHub token, fine-grained, public repositories read-only" placeholder="Paste your token">
+      <button type="submit" class="theme-toggle">Save</button>
+    </form>
   </header>
 
   <section class="kpi-block" aria-label="Turnaround for $owner">
@@ -239,7 +285,7 @@ $rows
   </footer>
 </div>
 <script type="application/json" id="board-config">$config</script>
-<script type="module" src="live.js"></script>
+<script type="module" src="live.js?v=$live_v"></script>
 <script>
   (function () {
     var root = document.documentElement;
@@ -247,7 +293,9 @@ $rows
     function apply(theme) {
       var dark = theme === "dark";
       root.setAttribute("data-theme", dark ? "dark" : "light");
-      btn.textContent = dark ? "Light mode" : "Dark mode";
+      var label = dark ? "Light mode" : "Dark mode";
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
       btn.setAttribute("aria-pressed", String(dark));
     }
     var saved = "light";

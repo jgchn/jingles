@@ -14,6 +14,7 @@ on:
       - scripts/build_pages.py
       - scripts/pages_template.html
       - scripts/pages_live.mjs
+      - assets/chime-logo.svg
       - .github/workflows/pages.yml
   workflow_dispatch:
 
