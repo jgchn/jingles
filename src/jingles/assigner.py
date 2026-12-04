@@ -447,7 +447,11 @@ class Evidence:
             raise _Missing("no diff")
         out = self.git("log", "--format=%H%x09%ae", f"{self.base}..{self.head}")
         mine = [sha[:12] for sha, email in _pairs(out) if self._is_me(email, sha)]
-        default = self.git("symbolic-ref", "HEAD").removeprefix("refs/heads/")
+        # From GitHub, not the mirror's HEAD: a mirror clone's HEAD can point at a branch
+        # that doesn't exist (refs/heads/.invalid).
+        default = self.snap.default_branch
+        if not default:
+            raise _Missing("no default branch")
         base_mine = False
         if self.snap.base_ref != default:
             sha, email = self.git(

@@ -224,6 +224,7 @@ class PRSnapshot:
     base_ref: str
     head_ref: str = ""  # the PR branch, in head_repo
     head_repo: str = ""  # "owner/name" the branch lives in; "" if that repo was deleted
+    default_branch: str = ""  # the base repo's default branch, e.g. "main"
     requested_reviewers: tuple[str, ...] = ()  # pending user logins
     requested_teams: tuple[str, ...] = ()  # pending teams, "org/slug"
     review_requests: tuple[ReviewRequestEvent, ...] = ()  # from the timeline, oldest first
