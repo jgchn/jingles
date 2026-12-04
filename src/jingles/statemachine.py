@@ -300,10 +300,15 @@ def _on_run_finished(
     if notify is None or not cfg.is_mine(pr.author) or not result.ok:
         return
     if state == PRState.BLOCKED and pr.state != PRState.BLOCKED:
-        reason = result.detail if result.outcome == Outcome.BLOCKED else None
-        reason = reason or f"{rounds} of {cfg.fixer.max_rounds} fixer rounds used"
-        notify(f":warning: Fixer blocked on {_link(pr)}: {reason}.")
-    elif run.kind == RunKind.REVIEWER and result.outcome == Outcome.REJECT:
+        if _first_ping(conn, "blocked", pr):
+            reason = result.detail if result.outcome == Outcome.BLOCKED else None
+            reason = reason or f"{rounds} of {cfg.fixer.max_rounds} fixer rounds used"
+            notify(f":warning: Fixer blocked on {_link(pr)}: {reason}.")
+    elif (
+        run.kind == RunKind.REVIEWER
+        and result.outcome == Outcome.REJECT
+        and _first_ping(conn, "rejected", pr)
+    ):
         detail = f": {result.detail}" if result.detail else ""
         notify(f":x: The agent review recommends rejecting {_link(pr)}{detail}.")
     _ping_ready(conn, cfg, db.get_pr(conn, pr.repo, pr.number), notify)
@@ -535,11 +540,19 @@ def _ping_ready(
     review = db.latest_review(conn, pr.repo, pr.number)
     if review is None or review.outcome != Outcome.READY or review.head_sha != pr.head_sha:
         return
-    key = db.ping_kv_key("ready", pr.repo, pr.number)
+    if _first_ping(conn, "ready", pr):
+        notify(f":white_check_mark: Ready to merge: {_link(pr)}")
+
+
+def _first_ping(conn: sqlite3.Connection, event: str, pr: PRRecord) -> bool:
+    """True, and records it, if no event ping was sent for this head yet. A person's
+    comment can wake a blocked PR, and a fixer that blocks again on the same head must
+    not ping twice (jgchn/jingles#30)."""
+    key = db.ping_kv_key(event, pr.repo, pr.number)
     if db.get_kv(conn, key) == pr.head_sha:
-        return
+        return False
     db.set_kv(conn, key, pr.head_sha)
-    notify(f":white_check_mark: Ready to merge: {_link(pr)}")
+    return True
 
 
 def _request(cfg: Config, pr: PRRecord, kind: RunKind, trigger: Trigger) -> RunRequest:

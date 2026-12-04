@@ -407,7 +407,7 @@ Every message below goes to my Slack DM with the bot. The only thing that ever a
 | My PR rejected by the reviewer, or loop `BLOCKED` | Immediately |
 | Infrastructure failure (LiteLLM or GitHub auth failing, repeated Job crashes) | Immediately, at most once per hour |
 
-Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest, except failures: a held ping isn't sent later, since the digest's "Your PRs" shows the same state. The ready ping goes once per head, as soon as the latest review of that head says READY, CI is green (or there is none), and GitHub reports no conflict, whichever of those comes last. CI and conflict fixes the fixer handles on its own don't generate pings.
+Quiet hours (default 8 PM to 8 AM ET) hold the immediate pings until the digest, except failures: a held ping isn't sent later, since the digest's "Your PRs" shows the same state. The ready ping goes once per head, as soon as the latest review of that head says READY, CI is green (or there is none), and GitHub reports no conflict, whichever of those comes last. The blocked and rejected pings also go once per head, so a person's comment that wakes a blocked PR, and a fixer that blocks again on the same head, stay quiet. CI and conflict fixes the fixer handles on its own don't generate pings.
 
 ### 5.2 Digest format (draft)
 

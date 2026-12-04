@@ -885,6 +885,24 @@ def test_blocked_and_rejected_pings(conn, fixer_cfg, fake_launcher) -> None:
     assert "recommends rejecting" in pings[1] and "duplicate" in pings[1]
 
 
+def test_blocked_ping_once_per_head(conn, fixer_cfg, fake_launcher) -> None:
+    """jgchn/jingles#30: a comment wakes a blocked PR and the fixer blocks again on the
+    same head: one ping. A new head that blocks pings again."""
+    pings: list[str] = []
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.BLOCKED, detail="X20", notify=pings.append)
+    snap = mine(activity=(comment("bob", T2, "CI fails on X20."),))
+    assert observe(conn, fixer_cfg, fake_launcher, snap, T2).state == PRState.FIXING
+    finish(conn, fixer_cfg, fake_launcher, Outcome.BLOCKED, detail="X20 again", notify=pings.append)
+    assert state(conn) == PRState.BLOCKED and len(pings) == 1
+    observe(conn, fixer_cfg, fake_launcher, mine(head_sha=B, checks=GREEN), T2)
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE, now=T2)
+    blocked_again = {"detail": "new", "notify": pings.append}
+    finish(conn, fixer_cfg, fake_launcher, Outcome.BLOCKED, now=T2, **blocked_again)
+    assert len(pings) == 2 and "new" in pings[1]
+
+
 def test_round_cap_ping(conn, fixer_cfg, fake_launcher) -> None:
     pings: list[str] = []
     observe(conn, fixer_cfg, fake_launcher, mine())
