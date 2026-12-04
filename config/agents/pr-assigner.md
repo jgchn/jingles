@@ -14,6 +14,11 @@ triggers:
     new.state == "open" && !new.draft &&
     (new.head != old.head || old.draft || old.state != "open")
 first_sight: new.state == "open" && !new.draft && new.head != last_head
+# In manual posting mode api-proxy refuses the request, so a candidate waits for
+# auto (others' PRs are always the assigner's).
+hold:
+  for: [candidate, first_sight]
+  until: config.posting.others_prs == "auto"
 result_line: ASSIGNER
 ends:
   ASSIGN: {}

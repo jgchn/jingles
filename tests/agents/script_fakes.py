@@ -356,6 +356,7 @@ class Run:
     proxy: FakeProxy = field(default_factory=FakeProxy)
     llm: FakeLLM = field(default_factory=FakeLLM)
     number: int = 7
+    posting: str = "auto"
 
     def __post_init__(self) -> None:
         self.mirror = Mirror(self.tmp / "mirror")
@@ -372,7 +373,7 @@ class Run:
             "subject": {"Repo": REPO, "Number": self.number},
             "kind": "pr",
             "trigger": "first_sight",
-            "posting": "auto",
+            "posting": self.posting,
             "config": self.settings,
         }
         (self.tmp / "run-context.json").write_text(json.dumps(ctx))

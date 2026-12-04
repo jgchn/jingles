@@ -408,6 +408,15 @@ def test_a_refused_request_records_an_error(run, error, reason):
     assert (rec["decision"], rec["requested"]) == ("error", False)
 
 
+def test_manual_posting_mode_leaves_the_head_undecided(run):
+    head = publish(run, body="@jgchn")
+    run.posting = "manual"
+
+    with pytest.raises(asg.ScriptError, match="manual posting mode"):
+        decide(run)
+    assert head not in run.proxy.state and run.proxy.review_requests == []
+
+
 def test_a_pr_that_stopped_qualifying_is_not_requested(run):
     head = publish(run, body="@jgchn")
     run.proxy.heads = [head, head]

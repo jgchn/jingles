@@ -15,8 +15,10 @@ the last line on stdout is the result line pr-assigner.md declares:
     ASSIGNER: NOT_CANDIDATE (<reason>)   the PR no longer qualifies; nothing recorded
 
 When no decision can be made yet (the model is down, a read failed, authorship may be
-undercounted) it exits 1 with the reason on stderr, as today's assigner left the PR for
-the next poll. Standard library only: the image's Python runs it with nothing installed.
+undercounted, or my review would be requested in manual posting mode) it exits 1 with the
+reason on stderr, records nothing, and the engine runs it again later, as today's assigner
+left the PR for the next poll. Standard library only: the image's Python runs it with
+nothing installed.
 """
 
 import json
@@ -116,6 +118,7 @@ class RunEnv:
     mirror: Path
     agents_dir: Path
     config: dict[str, Any]  # config.yaml's settings as the engine loaded them
+    posting: str  # the PR's posting mode: in manual, api-proxy refuses the request
 
 
 def run_env(environ: dict[str, str]) -> RunEnv:
@@ -141,6 +144,7 @@ def run_env(environ: dict[str, str]) -> RunEnv:
         mirror=Path(_require(environ, "JINGLES_MIRROR")),
         agents_dir=Path(environ.get("JINGLES_AGENTS_DIR") or "/etc/jingles-agents"),
         config=config,
+        posting=str(ctx.get("posting") or ""),
     )
 
 
@@ -1422,6 +1426,9 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
 
     requested = False
     if verdict.decision == "assign":
+        if env.posting != "auto":
+            # Not an error: a later run requests it once posting is auto.
+            raise ScriptError(f"{env.posting or 'no'} posting mode: my review waits for auto")
         if not is_candidate(github.pr(), s, teams):
             return result_line(
                 "NOT_CANDIDATE", "It stopped qualifying before my review was requested."
