@@ -15,10 +15,10 @@ agents:
       - pr.read
       - pr.reviews.read
       - pr.comments.read
-      - pr.timeline.read                # review requests and cross-references
-      - commits.read                    # the login behind a commit email
+      - issue.timeline.read             # review requests and cross-references (core.yaml)
+      - commits.read                    # the login behind a commit email (core.yaml)
       - discussion.read                 # linked issues and PRs in watched repos
-      - search.issues.read              # the PRs I reviewed
+      - search.read                     # the PRs I reviewed (core.yaml)
       - user.teams.read                 # my teams, for CODEOWNERS, mentions, and requests
     act:
       - pr.review.request: { scope: me-once, max: 1 }
@@ -33,24 +33,18 @@ agents:
       - actions.runs.approve: held-at-head
 
 actions:
-  pr.timeline.read:
-    rest: [{ method: GET, path: "/repos/{repo}/issues/{number}/timeline" }]
-  commits.read:
-    rest: [{ method: GET, path: "/repos/{repo}/commits/{ref}" }]
+  # Shared reads (issue.timeline.read, commits.read, search.read, actions.runs.read)
+  # are defined once in core.yaml, since two actions on one path would both match.
   discussion.read:
     # One issue or PR by number, in any watched repo: REST reads are bound to the run's
     # own number, and evidence needs the ones this PR links.
     graphql:
       - query: repository
         when: request.body.owner + "/" + request.body.name in config.repos
-  search.issues.read:
-    rest: [{ method: GET, path: "/search/issues" }]
   user.teams.read:
     rest: [{ method: GET, path: "/user/teams" }]
   user.read:
     rest: [{ method: GET, path: "/users/{login}" }]
-  actions.runs.read:
-    rest: [{ method: GET, path: "/repos/{repo}/actions/runs" }]
   pr.review.request:
     rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/requested_reviewers" }]
   actions.runs.approve:
