@@ -23,6 +23,7 @@ from jingles.types import (
     RunStatus,
     Trigger,
     parse_result_line,
+    parse_review,
     split_agent_marker,
 )
 
@@ -75,7 +76,6 @@ def test_load_config_from_env(monkeypatch, tmp_path) -> None:
     [
         (RunKind.REVIEWER, "notes\nVERDICT: CONTINUE (2 blocking)", Outcome.CONTINUE, "2 blocking"),
         (RunKind.REVIEWER, "**VERDICT: READY**", Outcome.READY, None),
-        (RunKind.REVIEWER, "`VERDICT: WAITING_ON_CI`", Outcome.WAITING_ON_CI, None),
         (
             RunKind.FIXER,
             "STATUS: BLOCKED (ambiguous conflict)\n",
@@ -93,6 +93,7 @@ def test_parse_result_line(kind, text, outcome, detail) -> None:
 def test_parse_result_line_rejects_wrong_kind() -> None:
     assert parse_result_line(RunKind.REVIEWER, "STATUS: DONE") is None
     assert parse_result_line(RunKind.FIXER, "STATUS: READY") is None
+    assert parse_result_line(RunKind.REVIEWER, "VERDICT: WAITING_ON_CI") is None  # retired
 
 
 def test_split_agent_marker() -> None:
@@ -102,7 +103,8 @@ def test_split_agent_marker() -> None:
 
 
 def test_run_result_round_trip() -> None:
-    review = ReviewPayload("a" * 40, "body", (DraftComment("x.go", "nit", line=3, side="RIGHT"),))
+    comments = (DraftComment("x.go", "nit", line=3, side="RIGHT"),)
+    review = ReviewPayload("a" * 40, "body", comments, "APPROVE", (7,), ((8, "+1"),))
     result = RunResult(1, True, Outcome.CONTINUE, "VERDICT: CONTINUE", cost_usd=1.5, review=review)
     assert RunResult.from_dict(result.to_dict()) == result
     assert review.to_dict()["comments"] == [
@@ -114,7 +116,7 @@ def test_fake_github_satisfies_interface() -> None:
     gh = FakeGitHub()
     gh.add_pr(make_pr())
     assert [p.number for p in gh.list_open_prs(REPO)] == [1234]
-    assert gh.post_review(REPO, 1234, "a" * 40, "b", []).endswith("-1")
+    assert gh.post_review(REPO, 1234, "a" * 40, "b", []).html_url.endswith("-1")
 
 
 # --- db ----------------------------------------------------------------------------
@@ -199,6 +201,51 @@ def test_run_lifecycle(conn) -> None:
     assert run.status is RunStatus.SUCCEEDED and run.outcome is Outcome.READY
     assert db.active_run(conn, REPO, 1234) is None
     assert db.spend_since(conn, NOW - timedelta(hours=1)) == 2.0
+
+
+def test_schema_6_migration_retires_waiting_on_ci(db_path) -> None:
+    """A version 5 database gains the hold and draft event columns, and its WAITING_ON_CI
+    runs, which no Outcome reads any more, become CONTINUE."""
+    conn = db.connect(db_path)
+    run_id = db.create_run(conn, _req(), "m", NOW)
+    with conn:
+        conn.execute("ALTER TABLE prs DROP COLUMN review_held_since")
+        conn.execute("ALTER TABLE drafts DROP COLUMN event")
+        conn.execute("UPDATE runs SET outcome='WAITING_ON_CI', status='succeeded'")
+        conn.execute("INSERT INTO kv VALUES ('ci_finished:x#1', 'abc')")
+    conn.close()
+    conn = db.connect(db_path)
+    assert db.get_run(conn, run_id).outcome is Outcome.CONTINUE
+    assert db.get_kv(conn, "ci_finished:x#1") is None
+    assert {"review_held_since"} <= {r["name"] for r in conn.execute("PRAGMA table_info(prs)")}
+    assert {"event"} <= {r["name"] for r in conn.execute("PRAGMA table_info(drafts)")}
+    conn.close()
+
+
+def test_latest_review_counts_silent_runs_only_if_they_succeeded(conn) -> None:
+    first = db.create_run(conn, _req(), "m", NOW)
+    db.finish_run(conn, RunResult(first, True, Outcome.CONTINUE, head_sha="1" * 40), NOW)
+    failed = db.create_run(conn, _req(), "m", NOW)
+    db.finish_run(conn, RunResult(failed, False, error="crash", head_sha="2" * 40), NOW)
+    assert db.latest_review(conn, REPO, 1234).head_sha == "1" * 40
+
+
+def test_parse_review_requests() -> None:
+    sha = "a" * 40
+    raw = {
+        "commit_id": sha,
+        "body": "Ready.",
+        "event": "APPROVE",
+        "resolve": [3, 3, 4],
+        "react": [{"comment_id": 5, "content": "+1"}, {"comment_id": 5, "content": "eyes"}],
+    }
+    review = parse_review(raw, sha)
+    assert (review.event, review.resolve, review.react) == ("APPROVE", (3, 4), ((5, "+1"),))
+    alone = parse_review({"resolve": [3]}, sha)  # nothing to post: commit_id may be left out
+    assert alone.is_empty and alone.commit_id == sha and alone.resolve == (3,)
+    with pytest.raises(ValueError, match="commit_id"):
+        parse_review({"body": "x"}, sha)
+    assert ReviewPayload(sha, "<!-- pr-reviewer sha=x -->").is_empty
 
 
 def test_drafts_supersede(conn) -> None:

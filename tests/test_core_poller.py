@@ -8,7 +8,15 @@ import pytest
 from conftest import NOW, OWNER, REPO, make_issue, make_pr
 from jingles import db, poller
 from jingles.github import GitHubAuthError, GitHubError
-from jingles.types import AlertKind, PRState, RunKind, RunResult, Trigger
+from jingles.types import (
+    AlertKind,
+    CheckRun,
+    PRActivity,
+    PRState,
+    RunKind,
+    RunResult,
+    Trigger,
+)
 
 OTHER = "inference-sim/accuracy-dashboard"
 
@@ -63,6 +71,32 @@ def test_refetches_only_changed_prs_but_mine_every_cycle(clock, make_poller, fak
     fake_github.add_pr(make_pr(1, updated_at=NOW + timedelta(minutes=1)))
     p.poll_once()
     assert sorted(get_calls(fake_github)) == [f"get_pr {REPO}#1", f"get_pr {REPO}#2"]
+
+
+def test_held_review_is_polled_until_ci_passes_and_ptal_gets_eyes(
+    clock, cfg, db_path, fake_github, fake_launcher, alert, conn
+) -> None:
+    """CI finishing doesn't change updated_at, so a held PR is fetched every cycle; a
+    "PTAL" while it waits gets an eyes reaction (auto mode)."""
+    auto = cfg.review.posting.model_copy(update={"others_prs": "auto"})
+    cfg = cfg.model_copy(update={"review": cfg.review.model_copy(update={"posting": auto})})
+    pending = (CheckRun("ci", "in_progress", None),)
+    fake_github.add_pr(make_pr(checks=pending))
+    p = poller.Poller(cfg, db_path, fake_github, fake_launcher, alert)
+    p.poll_once()
+    assert fake_launcher.requests == [] and fake_github.reactions == []
+    get_calls(fake_github)
+    ptal = PRActivity("comment", "alice", NOW + timedelta(seconds=30), "PTAL", False, id=41)
+    fake_github.add_pr(make_pr(head_sha="b" * 40, checks=pending, activity=(ptal,)))
+    for minutes in (1, 2):  # the second cycle: unchanged, yet fetched
+        clock[0] = NOW + timedelta(minutes=minutes)
+        p.poll_once()
+        assert get_calls(fake_github) == [f"get_pr {REPO}#1234"]
+    assert fake_launcher.requests == [] and fake_github.reactions == [("comment", 41, "eyes")]
+    fake_github.add_pr(make_pr(head_sha="b" * 40, activity=(ptal,)))  # green, same updated_at
+    p.poll_once()
+    assert [r.trigger for r in fake_launcher.requests] == [Trigger.CI_FINISHED]
+    assert len(fake_github.reactions) == 1
 
 
 def test_pr_missing_from_open_list_is_refetched_and_done(

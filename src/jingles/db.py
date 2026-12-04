@@ -25,6 +25,7 @@ from jingles.types import (
     IssueSnapshot,
     Outcome,
     PRState,
+    ReviewEvent,
     ReviewPayload,
     RunKind,
     RunRequest,
@@ -33,7 +34,7 @@ from jingles.types import (
     Trigger,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS prs (
     round_count INTEGER NOT NULL DEFAULT 0,
     dirty INTEGER NOT NULL DEFAULT 0,    -- changed while a run was active; re-run on finish
     snoozed_until TEXT,
+    review_held_since TEXT,              -- a review waits for green CI on the head (4.3)
     created_at TEXT NOT NULL,            -- GitHub created_at
     first_seen_at TEXT NOT NULL,
     PRIMARY KEY (repo, number)
@@ -105,7 +107,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     created_at TEXT NOT NULL,
     posted_review_url TEXT,
     posted_at TEXT,
-    review_id INTEGER                    -- the GitHub review it became (manual: pending first)
+    review_id INTEGER,                   -- the GitHub review it became (manual: pending first)
+    event TEXT NOT NULL DEFAULT 'COMMENT' -- COMMENT | APPROVE, once reviewing.py allowed it
 );
 CREATE INDEX IF NOT EXISTS drafts_by_status ON drafts (status, id);
 
@@ -188,9 +191,9 @@ def ping_kv_key(event: str, repo: str, number: int) -> str:
     return f"ping:{event}:{repo}#{number}"
 
 
-def ci_finished_kv_key(repo: str, number: int) -> str:
-    """kv key holding the head sha a CI_FINISHED reviewer rerun was last claimed for."""
-    return f"ci_finished:{repo}#{number}"
+def eyes_kv_key(repo: str, number: int) -> str:
+    """kv key holding when the last comment Jingles reacted eyes to was written."""
+    return f"eyes:{repo}#{number}"
 
 
 def alert_kv_key(kind: AlertKind) -> str:
@@ -230,6 +233,7 @@ class PRRecord:
     round_count: int = 0
     dirty: bool = False
     snoozed_until: datetime | None = None
+    review_held_since: datetime | None = None  # a review waits for green CI on the head
 
 
 FixState = Literal["pending", "applied"]
@@ -368,6 +372,7 @@ def _draft_from_row(row: sqlite3.Row) -> Draft:
         posted_review_url=row["posted_review_url"],
         posted_at=_convert(datetime, row["posted_at"]),
         review_id=row["review_id"],
+        event=row["event"],
     )
 
 
@@ -401,6 +406,13 @@ def connect(path: str | Path) -> sqlite3.Connection:
         for column in ("fix_state", "pushed_sha"):  # added in schema version 4
             if column not in columns:
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(prs)")}
+        if "review_held_since" not in columns:  # schema version 6: the green-CI gate
+            conn.execute("ALTER TABLE prs ADD COLUMN review_held_since TEXT")
+            conn.execute("ALTER TABLE drafts ADD COLUMN event TEXT NOT NULL DEFAULT 'COMMENT'")
+            # WAITING_ON_CI is gone: such a review found nothing to fix but wasn't READY.
+            conn.execute("UPDATE runs SET outcome='CONTINUE' WHERE outcome='WAITING_ON_CI'")
+            conn.execute("DELETE FROM kv WHERE key LIKE 'ci_finished:%'")
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return conn
 
@@ -536,6 +548,16 @@ def active_run(conn: sqlite3.Connection, repo: str, number: int) -> RunRecord | 
     return runs[0] if runs else None
 
 
+def latest_review(conn: sqlite3.Connection, repo: str, number: int) -> RunRecord | None:
+    """The PR's latest succeeded reviewer run, whether or not it posted a review."""
+    row = conn.execute(
+        "SELECT * FROM runs WHERE repo=? AND number=? AND kind=? AND status=?"
+        " ORDER BY id DESC LIMIT 1",
+        (repo, number, RunKind.REVIEWER.value, RunStatus.SUCCEEDED.value),
+    ).fetchone()
+    return _from_db(RunRecord, row) if row else None
+
+
 def mark_run_started(conn: sqlite3.Connection, run_id: int, job_name: str, now: datetime) -> None:
     with conn:
         conn.execute(
@@ -553,8 +575,8 @@ def finish_run(
     """Record a run's result: succeeded if result.ok, else failed. result.head_sha, when
     set, replaces the run's head_sha with the commit actually reviewed.
 
-    With pr (repo, number) and result.review set, also saves the review as a pending
-    draft in the same transaction (see create_draft) and returns the draft id. A
+    With pr (repo, number) and a result.review with something to post, also saves it as
+    a pending draft in the same transaction (see create_draft) and returns the draft id. A
     successful fixer run gets fix_state pending until settle_fix records what was applied.
     """
     status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
@@ -578,7 +600,7 @@ def finish_run(
                 result.run_id,
             ),
         )
-        if pr and result.review:
+        if pr and result.review and not result.review.is_empty:
             return _insert_draft(conn, result.run_id, *pr, result.review, now)
     return None
 
@@ -779,6 +801,7 @@ def mark_draft_posted(
     body: str,
     comments: list[DraftComment],
     now: datetime,
+    review_id: int | None = None,
 ) -> bool:
     """posting -> posted (auto mode), recording what was actually sent."""
     return _move_draft(
@@ -787,8 +810,15 @@ def mark_draft_posted(
         DraftStatus.POSTING,
         DraftStatus.POSTED,
         posted_at=now,
+        review_id=review_id,
         **_sent(review_url, body, comments),
     )
+
+
+def set_draft_event(conn: sqlite3.Connection, draft_id: int, event: ReviewEvent) -> None:
+    """The event the draft posts with (auto mode): APPROVE once reviewing.py allowed it."""
+    with conn:
+        conn.execute("UPDATE drafts SET event=? WHERE id=?", (event, draft_id))
 
 
 def mark_draft_submitted(

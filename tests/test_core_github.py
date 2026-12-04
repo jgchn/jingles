@@ -116,10 +116,12 @@ def _detail_handler(req: httpx.Request) -> httpx.Response:
                 "pull_request_review_id": 11,
             },
             {
+                "id": 31,
                 "user": user("jgchn"),
                 "body": "my own note",
                 "created_at": "2026-12-02T11:30:00Z",
                 "pull_request_review_id": 99,
+                "in_reply_to_id": 30,
             },
         ],
         f"{base}/issues/7/timeline": [
@@ -137,8 +139,11 @@ def _detail_handler(req: httpx.Request) -> httpx.Response:
         ],
         f"{base}/commits/abc/check-runs": {
             "total_count": 1,
-            "check_runs": [{"name": "test", "status": "completed", "conclusion": "failure"}],
+            "check_runs": [
+                {"id": 1, "name": "test", "status": "completed", "conclusion": "failure"}
+            ],
         },
+        f"{base}/actions/runs": {"workflow_runs": []},
     }
     return httpx.Response(200, json=routes[path])
 
@@ -162,6 +167,7 @@ def test_get_pr_builds_full_snapshot() -> None:
         ("review_comment", "jgchn", True, False),  # belongs to the marked review
         ("review_comment", "jgchn", False, False),
     ]
+    assert (snap.activity[-1].id, snap.activity[-1].reply_to) == (31, 30)
     assert snap.checks_state == "failure"
     assert (snap.additions, snap.deletions, snap.changed_files) == (10, 2, 1)
 
@@ -173,11 +179,83 @@ def test_mergeable_mapping(value, expected) -> None:
             return httpx.Response(200, json=pull(mergeable=value))
         if req.url.path.endswith("/check-runs"):
             return httpx.Response(200, json={"check_runs": []})
+        if req.url.path.endswith("/actions/runs"):
+            return httpx.Response(200, json={"workflow_runs": []})
         return httpx.Response(200, json=[])
 
     gh, _ = client(handler)
     snap = gh.get_pr(REPO, 7)
     assert snap.mergeable == expected and snap.checks_state is None
+
+
+def _checks_handler(check_runs: list[dict], runs: list[dict] | None) -> Handler:
+    """get_pr with these check runs on head abc; runs None answers the Actions runs list
+    with 403, as for a token without Actions read."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("/pulls/7"):
+            return httpx.Response(200, json=pull())
+        if path.endswith("/commits/abc/check-runs"):
+            return httpx.Response(200, json={"check_runs": check_runs})
+        if path.endswith("/actions/runs"):
+            if runs is None:
+                return httpx.Response(403, json={"message": "Resource not accessible"})
+            return httpx.Response(200, json={"workflow_runs": runs})
+        return httpx.Response(200, json=[])
+
+    return handler
+
+
+def _check(id: int, name: str, conclusion: str, suite: int) -> dict:
+    return {
+        "id": id,
+        "name": name,
+        "status": "completed",
+        "conclusion": conclusion,
+        "check_suite": {"id": suite},
+    }
+
+
+def _workflow_run(id: int, workflow: int, suite: int) -> dict:
+    return {"id": id, "workflow_id": workflow, "event": "pull_request", "check_suite_id": suite}
+
+
+# inference-sim#2781: CI run 10 (suite 100) was canceled when CI run 20 (suite 200)
+# started on the same head; run 20 failed `required` on attempt 1 and passed on attempt 2.
+_STALE_CHECKS = [
+    _check(1, "required", "failure", 100),
+    _check(2, "oracle-sglang / oracle", "failure", 100),
+    _check(3, "oracle-sglang / oracle-checks", "cancelled", 100),
+    _check(4, "required", "failure", 200),
+    _check(5, "oracle-sglang / oracle", "success", 200),
+    _check(6, "oracle-sglang / oracle-checks", "success", 200),
+    _check(7, "required", "success", 200),
+]
+_CI_RUNS = [_workflow_run(20, 1, 200), _workflow_run(10, 1, 100)]
+
+
+def test_get_pr_ignores_superseded_runs_and_earlier_attempts() -> None:
+    gh, _ = client(_checks_handler(_STALE_CHECKS, _CI_RUNS))
+    snap = gh.get_pr(REPO, 7)
+    assert snap.checks_state == "success"
+    assert sorted(c.name for c in snap.checks) == [
+        "oracle-sglang / oracle",
+        "oracle-sglang / oracle-checks",
+        "required",
+    ]
+
+
+def test_get_pr_keeps_same_named_checks_of_other_workflows() -> None:
+    checks = [*_STALE_CHECKS, _check(8, "required", "failure", 300)]
+    gh, _ = client(_checks_handler(checks, [*_CI_RUNS, _workflow_run(30, 2, 300)]))
+    assert gh.get_pr(REPO, 7).checks_state == "failure"
+
+
+def test_get_pr_without_actions_access_still_drops_earlier_attempts() -> None:
+    checks = [_check(4, "required", "failure", 200), _check(7, "required", "success", 200)]
+    gh, _ = client(_checks_handler(checks, None))
+    assert gh.get_pr(REPO, 7).checks_state == "success"
 
 
 def test_get_pr_diff_uses_diff_media_type() -> None:
@@ -216,16 +294,18 @@ def test_get_user_teams() -> None:
     assert gh.get_user_teams() == ["inference-sim/core"]
 
 
-def test_post_review_sends_one_comment_review() -> None:
+def test_post_review_sends_one_review() -> None:
     sent = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         sent.append((req.method, req.url.path, json.loads(req.content)))
-        return httpx.Response(200, json={"html_url": "https://github.com/r#review-1"})
+        review = {"id": 1, "user": user("jgchn"), "html_url": "https://github.com/r#review-1"}
+        return httpx.Response(200, json=review)
 
     gh, _ = client(handler)
-    url = gh.post_review(REPO, 7, "abc", "body", [DraftComment("a.py", "fix", line=3)])
-    assert url == "https://github.com/r#review-1"
+    review = gh.post_review(REPO, 7, "abc", "body", [DraftComment("a.py", "fix", line=3)])
+    assert (review.id, review.html_url) == (1, "https://github.com/r#review-1")
+    gh.post_review(REPO, 7, "abc", "ok", [], "APPROVE")
     assert sent == [
         (
             "POST",
@@ -236,8 +316,84 @@ def test_post_review_sends_one_comment_review() -> None:
                 "event": "COMMENT",
                 "comments": [{"path": "a.py", "body": "fix", "line": 3}],
             },
-        )
+        ),
+        (
+            "POST",
+            f"/repos/{REPO}/pulls/7/reviews",
+            {"commit_id": "abc", "body": "ok", "event": "APPROVE", "comments": []},
+        ),
     ]
+
+
+def test_dismiss_review_and_reactions_use_rest() -> None:
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(200, json={})  # 200: the reaction was there already
+
+    gh, _ = client(handler)
+    gh.dismiss_review(REPO, 7, 9, "stale")
+    gh.add_reaction(REPO, "review_comment", 11, "+1")
+    gh.add_reaction(REPO, "comment", 12, "eyes")
+    assert sent == [
+        (
+            "PUT",
+            f"/repos/{REPO}/pulls/7/reviews/9/dismissals",
+            {"message": "stale", "event": "DISMISS"},
+        ),
+        ("POST", f"/repos/{REPO}/pulls/comments/11/reactions", {"content": "+1"}),
+        ("POST", f"/repos/{REPO}/issues/comments/12/reactions", {"content": "eyes"}),
+    ]
+
+
+def _thread(id: str, resolved: bool, comment_id: int, author: str = "jgchn") -> dict:
+    review = {"author": {"login": author}, "body": "b"}
+    first = {"databaseId": comment_id, "pullRequestReview": review}
+    return {"id": id, "isResolved": resolved, "path": "a.go", "comments": {"nodes": [first]}}
+
+
+def test_review_threads_pages_through_graphql_and_resolves() -> None:
+    pages = [
+        {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [_thread("T1", False, 1)]},
+        {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [
+                _thread("T2", True, 2, "bob"),
+                {"id": "T3", "isResolved": False, "comments": {"nodes": []}},
+            ],
+        },
+    ]
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/graphql" and req.method == "POST"
+        body = json.loads(req.content)
+        sent.append(body["variables"])
+        if "resolveReviewThread" in body["query"]:
+            return httpx.Response(200, json={"data": {"resolveReviewThread": {}}})
+        page = pages[len(sent) - 1]
+        return httpx.Response(
+            200, json={"data": {"repository": {"pullRequest": {"reviewThreads": page}}}}
+        )
+
+    gh, _ = client(handler)
+    threads = gh.review_threads(REPO, 7)
+    assert [(t.id, t.is_resolved, t.comment_id, t.review_author) for t in threads] == [
+        ("T1", False, 1, "jgchn"),
+        ("T2", True, 2, "bob"),
+    ]
+    assert [v["cursor"] for v in sent] == [None, "c1"]
+    assert sent[0]["owner"] == REPO.split("/")[0] and sent[0]["number"] == 7
+    gh.resolve_review_thread("T1")
+    assert sent[-1] == {"id": "T1"}
+
+
+def test_graphql_errors_raise() -> None:
+    errors = {"errors": [{"message": "Resource not accessible by integration"}]}
+    gh, _ = client(lambda req: httpx.Response(200, json=errors))
+    with pytest.raises(GitHubError, match="not accessible"):
+        gh.resolve_review_thread("T1")
 
 
 MARKER = "<!-- pr-reviewer sha=abc draft=7 -->"
@@ -257,7 +413,12 @@ MARKER = "<!-- pr-reviewer sha=abc draft=7 -->"
     ],
 )
 def test_find_review_matches_only_a_final_marker_line(body: str, author: str, found) -> None:
-    review = {"body": body, "user": user(author), "html_url": "https://github.com/r#review-9"}
+    review = {
+        "id": 9,
+        "body": body,
+        "user": user(author),
+        "html_url": "https://github.com/r#review-9",
+    }
     gh, _ = client(lambda req: httpx.Response(200, json=[review]))
     assert (gh.find_review(REPO, 7, MARKER) is not None) == found
 
@@ -447,18 +608,29 @@ def test_reply_and_pr_comment() -> None:
 
 def _actions(req: httpx.Request, seen: list) -> httpx.Response | None:
     """Runs on the head: CI failed on its first attempt, Lint succeeded, E2E failed on
-    its second attempt, and Slow is still going, with a job that failed already."""
+    its second attempt, and Slow is still going, with a job that failed already. Run 0,
+    the CI run that run 1 superseded, failed too."""
     seen.append((req.method, req.url.path, req.headers.get("authorization")))
     path = req.url.path
     if path == f"/repos/{REPO}/actions/runs":
         assert req.url.params["head_sha"] == "abc"
         runs = [
-            {"id": i, "name": name, "status": status, "conclusion": conclusion, "run_attempt": n}
-            for i, name, status, conclusion, n in [
-                (1, "CI", "completed", "failure", 1),
-                (2, "Lint", "completed", "success", 1),
-                (3, "E2E", "completed", "failure", 2),
-                (4, "Slow", "in_progress", None, 1),
+            {
+                "id": i,
+                "name": name,
+                "workflow_id": workflow,
+                "event": "pull_request",
+                "check_suite_id": 100 + i,
+                "status": status,
+                "conclusion": conclusion,
+                "run_attempt": n,
+            }
+            for i, name, workflow, status, conclusion, n in [
+                (1, "CI", 1, "completed", "failure", 1),
+                (0, "CI", 1, "completed", "failure", 1),
+                (2, "Lint", 2, "completed", "success", 1),
+                (3, "E2E", 3, "completed", "failure", 2),
+                (4, "Slow", 4, "in_progress", None, 1),
             ]
         ]
         return httpx.Response(200, json={"workflow_runs": runs})
@@ -487,6 +659,7 @@ def test_failed_job_logs_follow_the_redirect_without_the_token() -> None:
     assert set(logs) == {"CI / test", "E2E / test", "Slow / test"}
     assert logs["CI / test"].endswith("FAIL TestRoute\n") and len(logs["CI / test"]) == 64 * 1024
     assert ("GET", "/log", None) in seen  # the signed URL never gets the token
+    assert not [p for _, p, _ in seen if p.startswith(f"/repos/{REPO}/actions/runs/0/")]
 
 
 def test_rerun_failed_jobs_only_once_per_run() -> None:

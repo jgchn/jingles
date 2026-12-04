@@ -46,6 +46,7 @@ from jingles.jobs import (
     ENV_MODEL,
     ENV_NUMBER,
     ENV_REPO,
+    ENV_REVIEW_CONTEXT,
     ENV_REVIEW_OUT,
     ENV_RUN_ID,
     ENV_RUN_TOKEN,
@@ -53,6 +54,7 @@ from jingles.jobs import (
     ENV_WORKTREE,
     FIX_FILE,
     RESULT_FILE,
+    REVIEW_CONTEXT_FILE,
     REVIEW_FILE,
     TRANSCRIPT_FILE,
 )
@@ -319,6 +321,7 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
         ENV_REVIEW_OUT: str(run_dir / REVIEW_FILE),
         ENV_FIX_OUT: str(run_dir / FIX_FILE),
         ENV_CI_LOGS: str(run_dir / CI_LOGS_DIR),
+        ENV_REVIEW_CONTEXT: str(run_dir / REVIEW_CONTEXT_FILE),
     }
     prompt = render_prompt(config, paths)
     cmd = build_command(kind, f"https://github.com/{repo}/pull/{number}", settings_path, prompt)

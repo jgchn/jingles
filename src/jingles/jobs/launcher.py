@@ -11,9 +11,13 @@ created before the first sync (or whose version is gone) pins at start, and wait
 queue until there is one.
 
 Before a run's Job starts, the controller syncs the repo mirror the agent checks out from.
-When a reviewer run finishes, the launcher reads its review.json, validates it with
-types.parse_review, saves it as a draft, and delivers it right away with
-posting.deliver_draft: my pending review in manual mode, a COMMENT review in auto mode.
+Before a reviewer run's Job starts, the launcher saves its review-context.json (the last
+reviewed sha and Jingles' threads, reviewing.write_review_context). When it finishes, the
+launcher reads its review.json, validates it with types.parse_review, saves it as a draft
+unless it has nothing to post, carries out its allowed requests (reviewing.apply_requests:
+resolve threads, approve), and delivers the draft right away with posting.deliver_draft:
+my pending review in manual mode, a COMMENT (or approving) review in auto mode. Then
+reviewing.dismiss_stale_approvals takes back Jingles' approvals of older heads.
 Before a fixer run's Job starts, the launcher saves the PR's failed CI job logs into the
 run dir; when it finishes, it reads and validates fix.json (types.parse_fix), then hands
 the run to apply_fix (fixing.apply_fix: push, replies, CI re-run) before on_finished, so
@@ -29,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from kubernetes.client import (
     BatchV1Api,
@@ -52,7 +57,7 @@ from kubernetes.client import (
 )
 from kubernetes.client.exceptions import ApiException
 
-from jingles import db, fixing, posting
+from jingles import db, fixing, posting, reviewing
 from jingles.config import ENV_CONFIG, ENV_GITHUB_READ_TOKEN, ENV_LITELLM_KEY, Config
 from jingles.db import RunRecord
 from jingles.jobs import (
@@ -381,6 +386,9 @@ class JobLauncher:
                 path.mkdir(parents=True, exist_ok=True)
         if run.kind == RunKind.FIXER:
             self._save_ci_logs(run)
+        else:
+            run_dir = self.cfg.cluster.run_dir(run.id)
+            reviewing.write_review_context(self._conn(), self.github, self.cfg.owner, run, run_dir)
         job = build_agent_job(self.cfg, run)
         try:
             self.batch.create_namespaced_job(self._ns, job)
@@ -440,11 +448,19 @@ class JobLauncher:
         return db.get_run(conn, run.id), result, draft_id
 
     def _after_finish(self, finished: list[_Finished]) -> None:
-        """Without the lock: deliver drafts and apply fixes, then on_finished for each run."""
+        """Without the lock: carry out reviews (requests, then the draft, then dismissing
+        stale approvals) and fixes, then on_finished for each run."""
         conn = self._conn()
+        gh = self.github
         for run, result, draft_id in finished:
-            if draft_id is not None and self.github is not None:
+            if result.review is not None and gh is not None:
+                args = (conn, self.cfg, gh, run, result, draft_id)
+                self._review_step(run, reviewing.apply_requests, *args)
+            if draft_id is not None and gh is not None:
                 self._deliver(conn, run, draft_id, self.clock())
+            if run.kind == RunKind.REVIEWER and result.ok and gh is not None:
+                args = (conn, gh, run, result, draft_id)
+                self._review_step(run, reviewing.dismiss_stale_approvals, *args)
             if run.fix_state == "pending" and self.apply_fix is not None:
                 run, result = self._apply(conn, run, result)
             try:
@@ -521,6 +537,16 @@ class JobLauncher:
                 AlertKind.GITHUB_ERROR,
                 f"Putting the review of {run.repo}#{run.number} on GitHub failed: {e}",
             )
+
+    def _review_step(self, run: RunRecord, step: Callable[..., None], *args: Any) -> None:
+        """step(*args), for what a review asks of GitHub beyond its draft: it never fails
+        the run, and a failure alerts."""
+        try:
+            step(*args)
+        except Exception as e:
+            log.exception("acting on review run %s failed", run.id)
+            pr = f"{run.repo}#{run.number}"
+            self.alert(AlertKind.GITHUB_ERROR, f"Acting on the review of {pr} failed: {e}")
 
     def _check_crashes(self, conn: sqlite3.Connection) -> None:
         done = [RunStatus.SUCCEEDED, RunStatus.FAILED]

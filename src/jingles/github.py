@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -23,8 +23,11 @@ from jingles.types import (
     PRActivity,
     PRListItem,
     PRSnapshot,
+    ReactionContent,
     Review,
+    ReviewEvent,
     ReviewRequestEvent,
+    ReviewThread,
     is_agent_comment,
 )
 
@@ -35,6 +38,26 @@ _MAX_ATTEMPTS = 4
 _MAX_WAIT_S = 900.0  # longer rate-limit waits fail the call; the next poll retries
 LOG_TAIL_BYTES = 64 * 1024  # per failed CI job: the end of a log is where the error is
 _FAILED = frozenset({"failure", "timed_out"})
+_THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved path
+          comments(first: 1) {
+            nodes { databaseId pullRequestReview { author { login } body } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+_RESOLVE_MUTATION = """
+mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }
+"""
 
 
 class GitHubError(Exception):
@@ -103,7 +126,8 @@ class GitHubClient:
 
     def get_pr(self, repo: str, number: int) -> PRSnapshot:
         """Full detail: the PR, its reviews, issue comments, review comments, timeline
-        review_requested events, check runs for the head sha, and mergeable.
+        review_requested events, the latest check runs for the head sha (_latest_check_runs),
+        and mergeable.
 
         PRActivity.is_agent is True for bodies with an agent marker and for inline
         comments that belong to a marked review. mergeable is "UNKNOWN" while GitHub
@@ -115,11 +139,7 @@ class GitHubClient:
         comments = self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100})
         inline = self._paginate(f"/repos/{repo}/pulls/{number}/comments", {"per_page": 100})
         timeline = self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100})
-        checks = self._paginate(
-            f"/repos/{repo}/commits/{pr['head']['sha']}/check-runs",
-            {"per_page": 100},
-            items_key="check_runs",
-        )
+        checks = self._latest_check_runs(repo, pr["head"]["sha"])
 
         me = self._owner
         marked_reviews = {
@@ -204,33 +224,82 @@ class GitHubClient:
         return [f"{t['organization']['login']}/{t['slug']}" for t in teams]
 
     def post_review(
-        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
-    ) -> str:
-        """POST /repos/{repo}/pulls/{number}/reviews with event=COMMENT as one review.
-
-        Returns the review's html_url. Raises GitHubError if GitHub rejects it (e.g. a
-        comment line not in the diff); nothing is partially posted in that case.
+        self,
+        repo: str,
+        number: int,
+        commit_id: str,
+        body: str,
+        comments: Sequence[DraftComment],
+        event: ReviewEvent = "COMMENT",
+    ) -> Review:
+        """POST /repos/{repo}/pulls/{number}/reviews as one submitted review (COMMENT or
+        APPROVE). Raises GitHubError if GitHub rejects it (e.g. a comment line not in the
+        diff); nothing is partially posted in that case.
         """
         payload = {
             "commit_id": commit_id,
             "body": body,
-            "event": "COMMENT",
+            "event": event,
             "comments": [c.to_dict() for c in comments],
         }
         resp = self._send("POST", self._url(f"/repos/{repo}/pulls/{number}/reviews"), json=payload)
         _raise_for_status(resp)
-        return resp.json()["html_url"]
+        return _review(resp.json())
 
-    def find_review(self, repo: str, number: int, marker: str) -> str | None:
-        """html_url of my review on the PR whose body ends with marker as its own last
-        line, else None (a marker anywhere else is not the one posting appends). Used to
-        settle a post whose outcome is unknown (timeout, crash), so it is never sent twice."""
+    def find_review(self, repo: str, number: int, marker: str) -> Review | None:
+        """My review on the PR whose body ends with marker as its own last line, else None
+        (a marker anywhere else is not the one posting appends). Used to settle a post whose
+        outcome is unknown (timeout, crash), so it is never sent twice."""
         reviews = self._paginate(f"/repos/{repo}/pulls/{number}/reviews", {"per_page": 100})
         mine = (r for r in reviews if _author(r).lower() == self._owner.lower())
-        for r in mine:
-            if ends_with_line(r.get("body") or "", marker):
-                return r.get("html_url") or f"https://github.com/{repo}/pull/{number}"
-        return None
+        return next((_review(r) for r in mine if ends_with_line(r.get("body") or "", marker)), None)
+
+    def dismiss_review(self, repo: str, number: int, review_id: int, message: str) -> None:
+        url = self._url(f"/repos/{repo}/pulls/{number}/reviews/{review_id}/dismissals")
+        _raise_for_status(self._send("PUT", url, json={"message": message, "event": "DISMISS"}))
+
+    def review_threads(self, repo: str, number: int) -> list[ReviewThread]:
+        """Every review thread on the PR, through GraphQL: REST has no resolved state."""
+        owner, name = repo.split("/")
+        threads, cursor = [], None
+        while True:
+            variables = {"owner": owner, "name": name, "number": number, "cursor": cursor}
+            data = self._graphql(_THREADS_QUERY, variables)
+            page = data["repository"]["pullRequest"]["reviewThreads"]
+            for t in page["nodes"]:
+                if not (first := t["comments"]["nodes"]):
+                    continue
+                review = first[0].get("pullRequestReview") or {}
+                threads.append(
+                    ReviewThread(
+                        id=t["id"],
+                        is_resolved=t["isResolved"],
+                        comment_id=first[0]["databaseId"],
+                        path=t.get("path") or "",
+                        review_author=_login(review.get("author")),
+                        review_body=review.get("body") or "",
+                    )
+                )
+            if not page["pageInfo"]["hasNextPage"]:
+                return threads
+            cursor = page["pageInfo"]["endCursor"]
+
+    def resolve_review_thread(self, thread_id: str) -> None:
+        self._graphql(_RESOLVE_MUTATION, {"id": thread_id})
+
+    def add_reaction(
+        self,
+        repo: str,
+        kind: Literal["comment", "review_comment"],
+        comment_id: int,
+        content: ReactionContent,
+    ) -> None:
+        """POST .../{pulls|issues}/comments/{id}/reactions. GitHub answers 200 for a
+        reaction that is there already. Issue comments need Issues write on the token
+        (inline ones Pull requests write), so without it this raises GitHubAuthError."""
+        where = "pulls" if kind == "review_comment" else "issues"
+        url = self._url(f"/repos/{repo}/{where}/comments/{comment_id}/reactions")
+        _raise_for_status(self._send("POST", url, json={"content": content}))
 
     def my_pending_review(self, repo: str, number: int) -> Review | None:
         """My unsubmitted review on the PR (GitHub lists it only to its author)."""
@@ -311,8 +380,9 @@ class GitHubClient:
     def failed_job_logs(self, repo: str, head_sha: str) -> dict[str, str]:
         """Job name -> the last LOG_TAIL_BYTES of its log, for every failed job of the
         latest attempt of each Actions run on head_sha that failed or hasn't finished (a
-        job can fail while the rest of its run goes on). The log download redirects to a
-        short-lived signed URL, fetched without the token."""
+        job can fail while the rest of its run goes on). Runs a newer run of the same
+        workflow superseded are left out, as in get_pr's checks. The log download redirects
+        to a short-lived signed URL, fetched without the token."""
         logs = {}
         for run in self._failed_runs(repo, head_sha, unfinished=True):
             jobs = self._paginate(
@@ -341,19 +411,57 @@ class GitHubClient:
             reruns += 1
         return reruns
 
-    def _failed_runs(
-        self, repo: str, head_sha: str, *, unfinished: bool = False
-    ) -> list[dict[str, Any]]:
-        """Actions runs on head_sha that failed, plus the unfinished ones if unfinished.
-        GitHub re-runs only finished runs, so rerun_failed_jobs leaves those out."""
+    def _latest_check_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
+        """The check runs on sha that count, as in GitHub's PR rollup: the newest (highest
+        id, so the latest attempt) of each name in each check suite, leaving out the suites
+        of Actions runs a newer run superseded (_workflow_runs). The check-runs endpoint
+        returns those too, even with its default filter=latest, and their failures and
+        cancellations must not read as CI failing. Without Actions read access (403), no
+        suite is left out."""
+        try:
+            _, superseded = self._workflow_runs(repo, sha)
+        except GitHubAuthError:
+            superseded = set()
+        latest: dict[tuple[Any, str], dict[str, Any]] = {}
+        path = f"/repos/{repo}/commits/{sha}/check-runs"
+        for c in self._paginate(path, {"per_page": 100}, items_key="check_runs"):
+            suite = (c.get("check_suite") or {}).get("id")
+            if suite in superseded:
+                continue
+            key = (suite, c["name"])
+            if key not in latest or c["id"] > latest[key]["id"]:
+                latest[key] = c
+        return list(latest.values())
+
+    def _workflow_runs(self, repo: str, head_sha: str) -> tuple[list[dict[str, Any]], set[int]]:
+        """(the current Actions runs on head_sha, the check suite ids of the superseded
+        ones). The current run of each workflow and event is its newest (highest id); an
+        older one was superseded (say, canceled by concurrency) and no longer counts on
+        GitHub. Re-run attempts stay in their run."""
         runs = self._paginate(
             f"/repos/{repo}/actions/runs",
             {"head_sha": head_sha, "per_page": 100},
             items_key="workflow_runs",
         )
+        newest: dict[tuple[Any, Any], dict[str, Any]] = {}
+        superseded = set()
+        for r in sorted(runs, key=lambda r: r["id"]):
+            key = (r.get("workflow_id"), r.get("event"))
+            if key in newest:
+                superseded.add(newest[key].get("check_suite_id"))
+            newest[key] = r
+        return list(newest.values()), superseded
+
+    def _failed_runs(
+        self, repo: str, head_sha: str, *, unfinished: bool = False
+    ) -> list[dict[str, Any]]:
+        """The current Actions runs on head_sha (_workflow_runs) that failed, plus the
+        unfinished ones if unfinished. GitHub re-runs only finished runs, so
+        rerun_failed_jobs leaves those out."""
+        current, _ = self._workflow_runs(repo, head_sha)
         return [
             r
-            for r in runs
+            for r in current
             if r.get("conclusion") in _FAILED or (unfinished and r.get("status") != "completed")
         ]
 
@@ -431,6 +539,16 @@ class GitHubClient:
         if etag := resp.headers.get("etag"):
             self._cache[key] = _Cached(etag, body, next_url)
         return body, next_url
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        """POST /graphql; GitHub answers errors with a 200, so those raise GitHubError too."""
+        payload = {"query": query, "variables": variables}
+        resp = self._send("POST", self._url("/graphql"), json=payload)
+        _raise_for_status(resp)
+        body = resp.json()
+        if errors := body.get("errors"):
+            raise GitHubError(f"GraphQL: {errors[0].get('message', errors[0])}")
+        return body["data"]
 
     def _paginate(
         self, path: str, params: dict[str, Any], items_key: str | None = None
@@ -534,6 +652,8 @@ def _activity(
         is_agent=in_marked_review or is_agent_comment(body, _login(user), owner),
         is_bot=bool(user) and user.get("type") == "Bot",
         review_state=review_state,
+        id=item.get("id", 0),
+        reply_to=item.get("in_reply_to_id"),
     )
 
 

@@ -11,10 +11,18 @@ import pytest
 from kubernetes.client import ApiClient, V1Job, V1JobCondition, V1JobList, V1JobStatus
 from kubernetes.client.exceptions import ApiException
 
-from conftest import CONFIG_SHA, NOW, REPO, FakeGitHub, install_agent_config
+from conftest import CONFIG_SHA, NOW, REPO, FakeGitHub, install_agent_config, make_pr
 from jingles import db, fixing
 from jingles.config import Config
-from jingles.jobs import CI_LOGS_DIR, FIX_FILE, RESULT_FILE, REVIEW_FILE, _k8s
+from jingles.github import GitHubError
+from jingles.jobs import (
+    CI_LOGS_DIR,
+    FIX_FILE,
+    RESULT_FILE,
+    REVIEW_CONTEXT_FILE,
+    REVIEW_FILE,
+    _k8s,
+)
 from jingles.jobs.launcher import JobLauncher, build_agent_job, job_name
 from jingles.types import (
     LABEL_ROLE,
@@ -25,6 +33,7 @@ from jingles.types import (
     FixReply,
     Outcome,
     ReviewPayload,
+    ReviewThread,
     RunKind,
     RunRequest,
     RunResult,
@@ -368,7 +377,9 @@ def test_remove_run_cache_never_chmods_through_a_symlink(cfg: Config, tmp_path: 
 @pytest.mark.parametrize(
     "review",
     [
-        {"commit_id": SHA, "body": "x", "event": "APPROVE"},
+        {"commit_id": SHA, "body": "x", "event": "REQUEST_CHANGES"},
+        {"commit_id": SHA, "react": [{"comment_id": 5, "content": "-1"}]},
+        {"commit_id": SHA, "resolve": ["5"]},
         {"commit_id": "f" * 40, "body": "x"},  # not the commit the run reviewed
         {"commit_id": SHA, "comments": [{"path": "a.go", "body": "x", "line": "3"}]},
         [],
@@ -641,3 +652,51 @@ def test_reviewer_run_never_reaches_apply_fix(
     jl.enqueue(_req())
     _finish_with_review(jl, batch, cfg, conn, None)
     assert applied == [] and not (cfg.cluster.run_dir(1) / CI_LOGS_DIR).exists()
+
+
+# --- reviewer context and requests (DESIGN.md 4.6) ------------------------------------
+
+
+def test_reviewer_run_gets_its_review_context(
+    launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn
+) -> None:
+    launcher.enqueue(_req())
+    _finish_with_review(launcher, batch, cfg, conn, None)  # silent: posted nothing
+    run_id = launcher.enqueue(_req())
+    launcher.start_ready()
+    context = json.loads((cfg.cluster.run_dir(run_id) / REVIEW_CONTEXT_FILE).read_text())
+    assert context == {"last_reviewed_sha": SHA}  # no GitHub here: no threads
+
+
+def test_review_with_nothing_to_post_makes_no_draft(
+    launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn
+) -> None:
+    gh = launcher.github = FakeGitHub()
+    launcher.enqueue(_req(posting="auto"))
+    review = {"commit_id": SHA, "body": " \n<!-- pr-reviewer sha=abc -->\n"}
+    run_id = _finish_with_review(launcher, batch, cfg, conn, review)
+    assert db.get_run(conn, run_id).status == RunStatus.SUCCEEDED
+    assert db.list_drafts(conn, None) == [] and gh.posted == []
+
+
+def test_resolve_alone_is_carried_out_and_failures_alert(
+    launcher: JobLauncher, batch: FakeBatch, cfg: Config, conn, alerts
+) -> None:
+    gh = launcher.github = FakeGitHub()
+    gh.add_pr(make_pr(head_sha=SHA))
+    marker = "<!-- pr-reviewer sha=abc draft=1 -->"
+    gh.threads[(REPO, 1234)] = [ReviewThread("T1", False, 7, "a.go", "jgchn", marker)]
+    launcher.enqueue(_req(posting="auto"))
+    run_id = _finish_with_review(launcher, batch, cfg, conn, {"resolve": [7]})
+    assert gh.resolved == ["T1"] and db.list_drafts(conn, None) == []
+    assert db.get_run(conn, run_id).status == RunStatus.SUCCEEDED
+
+    def down(*_):
+        raise GitHubError("GraphQL: down")
+
+    gh.resolve_review_thread = down
+    gh.threads[(REPO, 1234)] = [ReviewThread("T2", False, 8, "a.go", "jgchn", marker)]
+    launcher.enqueue(_req(posting="auto"))
+    run_id = _finish_with_review(launcher, batch, cfg, conn, {"resolve": [8]})
+    assert db.get_run(conn, run_id).status == RunStatus.SUCCEEDED  # the run stands
+    assert alerts[-1][0] == AlertKind.GITHUB_ERROR

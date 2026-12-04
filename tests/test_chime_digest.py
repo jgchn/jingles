@@ -24,6 +24,15 @@ def _text(msg) -> str:
     return "\n".join(b["text"]["text"] for b in msg.blocks)
 
 
+def test_held_reviews_say_what_they_wait_for(conn, cfg, now):
+    add_pr(conn, 1, review_requested_ever=True, review_held_since=now, checks_state="pending")
+    add_finished_run(conn, 1, Outcome.CONTINUE)
+    add_pr(conn, 2, author=OWNER, review_held_since=now, checks_state="failure")
+    text = _text(build_digest(conn, cfg, FakeLLM(cfg), now))
+    assert "Agent review: Continue. Waiting on green CI. @alice" in text
+    assert "Summary of PR 2. CI failed, waiting on the author." in text
+
+
 def test_sections_and_block_kit(conn, cfg, now):
     add_pr(conn, 1, review_requested_ever=True, requested_via="inference-sim/maintainers")
     add_finished_run(conn, 1, Outcome.CONTINUE, "2 blocking")

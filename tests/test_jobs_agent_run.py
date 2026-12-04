@@ -326,6 +326,7 @@ def test_main_fixer_bundles_its_commits(
     call = json.loads(fake_claude.read_text())
     assert call["env"]["FIX_OUT"] == str(run_env / "fix.json")
     assert call["env"]["JINGLES_CI_LOGS"] == str(run_env / "ci-logs")
+    assert call["env"]["JINGLES_REVIEW_CONTEXT"] == str(run_env / "review-context.json")
 
 
 def test_main_fixer_without_commits_has_no_bundle(

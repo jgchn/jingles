@@ -95,6 +95,11 @@ class ReviewConfig(_Model):
     posting: PostingConfig = PostingConfig()
     include_team_requests: bool = True
     stale_after: Duration = timedelta(hours=48)
+    # Check names that don't hold a review back (the green-CI gate, DESIGN.md 4.3) or an
+    # approval, e.g. an optional coverage bot.
+    ignore_checks: list[str] = []
+    # Let a READY review of someone else's PR be an approval (auto mode only, 4.6).
+    approve: bool = False
 
 
 class FixerConfig(_Model):
