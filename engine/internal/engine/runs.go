@@ -163,8 +163,10 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	end := a.Ends[state]
 	st.LastHead = r.HeadSHA
 	// A finished run saw its head: a hold on it is spent, unless the run handed
-	// the subject on (the loop is not done with this head yet).
-	if !st.HoldSince.IsZero() && st.HoldHead == r.HeadSHA && end.Next == "" {
+	// the subject on (the loop is not done with this head yet). A subject without
+	// a head (an issue) has nothing a run could have seen for the hold, which
+	// waits on time or people, so only its until: ends it.
+	if !st.HoldSince.IsZero() && r.HeadSHA != "" && st.HoldHead == r.HeadSHA && end.Next == "" {
 		dropHold(st)
 	}
 	marks.ActiveAt = now
@@ -213,7 +215,7 @@ func (e *Engine) costUnknown(ctx context.Context, cfg *config.Config, r *core.Ru
 // running run per subject, nothing while paused. A mirror that cannot sync keeps
 // its repo's runs queued; a launch the API refuses stops this pass.
 func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
-	if e.paused(ctx) {
+	if e.paused(ctx, cfg) {
 		return
 	}
 	runs, err := e.d.Store.ActiveRuns(ctx)

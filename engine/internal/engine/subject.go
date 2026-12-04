@@ -67,7 +67,8 @@ func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent string, 
 
 // watchVars are the CEL variables of triggers, first_sight, hold.until, and ends'
 // if:. old is nil at first sight.
-func watchVars(cfg *config.Config, old, cur map[string]any, st *store.AgentSubject, now time.Time) map[string]any {
+func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map[string]any, st *store.AgentSubject) map[string]any {
+	now := e.now()
 	var heldFor time.Duration
 	if !st.HoldSince.IsZero() {
 		heldFor = now.Sub(st.HoldSince)
@@ -80,7 +81,24 @@ func watchVars(cfg *config.Config, old, cur map[string]any, st *store.AgentSubje
 		policy.VarOld: o, policy.VarNew: cur, policy.VarSubject: cur,
 		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
 		policy.VarLastHead: st.LastHead, policy.VarHeldFor: heldFor,
+		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 	}
+}
+
+// lastEnd is the end state of the agent's newest successful run on the subject,
+// or "". A stuck end the engine applied without a run is not one.
+func (e *Engine) lastEnd(ctx context.Context, st *store.AgentSubject) string {
+	runs, err := e.d.Store.SubjectRuns(ctx, st.Subject, st.Agent, 20)
+	if err != nil {
+		e.d.Log.Warn("reading runs for last_end", "agent", st.Agent, "subject", st.Subject, "err", err)
+		return ""
+	}
+	for _, r := range runs {
+		if r.Status == core.RunSucceeded {
+			return r.EndState
+		}
+	}
+	return ""
 }
 
 // truth evaluates a predicate; an error is false and logged, since a broken

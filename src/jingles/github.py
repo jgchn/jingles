@@ -65,6 +65,13 @@ mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id }
 """
 
 
+_MARK_READY = """
+mutation($id: ID!) {
+  markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId }
+}
+"""
+
+
 class GitHubError(Exception):
     """Any non-2xx/304 response or transport failure."""
 
@@ -629,6 +636,12 @@ class GitHubClient:
         params = {"head": f"{owner}:{branch}", "state": "open", "per_page": 1}
         pulls, _ = self._get(f"/repos/{repo}/pulls", params)
         return pulls[0]["html_url"] if pulls else None
+
+    def mark_ready_for_review(self, repo: str, number: int) -> None:
+        """Take a draft PR out of draft (GraphQL: REST can't); a non-draft is fine."""
+        pr, _ = self._get(f"/repos/{repo}/pulls/{number}")
+        if pr.get("draft"):
+            self._graphql(_MARK_READY, {"id": pr["node_id"]})
 
     def create_pull(
         self, repo: str, head: str, base: str, title: str, body: str, draft: bool = True

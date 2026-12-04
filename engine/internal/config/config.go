@@ -37,10 +37,13 @@ const (
 
 // Config is config.yaml after defaults and validation.
 type Config struct {
-	Owner      string     `yaml:"owner"`
-	Namespace  string     `yaml:"namespace"`
-	Timezone   string     `yaml:"timezone"`
-	Repos      []string   `yaml:"repos"`
+	Owner     string   `yaml:"owner"`
+	Namespace string   `yaml:"namespace"`
+	Timezone  string   `yaml:"timezone"`
+	Repos     []string `yaml:"repos"`
+	// Paused stops new runs from starting, as the engine's paused kv flag does;
+	// queued runs wait. A config change, since the control issue is gone.
+	Paused     bool       `yaml:"paused"`
 	Models     Models     `yaml:"models"`
 	LLM        LLM        `yaml:"llm"`
 	Posting    Posting    `yaml:"posting"`

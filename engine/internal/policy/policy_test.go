@@ -174,14 +174,17 @@ func TestCompileErrors(t *testing.T) {
 		{WatchVars, "request.body.event == 1"},     // request is not a watch variable
 		{SubjectVars, "held_for > duration('1m')"}, // nor held_for a subject one
 		{WatchVars, "held_for > 5"},                // type error
+		{WatchVars, "last_end > 5"},                // last_end is a string
+		{WatchVars, "now > 5"},                     // and now a timestamp
+		{RequestVars, "last_end == 'READY'"},       // neither is a request variable
 		{WatchVars, "new.head"},                    // fine as an expression, not a predicate? dyn: allowed
 		{WatchVars, "'x'"},                         // a string is not a bool
 		{WatchVars, ""},
 		{WatchVars, "unknown_fn(new)"},
 	}
-	for i, tt := range tests {
+	for _, tt := range tests {
 		_, err := MustEnv(tt.vars...).CompileBool(tt.src)
-		if i == 4 {
+		if tt.src == "new.head" {
 			if err != nil {
 				t.Errorf("%q: dyn result should compile, got %v", tt.src, err)
 			}
@@ -216,11 +219,15 @@ func TestBoolRefusesOnErrors(t *testing.T) {
 func TestWatchTypes(t *testing.T) {
 	old := map[string]any{"head": "a", "last_requested_at": time.Unix(100, 0).UTC()}
 	nu := map[string]any{"head": "a", "last_requested_at": time.Unix(200, 0).UTC(), "ci": map[string]any{"state": "none"}}
-	in := map[string]any{"old": old, "new": nu, "held_for": 6 * time.Minute, "last_head": "b", "me": "jgchn"}
+	in := map[string]any{"old": old, "new": nu, "held_for": 6 * time.Minute, "last_head": "b", "me": "jgchn",
+		"last_end": "READY", "now": time.Unix(400, 0).UTC()}
 	for src, want := range map[string]bool{
 		"new.last_requested_at > old.last_requested_at":        true,
 		`new.ci.state == "none" && held_for >= duration("5m")`: true,
 		"new.head != last_head":                                true,
+		`last_end in ["READY", "REJECT"]`:                      true,
+		`now - new.last_requested_at >= duration("200s")`:      true,
+		`now - new.last_requested_at > duration("200s")`:       false,
 		"old.head != new.head":                                 false,
 		`"Ab".lowerAscii() == "ab"`:                            true,
 		`'Nit: rename'.matches('(?i)^\\s*\\**\\s*nit\\b')`:     true,

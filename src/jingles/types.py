@@ -1075,3 +1075,7 @@ class GitHubAPI(Protocol):
     ) -> str:
         """Open a PR from branch head into base; returns its html_url."""
         ...
+
+    def mark_ready_for_review(self, repo: str, number: int) -> None:
+        """Take a draft PR out of draft."""
+        ...

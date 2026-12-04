@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -35,70 +37,25 @@ const (
 // t0 is 10:00 in New York, outside the default quiet hours (20:00 to 08:00).
 var t0 = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 
-// The agent files as the later stage will write them: the design's pr-reviewer
-// example plus what today's behavior needs (see the report), and a fixer.
-const reviewerMD = `---
-kind: agent
-name: pr-reviewer
-description: "Reviews a PR. Ends with a VERDICT line."
-model: inherit
-tools: Bash, Read, Grep, Glob, Write
-checkout: read
-watch:
-  subject: pr
-  every: 1m
-  ignore_checks: review.ignore_checks
-triggers:
-  new_code: old.head != new.head || old.state != new.state || old.draft != new.draft
-  first_request: '!old.requested_ever && new.requested_ever'
-  requested: new.last_requested_at > old.last_requested_at
-  human: >
-    new.human_activity_at > old.human_activity_at &&
-    !(new.author == me && config.fixer.respond_to_human_comments)
-first_sight: new.head != last_head
-hold:
-  for: [new_code, first_request, first_sight]
-  until: >
-    new.ci.state == "success" ||
-    (new.ci.state == "none" && held_for >= duration("5m"))
-  ack:
-    match: '(?i)\b(ptal|re-?review|take another look)\b'
-    reaction: eyes
-result_line: VERDICT
-ends:
-  CONTINUE: { next: pr-fixer, if: subject.author == me }
-  READY: { ping: ready, if: subject.author == me }
-  REJECT: { ping: rejected, if: subject.author == me }
-  CLOSED: {}
----
-Review the PR.
-`
+// agentsDir holds the agent files and grants that ship: the scenarios run on them.
+var agentsDir = filepath.Join("..", "..", "..", "config", "agents")
 
-const fixerMD = `---
-kind: agent
-name: pr-fixer
-description: "Fixes my PR. Ends with a STATUS line."
-model: inherit
-tools: Bash, Read, Grep, Glob, Write, Edit
-checkout: write
-watch:
-  subject: pr
-  every: 1m
-triggers:
-  ci_failed: config.fixer.handle_ci_failures && new.ci.state == "failure" && old.ci.state != "failure"
-  conflict: config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING" && old.mergeable != "CONFLICTING"
-  human: config.fixer.respond_to_human_comments && new.human_activity_at > old.human_activity_at
-result_line: STATUS
-rounds: 5
-stuck: BLOCKED
-ends:
-  CONTINUE: { next: pr-reviewer }
-  DONE: {}
-  BLOCKED: { ping: blocked }
----
-Fix the PR.
-`
+// The shipped agent files, as the engine loads them.
+var (
+	reviewerMD = shipped("pr-reviewer.md")
+	fixerMD    = shipped("pr-fixer.md")
+)
 
+func shipped(name string) string {
+	b, err := os.ReadFile(filepath.Join(agentsDir, name))
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// testConfigYAML is the cluster part of config.yaml; newHarness merges the
+// shipped grants files into it, as deploy does.
 const testConfigYAML = `
 owner: jgchn
 repos: [inference-sim/inference-sim]
@@ -108,26 +65,52 @@ posting: { my_prs: auto, others_prs: auto }
 review: { ignore_checks: [codecov/patch] }
 limits: { agent_jobs: 8 }
 cluster: { data_dir: "DATADIR" }
-agents:
-  pr-reviewer:
-    subjects: subject.author == me || subject.requested_ever
-    act: [pr.review, pr.review.dismiss]
-  pr-fixer:
-    subjects: subject.author == me
-    act: [pr.push, pr.comment]
-actions:
-  pr.review:
-    rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/reviews" }]
-    body_fields: [body]
-  pr.review.dismiss:
-    rest: [{ method: PUT, path: "/repos/{repo}/pulls/{number}/reviews/{id}/dismissals" }]
-    body_fields: [message]
-  pr.push:
-    builtin: push
-  pr.comment:
-    rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments" }]
-    body_fields: [body]
 `
+
+// withGrants merges every config/agents/grants/*.yaml into cfg.
+func withGrants(t *testing.T, cfg string) []byte {
+	t.Helper()
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(cfg), &root); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(agentsDir, "grants", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no grants files: %v", err)
+	}
+	for _, f := range files {
+		var n yaml.Node
+		if err := yaml.Unmarshal([]byte(shipped(filepath.Join("grants", filepath.Base(f)))), &n); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		mergeYAML(root.Content[0], n.Content[0])
+	}
+	b, err := yaml.Marshal(&root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mergeYAML(dst, src *yaml.Node) {
+	for i := 0; i < len(src.Content); i += 2 {
+		k, v := src.Content[i], src.Content[i+1]
+		found := false
+		for j := 0; j < len(dst.Content); j += 2 {
+			if dst.Content[j].Value == k.Value {
+				found = true
+				if dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
+					mergeYAML(dst.Content[j+1], v)
+				} else {
+					dst.Content[j+1] = v
+				}
+			}
+		}
+		if !found {
+			dst.Content = append(dst.Content, k, v)
+		}
+	}
+}
 
 type harness struct {
 	t       *testing.T
@@ -155,11 +138,12 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	files := map[string]string{
 		agentfile.ClaudeMD: "Shared.", agentfile.ClusterPrompt: "Cluster.",
 		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD,
+		"issue-reviewer.md": shipped("issue-reviewer.md"), "issue-implementer.md": shipped("issue-implementer.md"),
 	}
 	for _, e := range edits {
 		e(&cfgYAML, files)
 	}
-	cfg, err := config.Parse([]byte(cfgYAML))
+	cfg, err := config.Parse(withGrants(t, cfgYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +203,7 @@ func (h *harness) runs(n int) []*core.Run {
 func (h *harness) summary(n int) []string {
 	var out []string
 	for _, r := range h.runs(n) {
-		out = append(out, fmt.Sprintf("%s/%s/%s/%s", strings.TrimPrefix(r.Agent, "pr-"), r.Trigger, r.Status, r.HeadSHA[:1]))
+		out = append(out, fmt.Sprintf("%s/%s/%s/%s", strings.TrimPrefix(r.Agent, "pr-"), r.Trigger, r.Status, (r.HeadSHA + "-")[:1]))
 	}
 	return out
 }
@@ -352,6 +336,7 @@ var (
 type fakeGitHub struct {
 	mu       sync.Mutex
 	prs      map[int]*core.PR
+	issues   map[int]*core.Issue
 	version  map[int]int
 	listed   map[int]int
 	marked   map[int][]github.Posted
@@ -363,7 +348,7 @@ type fakeGitHub struct {
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{prs: map[int]*core.PR{}, version: map[int]int{}, listed: map[int]int{},
+	return &fakeGitHub{prs: map[int]*core.PR{}, issues: map[int]*core.Issue{}, version: map[int]int{}, listed: map[int]int{},
 		marked: map[int][]github.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{}}
 }
 
@@ -400,8 +385,36 @@ func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*github.Listing, erro
 	return out, nil
 }
 
-func (f *fakeGitHub) ListIssues(context.Context, string) (*github.Listing, error) {
-	return &github.Listing{}, nil
+func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := &github.Listing{}
+	for _, n := range slices.Sorted(maps.Keys(f.issues)) {
+		k := core.SubjectKey{Repo: r, Number: n}
+		if f.issues[n].State == "open" {
+			out.Open = append(out.Open, k)
+		}
+		if f.listed[n] != f.version[n] {
+			out.Changed = append(out.Changed, k)
+		}
+		f.listed[n] = f.version[n]
+	}
+	return out, nil
+}
+
+// setIssue changes an issue on "GitHub"; issue numbers must not be PR numbers.
+func (f *fakeGitHub) setIssue(is *core.Issue) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issues[is.Number] = is
+	f.version[is.Number]++
+}
+
+// quietIssue changes an issue without updated_at moving: reactions do that.
+func (f *fakeGitHub) quietIssue(is *core.Issue) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issues[is.Number] = is
 }
 
 func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error) {
@@ -410,6 +423,14 @@ func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k core.S
 	f.snapOpts = append(f.snapOpts, opts)
 	if err := f.snapErr[k.Number]; err != nil {
 		return nil, err
+	}
+	if kind == core.KindIssue {
+		is, ok := f.issues[k.Number]
+		if !ok {
+			return nil, errors.New("no such issue")
+		}
+		cp := *is
+		return &cp, nil
 	}
 	p, ok := f.prs[k.Number]
 	if !ok {

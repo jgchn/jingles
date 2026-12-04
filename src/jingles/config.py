@@ -189,6 +189,10 @@ class IssuesConfig(_Model):
     backfill: bool = True  # triage the issues already open, behind every other run
     ask_timeout: Duration = timedelta(days=3)  # an unanswered ask brings the reviewer back
     public_reads: int = Field(30, ge=0)  # jingles-gh-get calls per run outside watched repos
+    # Once my self-review of an implementer draft is READY (CI green, no conflict), mark it
+    # ready for review and request up to `reviewers` people (handoff.py).
+    hand_off: bool = True
+    reviewers: int = Field(2, ge=0, le=10)
     repos: dict[str, IssuesRepoConfig] = {}
 
     def skip_labels(self, repo: str) -> list[str]:
