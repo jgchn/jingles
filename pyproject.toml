@@ -14,7 +14,8 @@ dependencies = [
     "httpx>=0.27",
     "kubernetes>=31",
     "slack-bolt>=1.21",
-    "fastapi>=0.115,<0.165.1",  # 0.165.1 breaks its ASGI telemetry
+    "fastapi>=0.115",
+    "opentelemetry-api<1.46",  # 1.46 breaks fastapi's ASGI telemetry (get_logger)
     "uvicorn>=0.32",
     "tzdata",  # zoneinfo data for slim images
 ]
