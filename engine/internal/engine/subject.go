@@ -113,8 +113,28 @@ func (e *Engine) truth(ctx context.Context, what string, x *policy.Expr, vars ma
 
 func isOpen(cur map[string]any) bool { return cur["state"] == "open" }
 
-// watched reports whether the agent may run on the subject as it is now.
-func (e *Engine) watched(_ *agentfile.Agent, cur map[string]any) bool { return isOpen(cur) }
+// watched reports whether the agent may run on the subject as it is now: open,
+// or closed within its watch's closed_within.
+func (e *Engine) watched(a *agentfile.Agent, cur map[string]any) bool {
+	if isOpen(cur) {
+		return true
+	}
+	if a.Watch == nil || a.Watch.ClosedWithin == 0 {
+		return false
+	}
+	closed := timeField(cur, "closed_at")
+	return !closed.IsZero() && e.now().Sub(closed) <= a.Watch.ClosedWithin
+}
+
+// closedWithin is the longest closed_within of agents: 0 when none watches
+// closed subjects.
+func closedWithin(agents []*agentfile.Agent) time.Duration {
+	var d time.Duration
+	for _, a := range agents {
+		d = max(d, a.Watch.ClosedWithin)
+	}
+	return d
+}
 
 func author(snap core.Snapshot) string {
 	s, _ := snap.CEL()["author"].(string)

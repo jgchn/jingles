@@ -128,6 +128,7 @@ type PR struct {
 	// HumanActivityAt is the newest comment or review without a Jingles marker.
 	HumanActivityAt time.Time
 	UpdatedAt       time.Time
+	ClosedAt        time.Time // zero while open
 }
 
 func (p *PR) Kind() SubjectKind { return KindPR }
@@ -156,6 +157,7 @@ func (p *PR) CEL() map[string]any {
 		"last_requested_at": p.LastRequestedAt.UTC(),
 		"human_activity_at": p.HumanActivityAt.UTC(),
 		"updated_at":        p.UpdatedAt.UTC(),
+		"closed_at":         p.ClosedAt.UTC(),
 	}
 }
 
@@ -180,6 +182,8 @@ type Issue struct {
 	HumanActivityAt time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	ClosedAt        time.Time // zero while open
+	ClosedBy        string    // who closed it last; "" while open
 }
 
 // ReactionContents are GitHub's reaction contents, as REST names them.
@@ -231,6 +235,8 @@ func (i *Issue) CEL() map[string]any {
 		"human_activity_at": i.HumanActivityAt.UTC(),
 		"created_at":        i.CreatedAt.UTC(),
 		"updated_at":        i.UpdatedAt.UTC(),
+		"closed_at":         i.ClosedAt.UTC(),
+		"closed_by":         i.ClosedBy,
 	}
 }
 

@@ -27,6 +27,7 @@ type GitHub interface {
 	core.GitHub
 	ListPRs(ctx context.Context, repo string) (*github.Listing, error)
 	ListIssues(ctx context.Context, repo string) (*github.Listing, error)
+	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*github.Listing, error)
 	Snapshot(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error)
 	Recheck(kind core.SubjectKind, key core.SubjectKey)
 	MarkedReviews(ctx context.Context, key core.SubjectKey) ([]github.Posted, error)

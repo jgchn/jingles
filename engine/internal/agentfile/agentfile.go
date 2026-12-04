@@ -45,10 +45,16 @@ type Agent struct {
 }
 
 // Watch says which subjects the agent's triggers look at.
+// MaxClosedWithin bounds watch.closed_within, so the closed listing stays short.
+const MaxClosedWithin = 90 * 24 * time.Hour
+
 type Watch struct {
 	Subject      core.SubjectKind
 	Every        time.Duration
 	IgnoreChecks string // a config.yaml key listing checks to leave out of ci
+	// ClosedWithin also watches subjects closed this recently: their triggers run
+	// on them (a reopen request, say). Zero means open subjects only.
+	ClosedWithin time.Duration
 }
 
 // Hold delays runs that some triggers start until Until holds.
@@ -103,6 +109,7 @@ type watchYAML struct {
 	Subject      string             `yaml:"subject"`
 	Every        *yamlutil.Duration `yaml:"every"`
 	IgnoreChecks string             `yaml:"ignore_checks"`
+	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
 }
 
 type holdYAML struct {
@@ -309,7 +316,8 @@ func Parse(file, text string) (*Agent, error) {
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
 	if w := fm.Watch; w != nil {
-		a.Watch = &Watch{Subject: core.SubjectKind(w.Subject), Every: DefaultEvery, IgnoreChecks: w.IgnoreChecks}
+		a.Watch = &Watch{Subject: core.SubjectKind(w.Subject), Every: DefaultEvery, IgnoreChecks: w.IgnoreChecks,
+			ClosedWithin: w.ClosedWithin.D()}
 		if !a.Watch.Subject.Valid() {
 			bad("watch.subject must be pr or issue, got %q", w.Subject)
 		}
@@ -321,6 +329,9 @@ func Parse(file, text string) (*Agent, error) {
 		}
 		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
 			bad("watch.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
+		}
+		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
+			bad("watch.closed_within must be between 0 and %s", MaxClosedWithin)
 		}
 	}
 	needsWatch := func(what string) {

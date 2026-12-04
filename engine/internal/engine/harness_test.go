@@ -402,6 +402,12 @@ func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, e
 	return out, nil
 }
 
+// ListClosed lists nothing: the fake's open listings already report every change,
+// closed or not.
+func (f *fakeGitHub) ListClosed(context.Context, core.SubjectKind, string, time.Time) (*github.Listing, error) {
+	return &github.Listing{}, nil
+}
+
 // setIssue changes an issue on "GitHub"; issue numbers must not be PR numbers.
 func (f *fakeGitHub) setIssue(is *core.Issue) {
 	f.mu.Lock()

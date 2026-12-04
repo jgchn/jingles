@@ -472,7 +472,7 @@ func TestIssueSnapshot(t *testing.T) {
 			"state": "closed", "state_reason": "not_planned",
 			"labels":     []any{map[string]any{"name": "bug"}, map[string]any{"name": "triage"}},
 			"assignees":  []any{usr(owner), usr("erin")},
-			"created_at": at(0), "updated_at": at(9),
+			"created_at": at(0), "updated_at": at(9), "closed_at": at(8), "closed_by": usr(owner),
 		},
 		base + "/issues/5/comments": []any{
 			map[string]any{"id": 1, "user": usr("erin"), "body": "same here", "created_at": at(2)},
@@ -488,7 +488,8 @@ func TestIssueSnapshot(t *testing.T) {
 	if is.Repo != repo || is.Number != 5 || is.NodeID != "I_5" || is.Title != "Crash on start" || is.Author != "frank" ||
 		is.State != "closed" || is.StateReason != "not_planned" ||
 		!slices.Equal(is.Labels, []string{"bug", "triage"}) || !slices.Equal(is.Assignees, []string{owner, "erin"}) ||
-		!is.HumanActivityAt.Equal(hours(2)) || !is.CreatedAt.Equal(hours(0)) || !is.UpdatedAt.Equal(hours(9)) {
+		!is.HumanActivityAt.Equal(hours(2)) || !is.CreatedAt.Equal(hours(0)) || !is.UpdatedAt.Equal(hours(9)) ||
+		!is.ClosedAt.Equal(hours(8)) || is.ClosedBy != owner {
 		t.Errorf("IssueSnapshot = %+v", is)
 	}
 

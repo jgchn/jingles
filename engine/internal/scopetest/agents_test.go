@@ -31,7 +31,7 @@ func TestShippedAgents(t *testing.T) {
 	}{
 		"pr-reviewer":       {"pr", "VERDICT", []string{"CLOSED", "CONTINUE", "READY", "REJECT"}},
 		"pr-fixer":          {"pr", "STATUS", []string{"BLOCKED", "CONTINUE", "DONE"}},
-		"issue-reviewer":    {"issue", "VERDICT", []string{"ACTED", "NOTHING"}},
+		"issue-reviewer":    {"issue", "VERDICT", []string{"ACTED", "NOTHING", "REOPENED"}},
 		"issue-implementer": {"issue", "STATUS", []string{"ALREADY_DONE", "BLOCKED", "DONE", "NEEDS_INPUT"}},
 	}
 	for _, name := range llmAgents {

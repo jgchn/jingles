@@ -1,24 +1,30 @@
 ---
 kind: agent
 name: issue-reviewer
-description: "Handles one GitHub issue on the Jingles cluster the way I would: closes it with evidence when it is no longer relevant, comments briefly when there is something worth saying, and finds who should own it, asking them before anyone but me is assigned. Ends with a VERDICT line (ACTED or NOTHING)."
+description: "Handles one GitHub issue on the Jingles cluster the way I would: closes it with evidence when it is no longer relevant, reopens it when someone asks, comments briefly when there is something worth saying, and finds who should own it, asking them before anyone but me is assigned. Ends with a VERDICT line (ACTED, REOPENED, or NOTHING)."
 model: inherit
 tools: Bash, Read, Grep, Glob, Write
 checkout: read
 watch:
   subject: issue
   every: 1m
+  closed_within: 14d                # a comment on an issue I closed may ask to reopen it
 triggers:
-  human: new.human_activity_at > old.human_activity_at
-  edited: old.title != new.title || (old.body_hash != "" && old.body_hash != new.body_hash)
-  # Open to open never fires; closed to open is a reopen (the engine never runs on
-  # a closed issue).
-  reopened: old.state != new.state
-  unowned: old.assignees.size() > 0 && new.assignees.size() == 0
+  # A person's comment; on a closed issue only one I closed, perhaps asking me to
+  # reopen it.
+  human: >
+    new.human_activity_at > old.human_activity_at &&
+    (new.state == "open" || new.closed_by.lowerAscii() == me.lowerAscii())
+  edited: >
+    new.state == "open" &&
+    (old.title != new.title || (old.body_hash != "" && old.body_hash != new.body_hash))
+  # A person's reopen; my own (REOPENED) needs no second look.
+  reopened: old.state == "closed" && new.state == "open" && last_end != "REOPENED"
+  unowned: new.state == "open" && old.assignees.size() > 0 && new.assignees.size() == 0
   # My ask: my newest comment that mentions someone. It is held until they react
   # or it times out, then I follow it up.
   asked: >
-    "issue-reviewer" in new.asks &&
+    new.state == "open" && "issue-reviewer" in new.asks &&
     (!("issue-reviewer" in old.asks) ||
       old.asks["issue-reviewer"].comment_id != new.asks["issue-reviewer"].comment_id)
 first_sight: config.issues.backfill
@@ -31,6 +37,7 @@ hold:
 result_line: VERDICT
 ends:
   ACTED: {}
+  REOPENED: {}
   NOTHING: {}
 ---
 
@@ -71,6 +78,8 @@ Close it only when you can show a reader, with links, one of:
 Never close because an issue looks old, vague, or not worth doing. If you can't connect the issue to the code at all, ask the one question that would, and leave it open.
 
 **Reopened issues.** If a person reopened it, start from their reasons (their comment around the reopen) and evaluate the issue fresh against them. Close again only with new evidence that answers what they said, and say how it does. If you can't, the issue is live: treat it like any other. Jingles never closes an issue people reopened twice; if it refuses your close for that, leave the issue open and say so in your summary.
+
+**Reopen requests.** When the issue is closed, you run only because someone commented after it was closed. If Jingles closed it (the close follows a comment of yours with the marker) and they ask for it to be reopened, reopen it with a short comment ("Reopened, thanks. I'll take another look.") and end with `VERDICT: REOPENED`. The request is enough; don't argue it in the same run. Anything else on a closed issue: `VERDICT: NOTHING (closed)`. Jingles only reopens issues it closed, which nobody reopened since.
 
 ## 4. Is there something worth saying?
 
@@ -136,8 +145,9 @@ Each run posts at most one comment, and a close or an ask needs it. Write each b
 
 - **Comment:** `jingles-gh api POST /repos/<owner>/<repo>/issues/<n>/comments --input <file>` with `{"body": "..."}`. Post it before you close.
 - **Close:** `jingles-gh api PATCH /repos/<owner>/<repo>/issues/<n> --input <file>` with `{"state": "closed", "state_reason": "completed"}`, or `"not_planned"` for a duplicate or a false premise.
+- **Reopen:** the same `PATCH` with `{"state": "open"}`, after the comment.
 - **Assign:** `jingles-gh api POST /repos/<owner>/<repo>/issues/<n>/assignees --input <file>` with `{"assignees": ["<login>"]}`, one login at a time.
 
 If Jingles refuses an action (exit code 3, with the reason), don't retry it: adapt, or leave it and say so in your summary.
 
-End with a one-line summary for my digest (for example "Closed: fixed by #2791, which streams phased workloads."), then exactly one line: `VERDICT: ACTED` if you posted, closed, or assigned anything, or `VERDICT: NOTHING (<short reason>)` if not.
+End with a one-line summary for my digest (for example "Closed: fixed by #2791, which streams phased workloads."), then exactly one line: `VERDICT: REOPENED` if you reopened it, `VERDICT: ACTED` if you posted, closed, or assigned anything else, or `VERDICT: NOTHING (<short reason>)` if not.

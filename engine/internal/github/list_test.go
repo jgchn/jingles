@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 )
@@ -125,5 +126,32 @@ func TestListFailureKeepsTheLastListing(t *testing.T) {
 	f.set("/repos/"+repo+"/pulls", []any{listed(1, 2, "a")})
 	if l, err := c.ListPRs(context.Background(), repo); err != nil || !slices.Equal(numbers(l.Changed), []int{1}) {
 		t.Errorf("ListPRs = %+v, %v", l, err)
+	}
+}
+
+func TestListClosed(t *testing.T) {
+	issue := listed(5, 2, "")
+	pull := listed(6, 3, "")
+	pull["pull_request"] = map[string]any{"url": "x"}
+	f := newFake(t, map[string]any{
+		"/repos/" + repo + "/issues": etagged(func() string { return `"c1"` }, func() any { return []any{pull, issue} }),
+	})
+	c := newClient(t, f)
+	since := t0.Add(-14*24*time.Hour + 5*time.Hour)
+	issues, err := c.ListClosed(context.Background(), core.KindIssue, repo, since)
+	if err != nil || !slices.Equal(numbers(issues.Open), []int{5}) || !slices.Equal(numbers(issues.Changed), []int{5}) {
+		t.Fatalf("closed issues = %+v, %v", issues, err)
+	}
+	day := since.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
+	if r := f.requests()[0]; r.URI != "/repos/"+repo+"/issues?state=closed&sort=updated&direction=desc&per_page=100&since="+day {
+		t.Errorf("closed listing request = %s", r.URI)
+	}
+	prs, err := c.ListClosed(context.Background(), core.KindPR, repo, since)
+	if err != nil || !slices.Equal(numbers(prs.Changed), []int{6}) {
+		t.Errorf("closed PRs = %+v, %v", prs, err)
+	}
+	// Each kind keeps its own record of what it listed.
+	if again, _ := c.ListClosed(context.Background(), core.KindIssue, repo, since); len(again.Changed) != 0 {
+		t.Errorf("unchanged closed listing = %+v", again)
 	}
 }

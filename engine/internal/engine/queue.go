@@ -125,7 +125,7 @@ func (e *Engine) handoff(ctx context.Context, cfg *config.Config, p pinned, name
 		return err
 	}
 	snap := e.forAgent(ctx, cfg, b, shared)
-	if cur := snap.CEL(); !isOpen(cur) || !e.inGrant(ctx, cfg, name, cur) {
+	if cur := snap.CEL(); !e.watched(b, cur) || !e.inGrant(ctx, cfg, name, cur) {
 		return nil
 	}
 	st, err := e.d.Store.GetAgentSubject(ctx, name, key)

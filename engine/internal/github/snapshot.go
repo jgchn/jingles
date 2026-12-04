@@ -67,6 +67,7 @@ type pull struct {
 	State     string     `json:"state"`
 	Draft     bool       `json:"draft"`
 	MergedAt  *time.Time `json:"merged_at"`
+	ClosedAt  *time.Time `json:"closed_at"`
 	Mergeable *bool      `json:"mergeable"`
 	Head      struct {
 		SHA  string `json:"sha"`
@@ -221,6 +222,9 @@ func (c *Client) PRSnapshot(ctx context.Context, key core.SubjectKey, opts Snaps
 	if p.MergedAt != nil {
 		pr.State = "merged"
 	}
+	if p.ClosedAt != nil {
+		pr.ClosedAt = p.ClosedAt.UTC()
+	}
 	if p.Head.Repo != nil { // nil when the fork was deleted
 		pr.HeadRepo = p.Head.Repo.FullName
 	}
@@ -327,6 +331,8 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 		PullRequest json.RawMessage `json:"pull_request"`
 		CreatedAt   time.Time       `json:"created_at"`
 		UpdatedAt   time.Time       `json:"updated_at"`
+		ClosedAt    *time.Time      `json:"closed_at"`
+		ClosedBy    *user           `json:"closed_by"`
 	}
 	if err := c.Get(ctx, tok, path, &is); err != nil {
 		return nil, err
@@ -350,6 +356,9 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 		BodyHash:    bodyHash(is.Body),
 		CreatedAt:   is.CreatedAt.UTC(),
 		UpdatedAt:   is.UpdatedAt.UTC(),
+	}
+	if is.ClosedAt != nil && is.State == "closed" {
+		out.ClosedAt, out.ClosedBy = is.ClosedAt.UTC(), is.ClosedBy.login()
 	}
 	for _, u := range is.Assignees {
 		out.Assignees = append(out.Assignees, u.login())

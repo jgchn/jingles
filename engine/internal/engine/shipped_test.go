@@ -26,7 +26,12 @@ func issue(n int, opts ...issueOpt) *core.Issue {
 func assigned(logins ...string) issueOpt { return func(is *core.Issue) { is.Assignees = logins } }
 func body(hash string) issueOpt          { return func(is *core.Issue) { is.BodyHash = hash } }
 func closed(is *core.Issue)              { is.State = "closed" }
-func commentAt(at time.Time) issueOpt    { return func(is *core.Issue) { is.HumanActivityAt = at } }
+
+// closedBy is the issue closed by login at at.
+func closedBy(login string, at time.Time) issueOpt {
+	return func(is *core.Issue) { is.State, is.ClosedBy, is.ClosedAt = "closed", login, at }
+}
+func commentAt(at time.Time) issueOpt { return func(is *core.Issue) { is.HumanActivityAt = at } }
 
 // asked is the issue reviewer's ask of erin at at, with reactions.
 func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
@@ -102,6 +107,47 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.step()
 				h.wantRuns(101, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/edited/succeeded/-",
 					"issue-reviewer/unowned/succeeded/-", "issue-reviewer/reopened/running/-")
+			},
+		},
+		{
+			// test_issue_watcher: a comment on an issue Jingles closed may ask to
+			// reopen it; nothing else on a closed issue starts a run
+			name: "a comment on an issue I closed in the last 14 days brings the reviewer back",
+			run: func(t *testing.T, h *harness) {
+				now := h.clock.Now()
+				h.gh.setIssue(issue(110))
+				h.step()
+				h.finish(110, "ACTED", "closed")
+				h.gh.setIssue(issue(110, closedBy(owner, now)))
+				h.step()
+				h.wantRuns(110, "issue-reviewer/first_sight/succeeded/-") // its own close
+				h.gh.setIssue(issue(110, closedBy(owner, now), commentAt(h.clock.Now())))
+				h.step()
+				h.wantRuns(110, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/human/running/-")
+				h.finish(110, "REOPENED", "")
+				h.gh.setIssue(issue(110, commentAt(now)))
+				h.step()
+				h.wantRuns(110, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/human/succeeded/-")
+
+				// Closed by someone else, too long ago, or before the engine saw it.
+				h.gh.setIssue(issue(111))
+				h.gh.setIssue(issue(112))
+				h.step()
+				h.finish(111, "NOTHING", "")
+				h.finish(112, "NOTHING", "")
+				h.gh.setIssue(issue(111, closedBy("frank", h.clock.Now())))
+				h.gh.setIssue(issue(112, closedBy(owner, h.clock.Now().Add(-15*24*time.Hour))))
+				h.gh.setIssue(issue(113, closedBy(owner, h.clock.Now())))
+				h.step()
+				h.wantRuns(113) // first seen closed: a baseline, no first sight
+				h.gh.setIssue(issue(111, closedBy("frank", h.clock.Now()), commentAt(h.clock.Now())))
+				h.gh.setIssue(issue(112, closedBy(owner, h.clock.Now().Add(-15*24*time.Hour)), commentAt(h.clock.Now())))
+				h.gh.setIssue(issue(113, closedBy(owner, h.clock.Now()), commentAt(h.clock.Now())))
+				h.step()
+				h.wantRuns(111, "issue-reviewer/first_sight/succeeded/-")
+				h.wantRuns(112, "issue-reviewer/first_sight/succeeded/-")
+				// Closed by me (Jingles, perhaps the Python one) before the engine saw it.
+				h.wantRuns(113, "issue-reviewer/human/running/-")
 			},
 		},
 		{

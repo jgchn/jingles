@@ -338,6 +338,8 @@ func TestScopeStale(t *testing.T) {
 		{"not planned", true, nil, map[string]any{"state": "closed", "state_reason": "not_planned"}, ""},
 		{"no comment first", false, nil, map[string]any{"state": "closed", "state_reason": "completed"}, "scope stale"},
 		{"reopened twice", true, []any{reopen, reopen}, map[string]any{"state": "closed", "state_reason": "completed"}, "scope stale"},
+		{"Jingles' own reopen does not count", true, []any{reopen, map[string]any{"event": "reopened", "actor": usr(owner)}},
+			map[string]any{"state": "closed", "state_reason": "completed"}, ""},
 		{"no reason", true, nil, map[string]any{"state": "closed"}, "scope stale"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,6 +369,56 @@ func TestScopeStale(t *testing.T) {
 	wantOK(t, "an earlier run's comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Looking."}))
 	token, _ = h.run("issue-reviewer")
 	wantRefused(t, "a close after it", h.do(token, "PATCH", isPath, map[string]any{"state": "closed", "state_reason": "completed"}), "scope stale")
+}
+
+// issue_actions: Jingles reopens only an issue it closed that nobody reopened
+// since, and only after this run's comment.
+func TestScopeJinglesClosed(t *testing.T) {
+	reopenedLater := map[string]any{"event": "reopened", "actor": usr("frank"), "created_at": "2030-01-01T00:00:00Z"}
+	reopenedBefore := map[string]any{"event": "reopened", "actor": usr("frank"), "created_at": "2020-01-01T00:00:00Z"}
+	for _, tc := range []struct {
+		name            string
+		closedByJingles bool
+		comment         bool
+		timeline        []any
+		refused         string
+	}{
+		{"a close of mine, asked to reopen", true, true, []any{reopenedBefore}, ""},
+		{"no comment first", true, false, nil, "scope jingles-closed"},
+		{"someone else closed it", false, true, nil, "scope jingles-closed"},
+		{"people reopened it since", true, true, []any{reopenedLater}, "scope jingles-closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			is := h.issue("frank")
+			h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+			h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			h.gh.on("PATCH "+isPath, map[string]any{"state": "open"})
+			if tc.closedByJingles {
+				token, _ := h.run("issue-reviewer")
+				h.gh.on("GET "+isPath+"/timeline", []any{})
+				wantOK(t, "the close's comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Fixed by #12."}))
+				wantOK(t, "the close", h.do(token, "PATCH", isPath, map[string]any{"state": "closed", "state_reason": "completed"}))
+				h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			}
+			is.State = "closed"
+			token, _ := h.run("issue-reviewer")
+			if tc.comment {
+				wantOK(t, "the comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Reopened, thanks."}))
+			}
+			res := h.do(token, "PATCH", isPath, map[string]any{"state": "open"})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	// Never an open issue, and never the implementer.
+	h := newHarness(t)
+	h.issue("frank", owner)
+	token, _ := h.run("issue-implementer")
+	wantRefused(t, "the implementer reopening", h.do(token, "PATCH", isPath, map[string]any{"state": "open"}), "not granted")
 }
 
 func TestScopeUnowned(t *testing.T) {

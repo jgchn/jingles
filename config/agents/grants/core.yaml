@@ -51,6 +51,7 @@ agents:
     act:
       - issue.comment: { scope: few-mentions, max: 1 }
       - issue.close: { scope: stale, max: 1 }
+      - issue.reopen: { scope: jingles-closed, max: 1 }
       - issue.assign.me: { scope: unowned, max: 1 }
       - issue.assign: { scope: consented, max: 1 }
   issue-implementer:
@@ -221,8 +222,6 @@ actions:
       - method: PATCH
         path: "/repos/{repo}/issues/{number}"
         when: 'subject.kind == "issue" && request.body.state == "closed" && request.body.all(k, k in ["state", "state_reason"])'
-  # Not granted: today's reviewer reopens only issues Jingles closed, and the
-  # engine runs no agent on a closed issue.
   issue.reopen:
     rest:
       - method: PATCH
@@ -352,7 +351,7 @@ scopes:
   # issue_actions._check and _apply_triage for a close: the issue is open, the
   # run already posted its comment (the evidence), the reason is one GitHub
   # takes (a duplicate closes as not_planned), and people have not reopened it
-  # twice.
+  # twice (Jingles reopens as me, and those do not count).
   stale:
     fetch:
       said:
@@ -364,7 +363,24 @@ scopes:
       subject.state == "open" &&
       request.body.state_reason in ["completed", "not_planned"] &&
       said != null && said.run_id == run.id &&
-      timeline.filter(e, e.event == "reopened").size() < 2
+      timeline.filter(e, e.event == "reopened" &&
+        !(has(e.actor) && e.actor != null && e.actor.login.lowerAscii() == me.lowerAscii())).size() < 2
+
+  # issue_actions._check and _apply_triage for a reopen: only an issue this agent
+  # closed (its newest close, from the audit log) that nobody reopened since, and
+  # only after this run's comment saying so.
+  jingles-closed:
+    fetch:
+      closed:
+        audit: { agent: run.agent, action: issue.close, latest: true }
+      said:
+        audit: { agent: run.agent, action: issue.comment, latest: true }
+      timeline:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
+        paginate: true
+    allow: >
+      subject.state == "closed" && closed != null && said != null && said.run_id == run.id &&
+      !timeline.exists(e, e.event == "reopened" && timestamp(e.created_at) > timestamp(closed.created_at))
 
   # issue_actions._check for assigning me: the issue is open, has no other
   # assignee, and no open PR links it.

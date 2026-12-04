@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
-// Listing is one cycle's look at a repo's open subjects of one kind.
+// Listing is one cycle's look at a repo's open subjects of one kind (or, from
+// ListClosed, its recently closed ones).
 type Listing struct {
-	Open []core.SubjectKey // every open subject, most recently updated first
+	Open []core.SubjectKey // every subject listed, most recently updated first
 	// Changed are the subjects to snapshot again: listed for the first time since
 	// the client started, updated or pushed since the last listing, or no longer
 	// open (closed or merged).
@@ -28,15 +30,23 @@ type listEntry struct {
 
 // ListPRs lists the repo's open PRs, ETag-cached page by page.
 func (c *Client) ListPRs(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, core.KindPR, repo, "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, core.KindPR, repo, "open", "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100")
 }
 
 // ListIssues lists the repo's open issues (not PRs), ETag-cached page by page.
 func (c *Client) ListIssues(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, core.KindIssue, repo, "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, core.KindIssue, repo, "open", "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100")
 }
 
-func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, path string) (*Listing, error) {
+// ListClosed lists the repo's closed subjects of kind updated since the day of
+// since, which includes every one closed since then; its Open are those closed
+// ones. The day keeps the URL, and so its ETag, the same all day.
+func (c *Client) ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*Listing, error) {
+	day := since.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
+	return c.list(ctx, kind, repo, "closed", "/repos/"+repo+"/issues?state=closed&sort=updated&direction=desc&per_page=100&since="+day)
+}
+
+func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, path string) (*Listing, error) {
 	if !core.ValidRepo(repo) {
 		return nil, fmt.Errorf("github: bad repo %q", repo)
 	}
@@ -50,14 +60,15 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, path str
 	}
 	now := map[int]listEntry{}
 	out := &Listing{}
+	fromIssues := strings.HasPrefix(path, "/repos/"+repo+"/issues?")
 	allCached, err := c.pages(ctx, c.snapToken, path, func(body []byte) error {
 		var items []item
 		if err := json.Unmarshal(body, &items); err != nil {
 			return err
 		}
 		for _, it := range items {
-			// The issues endpoint lists PRs too.
-			if kind == core.KindIssue && it.PullRequest != nil {
+			// The issues endpoint lists PRs too; the pulls endpoint only PRs.
+			if fromIssues && (it.PullRequest != nil) != (kind == core.KindPR) {
 				continue
 			}
 			if _, dup := now[it.Number]; dup {
@@ -75,7 +86,7 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, path str
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	stateKey := string(kind) + " " + repo
+	stateKey := string(kind) + " " + state + " " + repo
 	prev := c.listed[stateKey]
 	for _, k := range out.Open {
 		if p, ok := prev[k.Number]; !ok || !p.updated.Equal(now[k.Number].updated) || p.head != now[k.Number].head {
@@ -102,10 +113,12 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, path str
 func (c *Client) Recheck(kind core.SubjectKind, key core.SubjectKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	stateKey := string(kind) + " " + key.Repo
-	if c.listed[stateKey] == nil {
-		c.listed[stateKey] = map[int]listEntry{}
+	for _, state := range []string{"open", "closed"} {
+		stateKey := string(kind) + " " + state + " " + key.Repo
+		if c.listed[stateKey] == nil {
+			c.listed[stateKey] = map[int]listEntry{}
+		}
+		// A zero entry differs from any listed one, and is gone if it is not listed.
+		c.listed[stateKey][key.Number] = listEntry{}
 	}
-	// A zero entry differs from any listed one, and is gone if it is not listed.
-	c.listed[stateKey][key.Number] = listEntry{}
 }

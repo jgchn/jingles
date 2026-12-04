@@ -276,7 +276,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	case err != nil:
 		e.d.Log.Warn("a queued run's subject", "run", r.ID, "err", err)
 		return false, false
-	case !isOpen(snap.CEL()):
+	case !e.watched(a, snap.CEL()):
 		e.cancel(ctx, r, "the subject is no longer open")
 		return false, false
 	}

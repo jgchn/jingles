@@ -118,6 +118,19 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 			keys = append(keys, k)
 		}
 	}
+	// Recently closed subjects, for agents that watch them: what changed among
+	// them is snapshotted too.
+	if d := closedWithin(agents); d > 0 {
+		closed, err := e.d.GitHub.ListClosed(ctx, kind, repo, e.now().Add(-d))
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range closed.Changed {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
 	for _, a := range agents {
 		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
 		if err != nil {
@@ -166,7 +179,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if err != nil {
 		return err
 	}
-	inGrant := isOpen(cur) && e.inGrant(ctx, cfg, a.Name, cur)
+	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, cur)
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
@@ -186,8 +199,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		return e.d.Store.PutMarks(ctx, a.Name, key, marks)
 	}
 	if !inGrant {
-		// Closed, or not this agent's: the baseline moves on, so a request that
-		// arrives later is a change, and nothing stays held.
+		// Closed (and not watched closed), or not this agent's: the baseline moves
+		// on, so a request that arrives later is a change, and nothing stays held.
 		dropHold(st)
 		return save()
 	}
@@ -195,7 +208,9 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	vars := e.watchVars(ctx, cfg, old, cur, st)
 	var fired []string
 	if old == nil {
-		if !a.FirstSight.IsZero() && e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
+		// A subject first seen closed gets its baseline only: it closed before
+		// the agent knew it.
+		if !a.FirstSight.IsZero() && isOpen(cur) && e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
 			fired = append(fired, agentfile.FirstSight)
 		}
 	} else {
