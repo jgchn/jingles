@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from jingles import db, posting, reviewing, statemachine
+from jingles import db, handoff, posting, reviewing, statemachine
 from jingles.assigner import Assigner
 from jingles.ci_approver import CIApprover
 from jingles.config import Config
@@ -63,7 +63,8 @@ class Poller:
           CI waits for approval every cycle (checks and mergeable change without
           updated_at).
         - Re-fetch db rows still open on GitHub's list but missing from it (closed/merged).
-        - statemachine.observe() each fetched snapshot, then reviewing.acknowledge_held.
+        - statemachine.observe() each fetched snapshot, then reviewing.acknowledge_held,
+          then (with the issue watcher) handoff.hand_off for the implementer's drafts.
         - list_issues since the last cycle; db.upsert_issue each.
         - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
         - With an assigner, decide its candidates in each repo after observing it (4.7),
@@ -127,6 +128,8 @@ class Poller:
                 )
                 self._seen_updated[(repo, number)] = snap.updated_at
                 reviewing.acknowledge_held(conn, self._cfg, self._github, rec, snap)
+                if self._issues:
+                    handoff.hand_off(conn, self._cfg, self._github, rec, snap, self._notify, now)
         if self._assigner:
             for pr in self._assigner.candidates(conn, repo):
                 with self._guard(f"{repo}#{pr.number} assigner", auth_stops_repo=True):
