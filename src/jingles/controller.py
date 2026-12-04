@@ -6,12 +6,13 @@ crash left mid-post with posting.reconcile_posting), JobLauncher (on_finished bo
 statemachine.on_run_finished; mirrors synced with jobs.mirror; fixer runs' commits and
 replies applied with fixing.apply_fix), Alerter, Pinger (my PRs' ready, rejected, and
 blocked pings, held in quiet hours), Poller (with the control issue, read with the
-read-only token by its own GitHubClient), digest Scheduler, the Slack sender (slack.mode:
-a WebhookSender, or ChimeApp over Socket Mode, whose slack_bolt is imported only in app
-mode), /healthz on cluster.health_port for the kubelet probes, and the
-sandbox API on cluster.sandbox_api_port (agent pods only). Nothing else accepts inbound
-traffic. Background loops run in threads sharing one stop Event; SIGTERM sets it. If any
-loop dies, the process exits nonzero so Kubernetes restarts it.
+read-only token by its own GitHubClient, and with assigner.enabled the Assigner),
+digest Scheduler, the Slack sender (slack.mode: a WebhookSender, or ChimeApp over Socket
+Mode, whose slack_bolt is imported only in app mode), /healthz on cluster.health_port for
+the kubelet probes, and the sandbox API on cluster.sandbox_api_port (agent pods only).
+Nothing else accepts inbound traffic. Background loops run in threads sharing one stop
+Event; SIGTERM sets it. If any loop dies, the process exits nonzero so Kubernetes
+restarts it.
 """
 
 import logging
@@ -29,6 +30,7 @@ from kubernetes import client
 from kubernetes import config as kube_config
 
 from jingles import config, db, fixing, posting, statemachine
+from jingles.assigner import Assigner
 from jingles.chime.alerts import Alerter
 from jingles.chime.digest import deliver_digest
 from jingles.chime.llm import LLMClient
@@ -132,7 +134,12 @@ def main() -> int:
         notify=sender.send,
         send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
     )
-    poller = Poller(cfg, db_path, github, launcher, alert, control, pinger.ping)
+    assigner = None
+    if cfg.assigner.enabled:
+        assigner = Assigner(
+            cfg, github, llm, lambda repo: mirror.sync_mirror(cfg, repo, token), alert
+        )
+    poller = Poller(cfg, db_path, github, launcher, alert, control, pinger.ping, assigner)
     scheduler = Scheduler(cfg, lambda now: send_digest(now, scheduled=True))
 
     def pinned_configs() -> set[str]:

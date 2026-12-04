@@ -34,7 +34,7 @@ ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack, app mode
 ENV_SLACK_WEBHOOK_URL = "SLACK_WEBHOOK_URL"  # Secret jingles-slack, webhook mode
 SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"  # Workflow Builder: .../triggers/...
 
-Role = Literal["reviewer", "fixer", "summary", "digest", "feedback"]
+Role = Literal["reviewer", "fixer", "summary", "digest", "feedback", "assigner"]
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
@@ -72,6 +72,7 @@ class ModelRoles(_Model):
     summary: str = "claude-opus-5-5"
     digest: str = "claude-opus-5-5"
     feedback: str = "claude-opus-5-5"
+    assigner: str = "claude-opus-5-5"
 
 
 class ModelsConfig(_Model):
@@ -106,6 +107,16 @@ class FixerConfig(_Model):
     handle_merge_conflicts: bool = True
     rerun_flaky_once: bool = True
     respond_to_human_comments: bool = True
+
+
+class AssignerConfig(_Model):
+    """Requests my review on others' PRs that need me (DESIGN.md 4.7)."""
+
+    enabled: bool = False
+    max_diff_chars: int = Field(20_000, ge=0)  # of the diff the model sees
+    # Globs over repo paths (`*` within a directory, `**` across them); a PR touching one
+    # gets my review without asking the model.
+    sensitive_paths: list[str] = [".github/workflows/**", "Makefile", "go.mod", "Dockerfile"]
 
 
 class LimitsConfig(_Model):
@@ -244,6 +255,7 @@ class Config(_Model):
     llm: LLMConfig
     review: ReviewConfig = ReviewConfig()
     fixer: FixerConfig = FixerConfig()
+    assigner: AssignerConfig = AssignerConfig()
     limits: LimitsConfig = LimitsConfig()
     digest: DigestConfig = DigestConfig()
     weekly: WeeklyConfig = WeeklyConfig()

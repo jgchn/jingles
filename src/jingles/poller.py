@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from jingles import db, posting, statemachine
+from jingles.assigner import Assigner
 from jingles.config import Config
 from jingles.control import ControlIssue
 from jingles.github import GitHubAuthError, GitHubError
@@ -31,9 +32,11 @@ class Poller:
         alert: AlertFn,
         control: ControlIssue | None = None,
         notify: NotifyFn | None = None,
+        assigner: Assigner | None = None,
     ) -> None:
         """notify gets the state machine's pings about my PRs (chime.pings.Pinger.ping)."""
         self._cfg = cfg
+        self._assigner = assigner
         self._notify = notify
         self._control = control
         self._db_path = db_path
@@ -55,6 +58,7 @@ class Poller:
         - statemachine.observe() each fetched snapshot.
         - list_issues since the last cycle; db.upsert_issue each.
         - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
+        - With an assigner, decide its candidates in each repo after observing it (4.7).
         - statemachine.sweep_dormant(), then the control issue's new commands.
         GitHubAuthError -> alert(AlertKind.GITHUB_AUTH, ...); other GitHubError ->
         alert(AlertKind.GITHUB_ERROR, ...); any other exception for a PR or repo is logged,
@@ -112,6 +116,10 @@ class Poller:
                     conn, self._cfg, snap, teams, self._launcher, now, self._notify
                 )
                 self._seen_updated[(repo, number)] = snap.updated_at
+        if self._assigner:
+            for pr in self._assigner.candidates(conn, repo):
+                with self._guard(f"{repo}#{pr.number} assigner", auth_stops_repo=True):
+                    self._assigner.decide(conn, pr, teams, now)
         self._poll_issues(conn, repo, now)
         with self._guard(f"{repo} drafts", auth_stops_repo=True):
             posting.sync_drafts(conn, self._github, repo, now)

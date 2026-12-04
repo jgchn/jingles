@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Always-on personal PR assistant. **Jingles** is a single controller process that polls GitHub for PRs that request my review (directly or through a team) and my own PRs, runs one Claude Code agent Job per PR, runs the agent's tests in network-isolated sandbox Jobs, and puts every review on GitHub as my pending review, which only I see until I submit it there (or, in `auto` mode, as a COMMENT review). With `FIXER=on`, a fixer loop keeps my own PRs conflict-free, green, and answered: the agent commits locally and the controller pushes for it. Nothing on the cluster accepts inbound traffic but the kubelet probes and the agents' sandbox API. **Chime** is its Slack bot: a daily digest with a status line, `/pr` commands, and alerts; pause, resume, digest, and re-review also work as comments on a public control issue. A GitHub Actions workflow publishes a public PR board with turnaround metrics to GitHub Pages.
+Always-on personal PR assistant. **Jingles** is a single controller process that polls GitHub for PRs that request my review (directly or through a team) and my own PRs, runs one Claude Code agent Job per PR, runs the agent's tests in network-isolated sandbox Jobs, and puts every review on GitHub as my pending review, which only I see until I submit it there (or, in `auto` mode, as a COMMENT review). With `FIXER=on`, a fixer loop keeps my own PRs conflict-free, green, and answered: the agent commits locally and the controller pushes for it. With `assigner.enabled`, the assigner requests my review on others' PRs that need me (I wrote the lines they change, I'm in their discussion, they touch sensitive paths), so those get a reviewer too. Nothing on the cluster accepts inbound traffic but the kubelet probes and the agents' sandbox API. **Chime** is its Slack bot: a daily digest with a status line, `/pr` commands, and alerts; pause, resume, digest, and re-review also work as comments on a public control issue. A GitHub Actions workflow publishes a public PR board with turnaround metrics to GitHub Pages.
 
 - Design: [DESIGN.md](DESIGN.md)
 - Module ownership and interfaces: [CONTRACT.md](CONTRACT.md)
@@ -20,6 +20,7 @@ Always-on personal PR assistant. **Jingles** is a single controller process that
 | `src/jingles/github.py`, `poller.py`, `statemachine.py` | GitHub client, polling, PR state transitions |
 | `src/jingles/posting.py` | Drafts to GitHub: pending reviews (manual) or COMMENT reviews (auto), followed by review id |
 | `src/jingles/fixing.py` | The fixer's work to GitHub: checks and fast-forwards its local commits, posts its replies, re-runs flaky CI |
+| `src/jingles/assigner.py` | The assigner: requests my review on others' PRs that need me, from git and GitHub evidence, hard rules, and `config/agents/pr-assigner.md` |
 | `src/jingles/control.py` | Control issue commands (`/pause`, `/resume`, `/digest`, `/rereview`) |
 | `src/jingles/jobs/` | Agent Job launcher, `jingles-agent-run` (in the agent pod), the sandbox API and `sandbox-run`, permission rules |
 | `src/jingles/chime/` | Slack senders (workflow webhook or app), digest, scheduler, alerts, LiteLLM summaries |

@@ -498,3 +498,94 @@ def test_rerun_failed_jobs_only_once_per_run() -> None:
     assert gh.rerun_failed_jobs(REPO, "abc") == 1
     posts = [p for m, p, _ in seen if m == "POST"]
     assert posts == [f"/repos/{REPO}/actions/runs/1/rerun-failed-jobs"]
+
+
+def test_request_review_posts_the_login() -> None:
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(201, json={})
+
+    gh, _ = client(handler)
+    gh.request_review(REPO, 7, "jgchn")
+    assert sent == [
+        ("POST", f"/repos/{REPO}/pulls/7/requested_reviewers", {"reviewers": ["jgchn"]})
+    ]
+
+
+def test_request_review_raises_when_github_refuses() -> None:
+    gh, _ = client(lambda req: httpx.Response(422, json={"message": "Review cannot be requested"}))
+    with pytest.raises(GitHubError) as e:
+        gh.request_review(REPO, 7, "jgchn")
+    assert e.value.status == 422
+
+
+@pytest.mark.parametrize(
+    "response, login",
+    [
+        (httpx.Response(200, json={"author": {"login": "alice"}}), "alice"),
+        (httpx.Response(200, json={"author": None}), ""),  # no linked account
+        (httpx.Response(422, json={"message": "No commit found"}), None),
+        (httpx.Response(404, json={"message": "Not Found"}), None),
+    ],
+)
+def test_commit_login(response: httpx.Response, login: str | None) -> None:
+    gh, _ = client(lambda req: response)
+    assert gh.commit_login(REPO, "abc") == login
+
+
+def test_get_discussion_collects_pr_participants() -> None:
+    base = f"/repos/{REPO}"
+    routes = {
+        f"{base}/issues/5": {
+            "user": user("frank"),
+            "assignees": [user("jgchn")],
+            "pull_request": {},
+        },
+        f"{base}/issues/5/comments": [{"user": user("carol")}],
+        f"{base}/pulls/5/reviews": [{"user": user("bob")}],
+        f"{base}/pulls/5/comments": [{"user": None}],
+    }
+    gh, _ = client(lambda req: httpx.Response(200, json=routes[req.url.path]))
+    d = gh.get_discussion(REPO, 5)
+    assert (d.is_pr, d.author, d.assignees) == (True, "frank", ("jgchn",))
+    assert d.participants == ("bob", "carol", "ghost")
+
+
+def test_get_discussion_of_an_issue_skips_review_endpoints() -> None:
+    paths = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        paths.append(req.url.path)
+        body = [] if req.url.path.endswith("comments") else {"user": user("frank")}
+        return httpx.Response(200, json=body)
+
+    gh, _ = client(handler)
+    assert not gh.get_discussion(REPO, 5).is_pr
+    assert paths == [f"/repos/{REPO}/issues/5", f"/repos/{REPO}/issues/5/comments"]
+
+
+def test_cross_references_read_the_timeline() -> None:
+    timeline = [
+        {"event": "committed"},
+        {
+            "event": "cross-referenced",
+            "source": {"issue": {"number": 3, "repository": {"full_name": "o/r"}}},
+        },
+        {"event": "cross-referenced", "source": {"issue": {"number": 4}}},
+    ]
+    gh, _ = client(lambda req: httpx.Response(200, json=timeline))
+    assert gh.cross_references(REPO, 7) == [("o/r", 3), (REPO, 4)]
+
+
+def test_reviewed_prs_searches_reviewed_by() -> None:
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.params["q"])
+        return httpx.Response(200, json={"items": [{"number": 2}, {"number": 9}]})
+
+    gh, _ = client(handler)
+    assert gh.reviewed_prs(REPO, "jgchn") == {2, 9}
+    assert seen == [f"repo:{REPO} is:pr reviewed-by:jgchn"]
