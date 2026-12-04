@@ -27,7 +27,7 @@ from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from jingles import db
+from jingles import db, handoff
 from jingles.config import Config
 from jingles.db import PRRecord, RunRecord
 from jingles.types import (
@@ -532,6 +532,8 @@ def _ping_ready(
     """Ping once per head that my DONE PR is ready to merge: its latest review, of this
     head, says READY, CI is green (or there is none), and GitHub reports no conflict."""
     if notify is None or pr is None or not cfg.is_mine(pr.author) or pr.state != PRState.DONE:
+        return
+    if handoff.is_jingles_draft(cfg, pr):  # handoff.hand_off says whom it asked instead
         return
     if pr.gh_state != "open" or pr.checks_state not in (None, "success"):
         return

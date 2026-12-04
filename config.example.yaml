@@ -86,6 +86,8 @@ issues:                          # the issue reviewer and implementer (DESIGN.md
   backfill: true                 # triage the issues already open, behind every other run
   ask_timeout: 3d                # an unanswered "can I assign you?" brings the reviewer back
   public_reads: 30               # jingles-gh-get calls per run outside the watched repos
+  hand_off: true                 # a READY self-review of an implementer draft marks it ready
+  reviewers: 2                   # and requests this many people (CODEOWNERS, line authors)
   repos: {}                      # per repo: { owner/name: { skip_labels: [...] } }
 
 limits:

@@ -877,3 +877,34 @@ def parse_codeowners(text: str) -> list[tuple[re.Pattern[str], tuple[str, ...]]]
         suffix = "/.*" if pattern.endswith("/") else "" if pattern.endswith("/*") else "(?:/.*)?"
         rules.append((re.compile(prefix + body + suffix), tuple(owners)))
     return rules
+
+
+def reviewer_candidates(
+    cfg: Config, conn: sqlite3.Connection, github: GitHubAPI, snap: PRSnapshot, now: datetime
+) -> list[str]:
+    """Who should review a PR of mine (handoff.py, DESIGN.md 4.9): the people CODEOWNERS
+    lists for its changed paths, then the authors of the lines it removes or modifies, most
+    lines first. Lowercased logins, never me, a team, or an unresolved email; empty when the
+    mirror can't tell."""
+    ev = Evidence(cfg, conn, github, snap, (), now)
+    try:
+        head = ev._head()
+        ev.base = ev.git("merge-base", f"refs/heads/{snap.base_ref}", head)
+        ev.head = head
+        files = changed_files(ev.git, ev.base, head)
+        diff = ev.git.run(*_DIFF, "-U0", ev.base, head)
+    except GitError as e:
+        log.warning("reviewers: %s#%s: %s", snap.repo, snap.number, e)
+        return []
+    owners: list[str] = []
+    for name in CODEOWNERS_PATHS:
+        if ev.git.ok("cat-file", "-e", f"{ev.base}:{name}"):
+            rules = parse_codeowners(ev.git("show", f"{ev.base}:{name}"))
+            for path in (p for f in files for p in f.paths):
+                match = next((o for rx, o in reversed(rules) if rx.fullmatch(path)), ())
+                owners += [o[1:].lower() for o in match if o.startswith("@") and "/" not in o]
+            break
+    blame = ev._signal(lambda: ev._blame(files, diff))
+    authors = [a for a, _ in blame["top_other_authors"]] if isinstance(blame, dict) else []
+    me = cfg.owner.lower()
+    return [a for a in dict.fromkeys(owners + authors) if a != me and not a.startswith("<")]
