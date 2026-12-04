@@ -112,6 +112,7 @@ const Tick = 5 * time.Second
 const PruneEvery = time.Hour
 
 // KVPaused, when "true" or "1", stops new runs from starting; queued runs wait.
+// config.yaml's paused: does the same.
 const KVPaused = "paused"
 
 // Run steps every interval until ctx ends.
@@ -219,7 +220,10 @@ func (e *Engine) prune(ctx context.Context, cfg *config.Config) {
 
 func (e *Engine) now() time.Time { return e.d.Clock.Now() }
 
-func (e *Engine) paused(ctx context.Context) bool {
+func (e *Engine) paused(ctx context.Context, cfg *config.Config) bool {
+	if cfg.Paused {
+		return true
+	}
 	v, err := e.d.Store.GetKV(ctx, KVPaused)
 	return err == nil && (v == "true" || v == "1")
 }

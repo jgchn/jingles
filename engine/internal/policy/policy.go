@@ -35,6 +35,8 @@ const (
 	VarConfig   = "config"    // values from config.yaml
 	VarLastHead = "last_head" // head of this agent's last successful run on the subject
 	VarHeldFor  = "held_for"  // how long the current hold has lasted
+	VarLastEnd  = "last_end"  // end state of this agent's last successful run on the subject, or ""
+	VarNow      = "now"       // when the expression is evaluated, for ages such as an ask's
 )
 
 // Variable sets for each place an expression can appear.
@@ -42,7 +44,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -60,13 +62,15 @@ var builtinTypes = map[string]*cel.Type{
 	VarMe:       cel.StringType,
 	VarLastHead: cel.StringType,
 	VarHeldFor:  cel.DurationType,
+	VarLastEnd:  cel.StringType,
+	VarNow:      cel.TimestampType,
 }
 
 // IsBuiltinVar reports whether name is one of the engine's variables, which a
 // scope's fetches and lets may not shadow.
 func IsBuiltinVar(name string) bool {
 	switch name {
-	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor:
+	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow:
 		return true
 	}
 	return false

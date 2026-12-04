@@ -2,8 +2,11 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -103,6 +106,31 @@ type comment struct {
 	Created  time.Time `json:"created_at"`
 	HTMLURL  string    `json:"html_url"`
 	ReviewID int64     `json:"pull_request_review_id"` // inline comments only
+	// Reactions is GitHub's rollup: a count per content, plus url and total_count.
+	Reactions map[string]any `json:"reactions"`
+}
+
+// mentionRE finds @logins the way GitHub links them: not inside a word, a path,
+// or inline code.
+var mentionRE = regexp.MustCompile("(?:^|[^\\w`/])@([A-Za-z0-9][A-Za-z0-9-]{0,38})\\b")
+
+// mentions are the logins text mentions, once each, leaving out me.
+func (c *Client) mentions(text string) []string {
+	var out []string
+	for _, m := range mentionRE.FindAllStringSubmatch(text, -1) {
+		login := m[1]
+		dup := slices.ContainsFunc(out, func(s string) bool { return strings.EqualFold(s, login) })
+		if !dup && !strings.EqualFold(login, c.owner) {
+			out = append(out, login)
+		}
+	}
+	return out
+}
+
+// bodyHash is a short hash of an issue's body, as today's issue watcher keeps.
+func bodyHash(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:8])
 }
 
 type timelineEvent struct {
@@ -290,6 +318,7 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 	var is struct {
 		NodeID      string          `json:"node_id"`
 		Title       string          `json:"title"`
+		Body        string          `json:"body"`
 		User        *user           `json:"user"`
 		State       string          `json:"state"`
 		StateReason string          `json:"state_reason"`
@@ -318,6 +347,7 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 		State:       is.State,
 		StateReason: is.StateReason,
 		Labels:      labelNames(is.Labels),
+		BodyHash:    bodyHash(is.Body),
 		CreatedAt:   is.CreatedAt.UTC(),
 		UpdatedAt:   is.UpdatedAt.UTC(),
 	}
@@ -325,11 +355,34 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 		out.Assignees = append(out.Assignees, u.login())
 	}
 	for _, cm := range comments {
-		if _, ok := c.marker(cm.User, cm.Body); !ok && !cm.User.bot() && cm.Created.After(out.HumanActivityAt) {
+		m, marked := c.marker(cm.User, cm.Body)
+		if !marked && !cm.User.bot() && cm.Created.After(out.HumanActivityAt) {
 			out.HumanActivityAt = cm.Created.UTC()
 		}
+		who := c.mentions(cm.Body)
+		if !marked || len(who) == 0 {
+			continue
+		}
+		if prev, ok := out.Asks[m.Agent]; ok && prev.CreatedAt.After(cm.Created) {
+			continue
+		}
+		if out.Asks == nil {
+			out.Asks = map[string]core.Ask{}
+		}
+		out.Asks[m.Agent] = core.Ask{CommentID: cm.ID, Mentions: who, CreatedAt: cm.Created.UTC(), Reactions: reactionCounts(cm.Reactions)}
 	}
 	return out, nil
+}
+
+// reactionCounts reads a reaction rollup's count per content.
+func reactionCounts(rollup map[string]any) map[string]int {
+	out := map[string]int{}
+	for _, c := range core.ReactionContents {
+		if n, ok := rollup[c].(float64); ok && n > 0 {
+			out[c] = int(n)
+		}
+	}
+	return out
 }
 
 // TeamsRetry is how long a failed team list refresh waits before the next try.

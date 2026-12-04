@@ -11,45 +11,69 @@ import (
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
-// scriptGrants is the test base config (base.yaml and the design doc's examples, as
-// docConfig) with config/agents/grants/assigner-ci-approver.yaml merged in, plus extra
-// settings.
+// scriptCluster is the least of config.yaml besides the shipped grants files.
+const scriptCluster = `
+owner: jgchn
+repos: [inference-sim/inference-sim, inference-sim/accuracy-dashboard]
+llm: { base_url: "http://litellm" }
+images: { agent: agent-img, sandbox: sandbox-img }
+`
+
+// scriptGrants is scriptCluster with every config/agents/grants/*.yaml merged in, as
+// deploy assembles config.yaml, plus extra settings.
 func scriptGrants(t *testing.T, extra string) *Config {
 	t.Helper()
 	var root yaml.Node
-	for _, f := range []string{
-		filepath.Join("testdata", "base.yaml"),
-		filepath.Join("testdata", "doc-grants.yaml"),
-		filepath.Join("testdata", "doc-actions-scopes.yaml"),
-		filepath.Join("testdata", "doc-verify-consented.yaml"),
-		filepath.Join("..", "..", "..", "config", "agents", "grants", "assigner-ci-approver.yaml"),
-	} {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
+	if err := yaml.Unmarshal([]byte(scriptCluster), &root); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "config", "agents", "grants", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no grants files: %v", err)
+	}
+	if extra != "" {
+		files = append(files, "")
+	}
+	for _, f := range files {
+		b := []byte(extra)
+		if f != "" {
+			if b, err = os.ReadFile(f); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var n yaml.Node
 		if err := yaml.Unmarshal(b, &n); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
-		if root.Kind == 0 {
-			root = n
-		} else {
-			mergeMappings(root.Content[0], n.Content[0])
-		}
-	}
-	if extra != "" {
-		var n yaml.Node
-		if err := yaml.Unmarshal([]byte(extra), &n); err != nil {
-			t.Fatal(err)
-		}
-		mergeMappings(root.Content[0], n.Content[0])
+		replaceMerge(root.Content[0], n.Content[0])
 	}
 	b, err := yaml.Marshal(&root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return mustParse(t, b)
+}
+
+// replaceMerge merges mappings key by key; any other value replaces the one before.
+func replaceMerge(dst, src *yaml.Node) {
+	for i := 0; i < len(src.Content); i += 2 {
+		k, v := src.Content[i], src.Content[i+1]
+		found := false
+		for j := 0; j < len(dst.Content); j += 2 {
+			if dst.Content[j].Value != k.Value {
+				continue
+			}
+			found = true
+			if dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
+				replaceMerge(dst.Content[j+1], v)
+			} else {
+				dst.Content[j+1] = v
+			}
+		}
+		if !found {
+			dst.Content = append(dst.Content, k, v)
+		}
+	}
 }
 
 func TestScriptAgentGrantsLoad(t *testing.T) {
@@ -60,7 +84,7 @@ func TestScriptAgentGrantsLoad(t *testing.T) {
 	if g := cfg.Agents["pr-ci-approver"]; g == nil || g.Act[0] != (GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
 		t.Errorf("pr-ci-approver grant = %+v", g)
 	}
-	for _, a := range []string{"pr.timeline.read", "commits.read", "discussion.read", "search.issues.read", "user.teams.read", "user.read", "actions.runs.read"} {
+	for _, a := range []string{"issue.timeline.read", "commits.read", "discussion.read", "search.read", "user.teams.read", "user.read", "actions.runs.read"} {
 		if !cfg.Actions[a].IsRead() {
 			t.Errorf("%s should be a read", a)
 		}

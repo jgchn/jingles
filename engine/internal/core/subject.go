@@ -161,18 +161,47 @@ func (p *PR) CEL() map[string]any {
 
 // Issue is the issue snapshot.
 type Issue struct {
-	Repo            string
-	Number          int
-	NodeID          string
-	Title           string
-	Author          string
-	State           string // open | closed
-	StateReason     string // completed | not_planned | reopened | ""
-	Labels          []string
-	Assignees       []string
+	Repo        string
+	Number      int
+	NodeID      string
+	Title       string
+	Author      string
+	State       string // open | closed
+	StateReason string // completed | not_planned | reopened | ""
+	Labels      []string
+	Assignees   []string
+	// BodyHash is a short hash of the body, so an edit is a change triggers see.
+	BodyHash string
+	// Asks holds, by agent, its newest comment here that mentions someone other
+	// than me: how an agent asks a person something, the way the consented scope
+	// reads an ask. A reaction does not move updated_at, so a trigger that waits on
+	// one needs a hold, which re-snapshots the subject every cycle.
+	Asks            map[string]Ask
 	HumanActivityAt time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+// ReactionContents are GitHub's reaction contents, as REST names them.
+var ReactionContents = []string{"+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"}
+
+// Ask is a Jingles comment that mentions people.
+type Ask struct {
+	CommentID int64
+	Mentions  []string // logins, never mine
+	CreatedAt time.Time
+	Reactions map[string]int // count by content, from GitHub's rollup
+}
+
+func (a Ask) cel() map[string]any {
+	reactions := map[string]any{}
+	for _, c := range ReactionContents {
+		reactions[c] = int64(a.Reactions[c]) // every content, so CEL can index any
+	}
+	return map[string]any{
+		"comment_id": a.CommentID, "mentions": anyList(a.Mentions),
+		"created_at": a.CreatedAt.UTC(), "reactions": reactions,
+	}
 }
 
 func (i *Issue) Kind() SubjectKind { return KindIssue }
@@ -182,6 +211,10 @@ func (i *Issue) Key() SubjectKey   { return SubjectKey{Repo: i.Repo, Number: i.N
 func (i *Issue) Head() string { return "" }
 
 func (i *Issue) CEL() map[string]any {
+	asks := map[string]any{}
+	for agent, a := range i.Asks {
+		asks[agent] = a.cel()
+	}
 	return map[string]any{
 		"kind":              string(KindIssue),
 		"repo":              i.Repo,
@@ -193,6 +226,8 @@ func (i *Issue) CEL() map[string]any {
 		"state_reason":      i.StateReason,
 		"labels":            anyList(i.Labels),
 		"assignees":         anyList(i.Assignees),
+		"body_hash":         i.BodyHash,
+		"asks":              asks,
 		"human_activity_at": i.HumanActivityAt.UTC(),
 		"created_at":        i.CreatedAt.UTC(),
 		"updated_at":        i.UpdatedAt.UTC(),

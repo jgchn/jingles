@@ -1,0 +1,372 @@
+# The action vocabulary, scopes, and grants of the four LLM agents: pr-reviewer,
+# pr-fixer, issue-reviewer, and issue-implementer. Deploy merges every file in
+# this directory with the cluster settings into config.yaml.
+#
+# A grant entry names an action, optionally narrowed by a scope; each scope says
+# which of today's Python rules it keeps. Classification refuses a call that no
+# action or more than one action matches, so routes sharing a path are told
+# apart by when:, and PATCH predicates pin the whole key set so one body cannot
+# do two things.
+
+agents:
+  pr-reviewer:
+    subjects: subject.author == me || subject.requested_ever
+    read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, pr.threads.read, checks.read, code.read]
+    act:
+      - pr.review: { max: 1 }
+      - pr.thread.resolve: own
+      - pr.reaction.add: reactable
+      - pr.approve: { scope: when-green, max: 1 }
+      - pr.review.dismiss: own-approval   # the engine's stale-approval hook
+  pr-fixer:
+    subjects: subject.author == me
+    read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read]
+    act:
+      - pr.push
+      - pr.comment.reply
+      - pr.comment: { max: 1 }
+      - actions.rerun: once
+  issue-reviewer:
+    # issues.repos.<repo>.skip_labels keep it off an issue, as today.
+    subjects: >
+      !(subject.repo in config.issues.repos) ||
+      !subject.labels.exists(l, l in config.issues.repos[subject.repo].skip_labels)
+    read: [issue.read, issue.comments.read, issue.timeline.read, issue.reactions.read, code.read, repo.read, commits.read, repo.lists.read, search.read]
+    act:
+      - issue.comment: { scope: few-mentions, max: 1 }
+      - issue.close: { scope: stale, max: 1 }
+      - issue.assign.me: { scope: unowned, max: 1 }
+      - issue.assign: { scope: consented, max: 1 }
+  issue-implementer:
+    subjects: me in subject.assignees
+    read: [issue.read, issue.comments.read, issue.timeline.read, issue.reactions.read, code.read, repo.read, commits.read, repo.lists.read, search.read]
+    act:
+      - repo.branch.create: issue-branch
+      - pr.create: { scope: issue-draft, target: repo, max: 1 }
+      - issue.comment: { scope: few-mentions, max: 1 }
+
+actions:
+  # Reads. GitHub numbers PRs and issues from one sequence, so a read naming a
+  # number must name the run's subject.
+  pr.read:
+    rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }]
+  pr.files.read:
+    rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}/files" }]
+  pr.comments.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/comments" }
+      - { method: GET, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "pr"' }
+  pr.reviews.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/reviews" }
+      - { method: GET, path: "/repos/{repo}/pulls/{number}/reviews/{id}" }
+  # Threads and their resolved state exist only in GraphQL; node: binds the query
+  # to the run's PR.
+  pr.threads.read:
+    graphql: [{ query: node, node: { id: PullRequest } }]
+  checks.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/commits/{ref}/check-runs" }
+      - { method: GET, path: "/repos/{repo}/check-runs/{id}" }
+      - { method: GET, path: "/repos/{repo}/check-runs/{id}/annotations" }
+  code.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/contents" }
+      - { method: GET, path: "/repos/{repo}/contents/{path}" }
+  actions.runs.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/actions/runs" }
+      - { method: GET, path: "/repos/{repo}/actions/runs/{id}" }
+      - { method: GET, path: "/repos/{repo}/actions/runs/{id}/jobs" }
+      - { method: GET, path: "/repos/{repo}/actions/jobs/{id}" }
+  # Job logs redirect to signed blob URLs; the proxy keeps the last 64 KiB.
+  actions.logs.read:
+    rest: [{ method: GET, path: "/repos/{repo}/actions/jobs/{id}/logs" }]
+    redirect_hosts:
+      [productionresultssa0.blob.core.windows.net, productionresultssa1.blob.core.windows.net,
+       productionresultssa2.blob.core.windows.net, productionresultssa3.blob.core.windows.net,
+       productionresultssa4.blob.core.windows.net, productionresultssa5.blob.core.windows.net,
+       productionresultssa6.blob.core.windows.net, productionresultssa7.blob.core.windows.net,
+       productionresultssa8.blob.core.windows.net, productionresultssa9.blob.core.windows.net,
+       productionresultssa10.blob.core.windows.net, productionresultssa11.blob.core.windows.net,
+       productionresultssa12.blob.core.windows.net, productionresultssa13.blob.core.windows.net,
+       productionresultssa14.blob.core.windows.net, productionresultssa15.blob.core.windows.net,
+       productionresultssa16.blob.core.windows.net, productionresultssa17.blob.core.windows.net,
+       productionresultssa18.blob.core.windows.net, productionresultssa19.blob.core.windows.net,
+       pipelines.actions.githubusercontent.com, results-receiver.actions.githubusercontent.com]
+  issue.read:
+    rest: [{ method: GET, path: "/repos/{repo}/issues/{number}" }]
+  issue.comments.read:
+    rest: [{ method: GET, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "issue"' }]
+  issue.timeline.read:
+    rest: [{ method: GET, path: "/repos/{repo}/issues/{number}/timeline" }]
+  issue.reactions.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/issues/{number}/reactions" }
+      - { method: GET, path: "/repos/{repo}/issues/comments/{id}/reactions" }
+  repo.read:
+    rest: [{ method: GET, path: "/repos/{repo}" }]
+  commits.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/commits" }
+      - { method: GET, path: "/repos/{repo}/commits/{ref}" }
+  # Lists are how the issue agents read other issues and PRs: merged work, likely
+  # duplicates, and PR style.
+  repo.lists.read:
+    rest:
+      - { method: GET, path: "/repos/{repo}/issues" }
+      - { method: GET, path: "/repos/{repo}/pulls" }
+  search.read:
+    rest:
+      - { method: GET, path: "/search/issues" }
+      - { method: GET, path: "/search/code" }
+      - { method: GET, path: "/search/commits" }
+
+  # Reviews, through review delivery: posting modes, pending reviews, drafts.
+  pr.review:
+    rest:
+      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: '!has(request.body.event) || request.body.event == "COMMENT"' }
+    body_fields: [body, "comments[].body"]
+    builtin: review-delivery
+  pr.approve:
+    rest:
+      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
+      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews/{id}/events", when: 'request.body.event == "APPROVE"' }
+    graphql:
+      - { mutation: submitPullRequestReview, when: 'request.body.event == "APPROVE"', node: { pullRequestReviewId: PullRequestReview } }
+    body_fields: [body]
+    builtin: review-delivery
+  pr.review.dismiss:
+    rest: [{ method: PUT, path: "/repos/{repo}/pulls/{number}/reviews/{id}/dismissals" }]
+    body_fields: [message]
+  pr.thread.resolve:
+    graphql:
+      - { mutation: resolveReviewThread, node: { threadId: PullRequestReviewThread } }
+  pr.reaction.add:
+    rest:
+      - { method: POST, path: "/repos/{repo}/pulls/comments/{id}/reactions" }
+      - { method: POST, path: "/repos/{repo}/issues/comments/{id}/reactions", when: 'subject.kind == "pr"' }
+
+  # The fixer's writes.
+  pr.push:
+    builtin: push
+  pr.comment.reply:
+    rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/comments/{id}/replies" }]
+    body_fields: [body]
+  pr.comment:
+    rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "pr"' }]
+    body_fields: [body]
+  actions.rerun:
+    rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/rerun-failed-jobs" }]
+
+  # The issue agents' writes.
+  issue.comment:
+    rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "issue"' }]
+    body_fields: [body]
+  issue.close:
+    rest:
+      - method: PATCH
+        path: "/repos/{repo}/issues/{number}"
+        when: 'subject.kind == "issue" && request.body.state == "closed" && request.body.all(k, k in ["state", "state_reason"])'
+  # Not granted: today's reviewer reopens only issues Jingles closed, and the
+  # engine runs no agent on a closed issue.
+  issue.reopen:
+    rest:
+      - method: PATCH
+        path: "/repos/{repo}/issues/{number}"
+        when: 'subject.kind == "issue" && request.body.state == "open" && request.body.all(k, k in ["state", "state_reason"])'
+  # Not granted: no agent labels issues today.
+  issue.label:
+    rest:
+      - { method: POST, path: "/repos/{repo}/issues/{number}/labels", when: 'request.body.all(k, k == "labels")' }
+  # Assigning me and assigning someone else follow different rules, so they are
+  # two actions; each takes exactly one login.
+  issue.assign.me:
+    rest:
+      - method: POST
+        path: "/repos/{repo}/issues/{number}/assignees"
+        when: >
+          subject.kind == "issue" && request.body.all(k, k == "assignees") &&
+          request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() == me.lowerAscii()
+  issue.assign:
+    rest:
+      - method: POST
+        path: "/repos/{repo}/issues/{number}/assignees"
+        when: >
+          subject.kind == "issue" && request.body.all(k, k == "assignees") &&
+          request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() != me.lowerAscii()
+  # Not granted: no agent files issues today.
+  issue.create:
+    rest: [{ method: POST, path: "/repos/{repo}/issues" }]
+    body_fields: [body]
+  repo.branch.create:
+    builtin: create-ref
+  pr.create:
+    rest: [{ method: POST, path: "/repos/{repo}/pulls" }]
+    body_fields: [body]
+
+scopes:
+  # reviewing._resolve: only a thread a Jingles review started, and only while
+  # the run's head is still the PR's (apply_requests drops requests otherwise).
+  own:
+    fetch:
+      thread:
+        graphql: |
+          query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread {
+            comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } } }
+        vars: { id: request.node.id }
+    allow: >
+      subject.head == run.head_sha &&
+      thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
+
+  # reviewing._reaction_target and ReactionContent: +1 or eyes on a person's
+  # comment (not mine, Jingles', or a bot's) that is a reply in a Jingles thread
+  # or another reviewer's (not the PR author's), while the head is the PR's.
+  reactable:
+    fetch:
+      comment:
+        rest: "GET /{request.path.substring(1, request.path.lastIndexOf('/'))}"
+      threads:
+        graphql: |
+          query($id:ID!){ node(id:$id){ ... on PullRequest {
+            reviewThreads(first:100){ pageInfo { hasNextPage endCursor }
+              nodes { comments(first:100){ nodes { databaseId author { login } body pullRequestReview { body } } } } } } } }
+        vars: { id: subject.node_id }
+        paginate: [reviewThreads]
+    let:
+      who: comment.user.login.lowerAscii()
+      in_ours: >
+        threads.reviewThreads.nodes.exists(t, t.comments.nodes.size() > 0 && marked(t.comments.nodes[0]) &&
+          t.comments.nodes.exists(c, c.databaseId == request.params.id))
+    allow: >
+      request.body.all(k, k == "content") && request.body.content in ["+1", "eyes"] &&
+      subject.head == run.head_sha &&
+      comment.user.type != "Bot" && !who.endsWith("[bot]") && who != me.lowerAscii() && !marked(comment) &&
+      (in_ours || who != subject.author.lowerAscii())
+
+  # reviewing._approval_off and _blocks_approval: approvals on, not my PR, the
+  # run's head is the PR's and the approval's, CI green or absent (held runs
+  # fail), mergeable after retries while UNKNOWN, no open Jingles thread but a
+  # nit, and no Jingles approval of this head yet. Every page is read.
+  when-green:
+    fetch:
+      pr:
+        graphql: |
+          query($id:ID!){ node(id:$id){ ... on PullRequest {
+            headRefOid mergeable author { login }
+            reviewThreads(first:100){ pageInfo { hasNextPage endCursor }
+              nodes { isResolved comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } }
+            reviews(first:100, states:[APPROVED]){ pageInfo { hasNextPage endCursor }
+              nodes { author { login } body commit { oid } } } } } }
+        vars: { id: subject.node_id }
+        paginate: [reviewThreads, reviews]
+        retry_while: { expr: 'pr.mergeable == "UNKNOWN"', times: 3, every: 2s }
+      ci: { snapshot: ci, ignore_checks: review.ignore_checks }
+    allow: >
+      config.review.approve && pr.author.login.lowerAscii() != me.lowerAscii() &&
+      request.commit_id == run.head_sha && pr.headRefOid == run.head_sha &&
+      ci.state in ["success", "none"] && pr.mergeable == "MERGEABLE" &&
+      pr.reviewThreads.nodes.all(t, t.isResolved || !marked(t.comments.nodes[0]) ||
+        t.comments.nodes[0].body.matches('(?i)^\\s*\\**\\s*nit\\b')) &&
+      !pr.reviews.nodes.exists(r, marked(r) && r.commit.oid == pr.headRefOid)
+
+  # reviewing.dismiss_stale_approvals: only Jingles' own approval, still
+  # approved, of an older head.
+  own-approval:
+    fetch:
+      review:
+        rest: "GET /repos/{subject.repo}/pulls/{subject.number}/reviews/{request.params.id}"
+    allow: review.state == "APPROVED" && marked(review) && review.commit_id != run.head_sha
+
+  # fixing.apply_fix step 3 and GitHubClient.rerun_failed_jobs: only with
+  # fixer.rerun_flaky_once, only when the run pushed nothing, and only a failed,
+  # finished workflow run of the head on its first attempt, so once per head.
+  once:
+    fetch:
+      wr:
+        rest: "GET /repos/{subject.repo}/actions/runs/{request.params.id}"
+    allow: >
+      config.fixer.rerun_flaky_once && !run.pushed &&
+      wr.head_sha == subject.head && wr.status == "completed" &&
+      wr.conclusion in ["failure", "timed_out"] && wr.run_attempt == 1
+
+  # issue_actions.MAX_MENTIONS: a comment mentions at most 3 people.
+  few-mentions:
+    allow: >
+      request.body.all(k, k == "body") &&
+      !request.body.body.matches(r'(?:(?:^|[^\w`/])@[A-Za-z0-9][\s\S]*?){4}')
+
+  # issue_actions._check and _apply_triage for a close: the issue is open, the
+  # run already posted its comment (the evidence), the reason is one GitHub
+  # takes (a duplicate closes as not_planned), and people have not reopened it
+  # twice.
+  stale:
+    fetch:
+      said:
+        audit: { agent: run.agent, action: issue.comment, latest: true }
+      timeline:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
+        paginate: true
+    allow: >
+      subject.state == "open" &&
+      request.body.state_reason in ["completed", "not_planned"] &&
+      said != null && said.run_id == run.id &&
+      timeline.filter(e, e.event == "reopened").size() < 2
+
+  # issue_actions._check for assigning me: the issue is open, has no other
+  # assignee, and no open PR links it.
+  unowned:
+    fetch:
+      issue:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}"
+      timeline:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
+        paginate: true
+    allow: >
+      issue.state == "open" &&
+      issue.assignees.all(a, a.login.lowerAscii() == me.lowerAscii()) &&
+      !timeline.exists(e, e.event == "cross-referenced" && has(e.source) && has(e.source.issue) &&
+        has(e.source.issue.pull_request) && e.source.issue.state == "open")
+
+  # issue_actions._consented: the person said yes to this agent's ask (its
+  # newest comment mentioning them, from the audit log, never from the agent): a
+  # thumbs-up or heart from them on it, or a reply from them since, which the
+  # agent judged a yes, as today.
+  consented:
+    fetch:
+      ask:
+        audit: { agent: run.agent, action: issue.comment, mentions: request.body.assignees, latest: true }
+      reactions:
+        rest: "GET /repos/{subject.repo}/issues/comments/{ask.comment_id}/reactions?per_page=100"
+        paginate: true
+      replies:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}/comments?since={ask.created_at}&per_page=100"
+        paginate: true
+    let:
+      who: request.body.assignees[0].lowerAscii()
+      reacted: reactions.exists(r, r.user.login.lowerAscii() == who && r.content in ["+1", "heart"])
+      said: >
+        replies.filter(c, c.user.login.lowerAscii() == who && c.id != ask.comment_id &&
+          c.created_at > ask.created_at)
+    allow: reacted || said.size() > 0
+
+  # issue_actions.BRANCH: the implementer's branch is jingles/issue-<n>.
+  issue-branch:
+    allow: request.body.branch == "jingles/issue-" + string(subject.number)
+
+  # issue_actions._apply_impl: a draft PR from jingles/issue-<n> into the default
+  # branch whose body says it fixes the issue, only while the issue is open and
+  # still assigned to me.
+  issue-draft:
+    fetch:
+      issue:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}"
+      repo:
+        rest: "GET /repos/{subject.repo}"
+    allow: >
+      request.body.all(k, k in ["title", "body", "head", "base", "draft"]) &&
+      request.body.draft == true &&
+      request.body.head == "jingles/issue-" + string(subject.number) &&
+      request.body.base == repo.default_branch &&
+      request.body.body.matches('(?m)^Fixes #' + string(subject.number) + '\\s*$') &&
+      issue.state == "open" && issue.assignees.exists(a, a.login.lowerAscii() == me.lowerAscii())
