@@ -14,7 +14,7 @@ dependencies = [
     "httpx>=0.27",
     "kubernetes>=31",
     "slack-bolt>=1.21",
-    "fastapi>=0.115",
+    "fastapi>=0.115,<0.165.1",  # 0.165.1 breaks its ASGI telemetry
     "uvicorn>=0.32",
     "tzdata",  # zoneinfo data for slim images
 ]
