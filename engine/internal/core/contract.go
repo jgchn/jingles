@@ -92,6 +92,10 @@ type RunContext struct {
 	Grant string `json:"grant"`
 	// Posting is the subject's posting mode, manual or auto.
 	Posting string `json:"posting"`
+	// Config is config.yaml's settings as CEL's config sees them (no grants,
+	// actions, or scopes), with every default filled in and durations in seconds,
+	// so a script reads its settings here rather than parsing config.yaml.
+	Config map[string]any `json:"config,omitempty"`
 	// Earlier lists the audit entries of an earlier run on this head that a crash cut
 	// short, so a rerun knows what is already done.
 	Earlier []AuditEntry `json:"earlier,omitempty"`

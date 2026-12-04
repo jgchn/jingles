@@ -35,22 +35,15 @@ def load_script(name: str) -> ModuleType:
     return module
 
 
-def config_yaml(**sections: str) -> str:
-    """A config.yaml like the engine's: settings the scripts read, and policy they skip."""
-    extra = "".join(f"{k}:\n{v}" for k, v in sections.items())
-    return f"""owner: {OWNER}   # the owner
-repos:
-  - {REPO}
-  - inference-sim/accuracy-dashboard
-llm:
-  base_url: https://litellm.example.internal
-{extra}
-scopes:
-  when-green:
-    allow: >
-      config.review.approve && pr.author.login != me &&
-      ci.state in ["success", "none"]
-"""
+def config(**sections: dict[str, Any]) -> dict[str, Any]:
+    """The run context's config, as the engine writes it (config.yaml's settings), with only
+    what a test sets: the scripts fall back to the engine's defaults for the rest."""
+    return {
+        "owner": OWNER,
+        "repos": [REPO, "inference-sim/accuracy-dashboard"],
+        "llm": {"base_url": "https://litellm.example.internal"},
+        **sections,
+    }
 
 
 # --- api-proxy ---------------------------------------------------------------------------
@@ -367,10 +360,10 @@ class Run:
     def __post_init__(self) -> None:
         self.mirror = Mirror(self.tmp / "mirror")
         self._servers = [_Server(self.proxy.handle, True), _Server(self.llm.handle, False)]
-        self.config(config_yaml())
+        self.settings = config()
 
-    def config(self, text: str) -> None:
-        (self.tmp / "config.yaml").write_text(text)
+    def config(self, settings: dict[str, Any]) -> None:
+        self.settings = settings
 
     def environ(self) -> dict[str, str]:
         ctx = {
@@ -380,6 +373,7 @@ class Run:
             "kind": "pr",
             "trigger": "first_sight",
             "posting": "auto",
+            "config": self.settings,
         }
         (self.tmp / "run-context.json").write_text(json.dumps(ctx))
         token = self.tmp / "token"
@@ -395,7 +389,6 @@ class Run:
             "JINGLES_PROXY_URL": self._servers[0].url,
             "JINGLES_MIRROR": str(self.mirror.path),
             "JINGLES_AGENTS_DIR": str(AGENTS_DIR),
-            "JINGLES_CONFIG": str(self.tmp / "config.yaml"),
             "ANTHROPIC_BASE_URL": self._servers[1].url,
             "ANTHROPIC_AUTH_TOKEN": "jingles-sidecar",
             "ANTHROPIC_MODEL": "claude-test",

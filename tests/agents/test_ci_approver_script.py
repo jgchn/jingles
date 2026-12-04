@@ -5,7 +5,7 @@ against fake api-proxy and LLM servers and a real git repo as the mirror."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from script_fakes import OWNER, REPO, Run, config_yaml, load_script, pr_json
+from script_fakes import OWNER, REPO, Run, config, load_script, pr_json
 
 cia = load_script("ci_approver.py")
 
@@ -15,7 +15,7 @@ LOOK = (
     'Reads env.\n{"approve": false, "reason": "A test reads GITHUB_TOKEN.", '
     '"concerns": ["route_test.go:3: os.Getenv(\\"GITHUB_TOKEN\\")"]}'
 )
-AUTO = config_yaml(ci_approver="  mode: auto\n")
+AUTO = config(ci_approver={"mode": "auto"})
 
 
 def held(run_id: int, name: str, workflow_id: int | None = None, **fields):
@@ -167,7 +167,7 @@ def test_what_a_person_must_see_escalates_without_the_model(run, files, reason):
 
 
 def test_a_diff_too_long_to_judge_escalates(run):
-    run.config(config_yaml(ci_approver="  max_diff_chars: 100\n"))
+    run.config(config(ci_approver={"max_diff_chars": 100}))
     publish(run, {"route.go": ROUTER + "// " + "x" * 120 + "\n"})
 
     _, rec = decide(run)
@@ -194,7 +194,7 @@ def test_a_new_account_with_no_contributions_escalates(run):
 
 
 def test_min_account_age_comes_from_config(run):
-    run.config(config_yaml(ci_approver="  min_account_age: 48h\n"))
+    run.config(config(ci_approver={"min_account_age": 48 * 3600}))  # seconds
     run.proxy.accounts["alice"] = _created(3)
     publish(run, {"route.go": ROUTER.replace("return n", "return 3")}, author_association="NONE")
     assert decide(run, SAFE)[1]["decided_by"] == "llm"
@@ -293,7 +293,7 @@ def test_a_new_push_is_judged_on_what_changed_since_the_approval(run):
     run.mirror.git("checkout", "-q", "pr-7")
     head = run.mirror.commit({"route_test.go": "package sim\n\n// covers Route\n"}, "Add a test")
     run.mirror.git("checkout", "-q", "main")
-    run.config(config_yaml())
+    run.config(config())
     publish(run, sha=head, runs=[held(51, "CI")])
 
     decide(run, SAFE)
@@ -450,8 +450,8 @@ def test_parse_reply_reads_the_last_line():
     assert cia.parse_reply('{"approve": true, "reason": "ok", "concerns": "x"}') is None
 
 
-def test_settings_load_from_the_example_config():
-    s = cia.load_settings(cia.Path(__file__).resolve().parents[2] / "config.example.yaml")
+def test_settings_default_as_the_engine_does():
+    s = cia.load_settings(config())
     assert (s.owner, s.mode, s.max_diff_chars, s.min_account_age) == (
         OWNER,
         "suggest",
@@ -461,19 +461,9 @@ def test_settings_load_from_the_example_config():
     assert s.ci_paths == cia.Settings(owner=OWNER).ci_paths and s.inert_paths == ("**/*.md",)
 
 
-@pytest.mark.parametrize(
-    ("value", "want"),
-    [
-        ("30d", timedelta(days=30)),
-        ("720h", timedelta(days=30)),
-        ("1h30m", timedelta(minutes=90)),
-        (90, timedelta(seconds=90)),
-    ],
-)
-def test_durations(value, want):
-    assert cia.parse_duration(value) == want
-
-
-def test_a_bad_duration_is_an_error():
-    with pytest.raises(cia.ScriptError, match="invalid duration"):
-        cia.parse_duration("a month")
+def test_min_account_age_is_seconds():
+    assert cia.load_settings(config(ci_approver={"min_account_age": 90})).min_account_age == (
+        timedelta(seconds=90)
+    )
+    with pytest.raises(cia.ScriptError, match="must be seconds"):
+        cia.load_settings(config(ci_approver={"min_account_age": "30d"}))

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -215,6 +216,18 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	}
 	if _, ok := cfg.Values()["agents"]; ok {
 		t.Error("Values should leave out grants")
+	}
+	// JSON readers get the same keys, durations in seconds, and Values unchanged.
+	js := cfg.JSONValues()
+	b, err := json.Marshal(js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ci := js["ci_approver"].(map[string]any); ci["min_account_age"] != float64(30*24*3600) || !strings.Contains(string(b), `"owner":"jgchn"`) {
+		t.Errorf("JSONValues ci_approver = %v", ci)
+	}
+	if v, _ := cfg.Lookup("ci_approver.min_account_age"); v != 30*24*time.Hour {
+		t.Errorf("JSONValues changed Values: %T", v)
 	}
 	t.Setenv("SLACK_WEBHOOK_URL", "https://example.com/x")
 	if _, err := cfg.SlackWebhookURL(); err == nil || strings.Contains(err.Error(), "example.com") {

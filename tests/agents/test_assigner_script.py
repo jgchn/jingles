@@ -8,7 +8,7 @@ from script_fakes import (
     OWNER,
     REPO,
     Run,
-    config_yaml,
+    config,
     discussion,
     load_script,
     pr_json,
@@ -178,7 +178,7 @@ def test_a_sensitive_path_assigns(run):
 
 
 def test_sensitive_paths_come_from_config(run):
-    run.config(config_yaml(assigner='  sensitive_paths: ["docs/**"]\n'))
+    run.config(config(assigner={"sensitive_paths": ["docs/**"]}))
     publish(run, {"docs/a.md": "x\n"})
     assert "sensitive paths (docs/a.md)" in decide(run)[1]["reason"]
 
@@ -362,7 +362,7 @@ def test_a_pr_that_requested_me_before_is_no_candidate(run):
 
 
 def test_team_requests_count_only_with_include_team_requests(run):
-    run.config(config_yaml(review="  include_team_requests: false\n"))
+    run.config(config(review={"include_team_requests": False}))
     run.proxy.teams = ["inference-sim/sim"]
     publish(run, body="@jgchn", requested_teams=[{"slug": "sim"}])
     assert decide(run)[0].startswith("ASSIGNER: ASSIGN")
@@ -436,7 +436,7 @@ def test_the_script_runs_on_the_standard_library_alone(run):
 
 
 def test_no_decision_exits_nonzero_with_the_reason(run):
-    run.config("repos: [a/b]\n")  # no owner
+    run.config({"repos": ["a/b"]})  # no owner
 
     out = run.subprocess("assigner.py")
 
@@ -508,10 +508,15 @@ def test_marked_bodies_are_mine_and_end_in_a_marker():
     assert not asg.is_agent_text(f"{marker}\nthen my own words", OWNER, OWNER)
 
 
-def test_settings_load_from_the_example_config():
-    s = asg.load_settings(asg.Path(__file__).resolve().parents[2] / "config.example.yaml")
+def test_settings_default_as_the_engine_does():
+    s = asg.load_settings(config())
     assert (s.owner, s.include_team_requests, s.max_diff_chars) == (OWNER, True, 20000)
     assert s.sensitive_paths == (".github/workflows/**", "Makefile", "go.mod", "Dockerfile")
+
+
+def test_a_setting_of_the_wrong_type_is_an_error():
+    with pytest.raises(asg.ScriptError, match="max_diff_chars must be a int"):
+        asg.load_settings(config(assigner={"max_diff_chars": "lots"}))
 
 
 def test_the_criteria_are_the_agent_files_body():

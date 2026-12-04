@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -81,6 +83,16 @@ func scriptProxy(t *testing.T, st *store.Store, agent string, subject core.Subje
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
+// engineConfig is a config.yaml with every setting at the engine's default.
+func engineConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte("owner: jgchn\nrepos: [" + repo + "]\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 // runPython runs code under the image's way of running scripts (-I -S: no site,
 // no environment paths) with a run's environment, and returns its stdout.
 func runPython(t *testing.T, srv *httptest.Server, subject core.SubjectKey, args ...string) string {
@@ -93,11 +105,11 @@ func runPython(t *testing.T, srv *httptest.Server, subject core.SubjectKey, args
 		}
 		return p
 	}
-	ctxFile := write("context.json", `{"kind": "pr", "subject": {"Repo": "`+subject.Repo+`", "Number": `+itoa(subject.Number)+`}}`)
+	ctx, _ := json.Marshal(core.RunContext{Kind: core.KindPR, Subject: subject, Config: engineConfig(t).JSONValues()})
+	ctxFile := write("context.json", string(ctx))
 	cmd := exec.Command("python3", append([]string{"-I", "-S"}, args...)...)
 	cmd.Env = []string{
 		"JINGLES_RUN_CONTEXT=" + ctxFile, "JINGLES_MIRROR=" + dir,
-		"JINGLES_CONFIG=" + write("config.yaml", "owner: jgchn\nrepos:\n  - "+repo+"\n"),
 		"JINGLES_RUN_TOKEN_FILE=" + write("token", "run-token"), "JINGLES_PROXY_URL=" + srv.URL,
 		"JINGLES_AGENTS_DIR=" + agentsDir,
 	}
@@ -161,4 +173,43 @@ func TestScriptsReadImportedState(t *testing.T) {
 	if want := `{"approved_by": "me", "head": "` + headE + `"}`; got != want {
 		t.Errorf("CI approver's earlier approval: %s, want %s", got, want)
 	}
+}
+
+// The scripts read their settings from the context the engine writes, and see the
+// engine's defaults there: nothing to parse, and nothing to drift.
+func TestScriptsReadTheEnginesSettings(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	show := "import importlib.util, json, os, sys\n" +
+		"spec = importlib.util.spec_from_file_location(sys.argv[1], sys.argv[2])\n" +
+		"m = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m; spec.loader.exec_module(m)\n" +
+		"s = m.load_settings(m.run_env(dict(os.environ)).config)\n" +
+		"print(json.dumps({k: str(v) for k, v in vars(s).items()}, sort_keys=True))"
+	cfg := engineConfig(t)
+	got := runPython(t, srv, pr(10), "-c", show, "assigner", filepath.Join(agentsDir, "assigner.py"))
+	want, _ := json.Marshal(map[string]string{
+		"owner": "jgchn", "repos": "('" + repo + "',)", "include_team_requests": "True",
+		"max_diff_chars":  itoa(cfg.Assigner.MaxDiffChars),
+		"sensitive_paths": "('" + strings.Join(cfg.Assigner.SensitivePaths, "', '") + "')",
+	})
+	if !jsonEqual(got, string(want)) {
+		t.Errorf("assigner settings = %s\nwant %s", got, want)
+	}
+	got = runPython(t, srv, pr(10), "-c", show, "ci_approver", filepath.Join(agentsDir, "ci_approver.py"))
+	var ci map[string]string
+	if err := json.Unmarshal([]byte(got), &ci); err != nil {
+		t.Fatal(err)
+	}
+	if ci["mode"] != cfg.CIApprover.Mode || ci["min_account_age"] != "30 days, 0:00:00" ||
+		ci["max_diff_chars"] != itoa(cfg.CIApprover.MaxDiffChars) {
+		t.Errorf("CI approver settings = %v", ci)
+	}
+}
+
+func jsonEqual(a, b string) bool {
+	var x, y any
+	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
 }

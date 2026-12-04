@@ -13,6 +13,30 @@ import (
 // durations.
 func (c *Config) Values() map[string]any { return c.values }
 
+// JSONValues is Values for JSON readers, such as a run's context: the same keys,
+// with durations in seconds, which JSON has no type for.
+func (c *Config) JSONValues() map[string]any { return jsonDurations(c.values).(map[string]any) }
+
+func jsonDurations(v any) any {
+	switch x := v.(type) {
+	case time.Duration:
+		return x.Seconds()
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = jsonDurations(e)
+		}
+		return m
+	case []any:
+		l := make([]any, len(x))
+		for i, e := range x {
+			l[i] = jsonDurations(e)
+		}
+		return l
+	}
+	return v
+}
+
 // policySections are left out of Values: they are policy, not settings.
 var policySections = []string{"agents", "actions", "scopes"}
 

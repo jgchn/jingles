@@ -35,7 +35,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -96,13 +96,6 @@ class LLMError(Exception):
     """The model call failed: transport, a non-2xx answer, or an empty completion."""
 
 
-class YAMLError(ScriptError):
-    """config.yaml uses YAML this reader does not take, where it reads."""
-
-    def __init__(self, line: int, message: str) -> None:
-        super().__init__(f"config.yaml line {line}: {message}")
-
-
 # --- the run and its settings ------------------------------------------------------------
 
 
@@ -112,7 +105,7 @@ class RunEnv:
     number: int
     mirror: Path
     agents_dir: Path
-    config_path: Path
+    config: dict[str, Any]  # config.yaml's settings as the engine loaded them
 
 
 def run_env(environ: dict[str, str]) -> RunEnv:
@@ -129,12 +122,15 @@ def run_env(environ: dict[str, str]) -> RunEnv:
         raise ScriptError(f"the run context names no PR: {subject!r}")
     if ctx.get("kind") != "pr":
         raise ScriptError(f"the CI approver handles PRs, not {ctx.get('kind')!r}")
+    config = ctx.get("config")
+    if not isinstance(config, dict):
+        raise ScriptError("the run context has no config")
     return RunEnv(
         repo=repo,
         number=number,
         mirror=Path(_require(environ, "JINGLES_MIRROR")),
         agents_dir=Path(environ.get("JINGLES_AGENTS_DIR") or "/etc/jingles-agents"),
-        config_path=Path(environ.get("JINGLES_CONFIG") or "/etc/jingles/config.yaml"),
+        config=config,
     )
 
 
@@ -147,7 +143,7 @@ def _require(environ: dict[str, str], name: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    """What the CI approver reads from config.yaml, with the engine's defaults."""
+    """What the CI approver reads from the run context's config, as CEL's config sees it."""
 
     owner: str
     mode: str = "suggest"  # suggest | auto
@@ -167,260 +163,50 @@ class Settings:
         return login.lower() == self.owner.lower()
 
 
-def load_settings(path: Path) -> Settings:
-    try:
-        text = path.read_text()
-    except OSError as e:
-        raise ScriptError(f"cannot read {path}: {e}") from e
-    doc = read_yaml_sections(text, {"owner", "ci_approver"})
+def load_settings(doc: dict[str, Any]) -> Settings:
     owner = setting(doc, "owner", str, "")
     if not owner:
-        raise ScriptError(f"{path} needs owner")
+        raise ScriptError("the run context's config needs owner")
     d = Settings(owner=owner)
     mode = setting(doc, "ci_approver.mode", str, d.mode)
     if mode not in ("suggest", "auto"):
-        raise ScriptError("config.yaml ci_approver.mode must be suggest or auto")
+        raise ScriptError("config ci_approver.mode must be suggest or auto")
 
     def paths(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(_strings(setting(doc, f"ci_approver.{key}", list, list(default)), key))
 
     section = doc.get("ci_approver")
     age = section.get("min_account_age") if isinstance(section, dict) else None
+    if age is not None and type(age) not in (int, float):
+        raise ScriptError(f"config ci_approver.min_account_age must be seconds, got {age!r}")
     return Settings(
         owner=owner,
         mode=mode,
         max_diff_chars=setting(doc, "ci_approver.max_diff_chars", int, d.max_diff_chars),
-        min_account_age=d.min_account_age if age is None else parse_duration(age),
+        min_account_age=d.min_account_age if age is None else timedelta(seconds=age),
         ci_paths=paths("ci_paths", d.ci_paths),
         dependency_paths=paths("dependency_paths", d.dependency_paths),
         inert_paths=paths("inert_paths", d.inert_paths),
     )
 
 
-_SHORT_DURATION = re.compile(r"^(\d+)([smhd])$")
-_GO_DURATION = re.compile(r"(\d+(?:\.\d+)?)(h|m|s)")
-
-
-def parse_duration(value: Any) -> timedelta:
-    """The forms config.yaml's durations take: 30d, 48h, 1h30m, or seconds."""
-    if type(value) is int:
-        return timedelta(seconds=value)
-    s = str(value)
-    if m := _SHORT_DURATION.match(s):
-        unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m[2]]
-        return timedelta(**{unit: int(m[1])})
-    parts = _GO_DURATION.findall(s)
-    if not parts or "".join(n + u for n, u in parts) != s:
-        raise ScriptError(f"config.yaml: invalid duration {s!r}; use for example 30d or 720h")
-    unit = {"h": "hours", "m": "minutes", "s": "seconds"}
-    return sum((timedelta(**{unit[u]: float(n)}) for n, u in parts), timedelta())
-
-
 def setting(doc: dict[str, Any], key: str, kind: type, default: Any) -> Any:
-    """doc's value at a dotted key, default when absent or null; the wrong type is an error."""
+    """The config's value at a dotted key, default when absent or null (only in tests: the
+    engine fills in every default); the wrong type is an error."""
     cur: Any = doc
     for part in key.split("."):
         if not isinstance(cur, dict) or cur.get(part) is None:
             return default
         cur = cur[part]
     if type(cur) is not kind:
-        raise ScriptError(f"config.yaml {key} must be a {kind.__name__}, got {cur!r}")
+        raise ScriptError(f"config {key} must be a {kind.__name__}, got {cur!r}")
     return cur
 
 
 def _strings(values: list[Any], key: str) -> list[str]:
     if not all(isinstance(v, str) for v in values):
-        raise ScriptError(f"config.yaml {key} must be a list of strings")
+        raise ScriptError(f"config {key} must be a list of strings")
     return values
-
-
-# --- a reader for the simple YAML of config.yaml's settings ------------------------------
-#
-# The standard library has no YAML. The sections the script reads are block mappings of
-# scalars and lists of scalars, so this reads exactly that and refuses anything else in
-# them (anchors, block scalars, flow mappings) instead of guessing. Other top-level
-# sections are skipped unread, so grants and scopes may use any YAML.
-
-_INT = re.compile(r"^[-+]?[0-9][0-9_]*$")
-
-
-def read_yaml_sections(text: str, wanted: Collection[str]) -> dict[str, Any]:
-    lines = _yaml_lines(text)
-    out: dict[str, Any] = {}
-    i = 0
-    while i < len(lines):
-        no, indent, body = lines[i]
-        j = i + 1
-        while j < len(lines) and (lines[j][1] > 0 or _is_item(lines[j][2])):
-            j += 1
-        if indent == 0 and not _is_item(body):
-            try:
-                key, rest = _split_key(body, no)
-            except YAMLError:
-                key, rest = "", ""  # not a section this reads
-            if key in wanted:
-                if key in out:
-                    raise YAMLError(no, f"{key} appears twice")
-                out[key] = _value(rest, lines, i + 1, j, no)
-        i = j
-    return out
-
-
-def _yaml_lines(text: str) -> list[tuple[int, int, str]]:
-    """(line number, indent, text) of each line that is not blank or only a comment."""
-    out = []
-    for no, raw in enumerate(text.splitlines(), 1):
-        body = raw.rstrip()
-        stripped = body.lstrip(" ")
-        if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
-            continue
-        out.append((no, len(body) - len(stripped), stripped))
-    return out
-
-
-def _is_item(body: str) -> bool:
-    return body == "-" or body.startswith("- ")
-
-
-def _split_key(body: str, no: int) -> tuple[str, str]:
-    m = re.match(r"^([A-Za-z_][\w.-]*):(?:\s+(.*))?$", body)
-    if not m:
-        raise YAMLError(no, f"expected `key: value`, got {body!r}")
-    return m[1], (m[2] or "").strip()
-
-
-def _value(rest: str, lines: list[tuple[int, int, str]], start: int, end: int, no: int) -> Any:
-    if rest and not rest.startswith("#"):
-        if start < end:
-            raise YAMLError(lines[start][0], "a key has both a value and a nested block")
-        return _scalar(rest, no)
-    if start == end:
-        return None
-    if _is_item(lines[start][2]):
-        return _sequence(lines, start, end)
-    return _mapping(lines, start, end)
-
-
-def _mapping(lines: list[tuple[int, int, str]], start: int, end: int) -> dict[str, Any]:
-    indent = lines[start][1]
-    out: dict[str, Any] = {}
-    i = start
-    while i < end:
-        no, ind, body = lines[i]
-        if ind != indent or _is_item(body):
-            raise YAMLError(no, "unexpected indentation")
-        key, rest = _split_key(body, no)
-        j = i + 1
-        while j < end and (
-            lines[j][1] > indent or (lines[j][1] == indent and _is_item(lines[j][2]))
-        ):
-            j += 1
-        if key in out:
-            raise YAMLError(no, f"{key} appears twice")
-        out[key] = _value(rest, lines, i + 1, j, no)
-        i = j
-    return out
-
-
-def _sequence(lines: list[tuple[int, int, str]], start: int, end: int) -> list[Any]:
-    indent = lines[start][1]
-    out = []
-    for no, ind, body in lines[start:end]:
-        if ind != indent or not _is_item(body):
-            raise YAMLError(no, "only lists of plain values are supported here")
-        out.append(_scalar(body[1:].strip(), no))
-    return out
-
-
-def _scalar(text: str, no: int) -> Any:
-    s = text.strip()
-    if not s or s.startswith("#"):
-        return None
-    if s[0] in "\"'":
-        value, end = _quoted(s, 0, no)
-    elif s[0] == "[":
-        value, end = _flow_list(s, no)
-    elif s.startswith("{}"):
-        value, end = {}, 2
-    elif s[0] in "{|>&*!%@`":
-        raise YAMLError(no, f"YAML starting with {s[0]!r} is not supported here")
-    else:
-        return _plain(_cut_comment(s), no)
-    rest = s[end:]
-    if rest.strip() and not re.match(r"^\s+#", rest):
-        raise YAMLError(no, f"unexpected text after a value: {rest.strip()!r}")
-    return value
-
-
-def _cut_comment(s: str) -> str:
-    m = re.search(r"\s#", s)
-    return (s[: m.start()] if m else s).strip()
-
-
-def _plain(s: str, no: int) -> Any:
-    if ": " in s or s.endswith(":"):
-        raise YAMLError(no, f"mappings inside values are not supported here: {s!r}")
-    if s in ("true", "True", "TRUE"):
-        return True
-    if s in ("false", "False", "FALSE"):
-        return False
-    if s in ("null", "Null", "NULL", "~"):
-        return None
-    if _INT.match(s):
-        return int(s.replace("_", ""))
-    return s
-
-
-def _quoted(s: str, start: int, no: int) -> tuple[str, int]:
-    """The quoted string at s[start], and the index after its closing quote."""
-    quote = s[start]
-    i = start + 1
-    while i < len(s):
-        if quote == '"' and s[i] == "\\":
-            i += 2
-            continue
-        if s[i] == quote:
-            if quote == "'" and s[i + 1 : i + 2] == "'":
-                i += 2
-                continue
-            raw = s[start + 1 : i]
-            if quote == "'":
-                return raw.replace("''", "'"), i + 1
-            try:
-                return json.loads(f'"{raw}"'), i + 1
-            except ValueError as e:
-                raise YAMLError(no, f"unsupported escape in {s[start : i + 1]}") from e
-        i += 1
-    raise YAMLError(no, "unterminated quoted string")
-
-
-def _flow_list(s: str, no: int) -> tuple[list[Any], int]:
-    out: list[Any] = []
-    i = 1
-    while True:
-        while i < len(s) and s[i] == " ":
-            i += 1
-        if i >= len(s):
-            raise YAMLError(no, "unterminated [ list")
-        if s[i] == "]" and not out:
-            return out, i + 1
-        if s[i] in "\"'":
-            item, i = _quoted(s, i, no)
-        else:
-            m = re.match(r"[^,\]\[{}]*", s[i:])
-            raw = m[0].strip() if m else ""
-            if not raw or s[i + len(m[0]) : i + len(m[0]) + 1] in ("[", "{"):
-                raise YAMLError(no, "only lists of plain values are supported here")
-            item, i = _plain(raw, no), i + len(m[0])
-        out.append(item)
-        while i < len(s) and s[i] == " ":
-            i += 1
-        if i < len(s) and s[i] == ",":
-            i += 1
-        elif i < len(s) and s[i] == "]":
-            return out, i + 1
-        else:
-            raise YAMLError(no, "expected , or ] in a list")
 
 
 # --- api-proxy and the model -------------------------------------------------------------
@@ -1210,7 +996,7 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     """Decide the run's PR head and return the result line."""
     now = now or datetime.now(UTC)
     env = run_env(environ)
-    s = load_settings(env.config_path)
+    s = load_settings(env.config)
     proxy = Proxy.from_environ(environ)
     github = GitHub(proxy, env.repo, env.number)
     pr = github.pr()
