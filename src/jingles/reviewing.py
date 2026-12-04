@@ -209,6 +209,8 @@ def _blocks_approval(
     """Why the PR as GitHub has it now can't be approved, or None."""
     if cfg.is_mine(pr.author):
         return "GitHub refuses approving your own PR"
+    if pr.held_runs:
+        return "CI is waiting for a maintainer to approve its runs"
     if checks_state(pr.checks, cfg.review.ignore_checks) not in (None, "success"):
         return "CI isn't green"
     if pr.mergeable != "MERGEABLE":

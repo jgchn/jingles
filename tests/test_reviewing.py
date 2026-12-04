@@ -16,6 +16,7 @@ from jingles.jobs import REVIEW_CONTEXT_FILE
 from jingles.types import (
     CheckRun,
     DraftStatus,
+    HeldRun,
     Outcome,
     PRActivity,
     ReviewPayload,
@@ -222,6 +223,13 @@ def _setting(cfg: Config, **kw) -> Config:
             Outcome.READY,
             "auto",
             {"checks": (CheckRun("ci", "completed", "failure"),)},
+            {},
+        ),
+        (
+            "CI awaiting approval",
+            Outcome.READY,
+            "auto",
+            {"checks": (), "held_runs": (HeldRun(9, "CI", ".github/workflows/ci.yml"),)},
             {},
         ),
         ("conflict", Outcome.READY, "auto", {"mergeable": "CONFLICTING"}, {}),
