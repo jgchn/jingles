@@ -506,6 +506,9 @@ function enhanceSelect(doc, select) {
     " ": () => pick(active),
     Escape: () => close(true),
   };
+  // Safari and Firefox on macOS don't focus a clicked button, so without this the mousedown
+  // would blur the open menu (closing it) and the click would open it again.
+  btn.addEventListener("mousedown", (e) => e.preventDefault());
   btn.addEventListener("click", () => (menu.hidden ? open() : close(true)));
   btn.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -846,9 +849,9 @@ function start(doc) {
     pill.dataset.state = state;
     pill.querySelector(".live-text").textContent = text;
     pill.hidden = false;
-    // A token is offered only once GitHub's free limit has paused updates, where the reason
-    // is in view; with one saved, the button removes it.
-    if (toggle && form) toggle.hidden = !(token || state === "waiting" || !form.hidden);
+    // A token is offered only once GitHub's free limit has paused updates, or after GitHub
+    // rejected one, where the reason is in view; with one saved, the button removes it.
+    if (toggle && form) toggle.hidden = !(token || tokenRejected || state === "waiting" || !form.hidden);
   }
 
   async function poll() {
