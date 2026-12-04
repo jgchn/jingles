@@ -13,9 +13,10 @@ from jingles import db
 from jingles.chime.llm import LLMClient, LLMError
 from jingles.config import Config, load_config
 from jingles.db import PRRecord
-from jingles.github import ends_with_line
+from jingles.github import GitHubError, ends_with_line
 from jingles.types import (
     AlertKind,
+    Discussion,
     DraftComment,
     IssueComment,
     IssueSnapshot,
@@ -154,6 +155,13 @@ class FakeGitHub:
     replies: list[tuple[str, int, int | None, str]] = field(default_factory=list)
     ci_logs: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     reruns: list[tuple[str, str]] = field(default_factory=list)
+    # Assigner reads and its one write.
+    commit_logins: dict[str, str] = field(default_factory=dict)  # sha -> login ("" unlinked)
+    discussions: dict[tuple[str, int], Discussion] = field(default_factory=dict)
+    xrefs: dict[tuple[str, int], list[tuple[str, int]]] = field(default_factory=dict)
+    reviewed: dict[str, set[int]] = field(default_factory=dict)
+    review_requests: list[tuple[str, int, str]] = field(default_factory=list)
+    request_error: GitHubError | None = None
 
     def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
         self.prs[(pr.repo, pr.number)] = pr
@@ -250,6 +258,32 @@ class FakeGitHub:
     def rerun_failed_jobs(self, repo: str, head_sha: str) -> int:
         self.reruns.append((repo, head_sha))
         return 1
+
+    def request_review(self, repo: str, number: int, login: str) -> None:
+        if self.request_error:
+            raise self.request_error
+        self.review_requests.append((repo, number, login))
+        pr = self.prs[(repo, number)]
+        self.prs[(repo, number)] = replace(pr, requested_reviewers=(*pr.requested_reviewers, login))
+
+    def commit_login(self, repo: str, sha: str) -> str | None:
+        self.calls.append(f"commit_login {sha[:7]}")
+        return self.commit_logins.get(sha, "")  # GitHub has it; "" means no linked account
+
+    def get_discussion(self, repo: str, number: int) -> Discussion:
+        self.calls.append(f"get_discussion {repo}#{number}")
+        if (repo, number) in self.discussions:
+            return self.discussions[(repo, number)]
+        if (repo, number) in self.prs:
+            return Discussion(repo, number, True, self.prs[(repo, number)].author)
+        raise GitHubError(f"no {repo}#{number}", 404)
+
+    def cross_references(self, repo: str, number: int) -> list[tuple[str, int]]:
+        return list(self.xrefs.get((repo, number), []))
+
+    def reviewed_prs(self, repo: str, login: str) -> set[int]:
+        self.calls.append(f"reviewed_prs {repo}")
+        return set(self.reviewed.get(repo, set()))
 
 
 @dataclass

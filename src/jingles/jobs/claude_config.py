@@ -34,7 +34,8 @@ AGENT_KINDS = {"pr-reviewer": RunKind.REVIEWER, "pr-fixer": RunKind.FIXER}
 AGENTS = tuple(AGENT_KINDS)
 CLAUDE_MD = "CLAUDE.md"
 CLUSTER_PROMPT = "cluster-prompt.md"
-FILES = (*(f"{a}.md" for a in AGENTS), CLAUDE_MD, CLUSTER_PROMPT)
+ASSIGNER_CRITERIA = "pr-assigner.md"  # the assigner's criteria (DESIGN.md 4.7), no frontmatter
+FILES = (*(f"{a}.md" for a in AGENTS), CLAUDE_MD, CLUSTER_PROMPT, ASSIGNER_CRITERIA)
 FRONTMATTER_KEYS = frozenset({"name", "description", "tools", "model"})
 CURRENT = "current"
 VERSIONS_KEPT = 5
@@ -84,12 +85,13 @@ def _frontmatter(text: str) -> dict:
 def validate(version: Path) -> None:
     """Raise ConfigError unless version holds a usable config. Agent frontmatter may set
     only FRONTMATTER_KEYS: hooks, mcpServers, permissionMode and the like would let a
-    config commit run commands or widen permissions. CLAUDE.md and the agent files may not
-    hold a line starting with `@` (an import, which would read files outside the config)."""
+    config commit run commands or widen permissions. CLAUDE.md, the agent files, and the
+    assigner criteria may not hold a line starting with `@` (an import, which would read
+    files outside the config)."""
     for name in FILES:
         if not (version / name).is_file():
             raise ConfigError(f"{name} is missing")
-    for name in (CLAUDE_MD, *(f"{a}.md" for a in AGENTS)):
+    for name in (CLAUDE_MD, *(f"{a}.md" for a in AGENTS), ASSIGNER_CRITERIA):
         text = (version / name).read_text()
         if m := _IMPORT.search(text):
             line = text.count("\n", 0, m.start()) + 1

@@ -15,6 +15,7 @@ import httpx
 
 from jingles.types import (
     CheckRun,
+    Discussion,
     DraftComment,
     IssueComment,
     IssueSnapshot,
@@ -354,6 +355,52 @@ class GitHubClient:
             for r in runs
             if r.get("conclusion") in _FAILED or (unfinished and r.get("status") != "completed")
         ]
+
+    def request_review(self, repo: str, number: int, login: str) -> None:
+        url = self._url(f"/repos/{repo}/pulls/{number}/requested_reviewers")
+        _raise_for_status(self._send("POST", url, json={"reviewers": [login]}))
+
+    def commit_login(self, repo: str, sha: str) -> str | None:
+        try:
+            commit, _ = self._get(f"/repos/{repo}/commits/{sha}")
+        except GitHubError as e:
+            if e.status in (404, 422):  # not on GitHub (any more)
+                return None
+            raise
+        return (commit.get("author") or {}).get("login") or ""
+
+    def get_discussion(self, repo: str, number: int) -> Discussion:
+        issue, _ = self._get(f"/repos/{repo}/issues/{number}")
+        is_pr = "pull_request" in issue
+        paths = [f"/repos/{repo}/issues/{number}/comments"]
+        if is_pr:
+            paths += [f"/repos/{repo}/pulls/{number}/{kind}" for kind in ("reviews", "comments")]
+        participants = {
+            _author(c) for path in paths for c in self._paginate(path, {"per_page": 100})
+        }
+        return Discussion(
+            repo=repo,
+            number=number,
+            is_pr=is_pr,
+            author=_author(issue),
+            assignees=tuple(_login(u) for u in issue.get("assignees") or ()),
+            participants=tuple(sorted(participants)),
+        )
+
+    def cross_references(self, repo: str, number: int) -> list[tuple[str, int]]:
+        timeline = self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100})
+        refs = []
+        for e in timeline:
+            if e.get("event") != "cross-referenced":
+                continue
+            if source := (e.get("source") or {}).get("issue"):
+                full = (source.get("repository") or {}).get("full_name") or repo
+                refs.append((full, source["number"]))
+        return refs
+
+    def reviewed_prs(self, repo: str, login: str) -> set[int]:
+        params = {"q": f"repo:{repo} is:pr reviewed-by:{login}", "per_page": 100}
+        return {i["number"] for i in self._paginate("/search/issues", params, items_key="items")}
 
     def close(self) -> None:
         if self._owns_http:

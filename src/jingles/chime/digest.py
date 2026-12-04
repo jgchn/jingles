@@ -1,7 +1,8 @@
 """Daily digest (owner: chime). DESIGN.md 5.2; v0 has no team message section.
 
 A status line (paused or running, active and queued runs, today's spend), then
-sections: Needs your review (review_requested_ever, not mine, open), Your PRs (mine,
+sections: Needs your review (review_requested_ever, not mine, open; a PR the assigner
+requested me on says so, with its reason, DESIGN.md 4.7), Your PRs (mine,
 open), New PRs since the window start (created_at >= since, neither of the above), New
 issues (db.list_issues_created_since), Gone quiet (DORMANT), and Drafts waiting on
 GitHub (live drafts, linked to their PRs; "waiting" when my own pending review is in the
@@ -202,7 +203,10 @@ class _Ctx:
         tail = f"@{pr.author}, {_age(pr.created_at, self.now)} old"
         if pr.requested_via and "/" in pr.requested_via:
             tail += f", via team @{pr.requested_via}"
-        return _bullet(*parts, _esc(tail) + ".")
+        parts.append(_esc(tail) + ".")
+        if assigned := db.requested_assignment(self.conn, pr.repo, pr.number):
+            parts.append(_esc(f"Self-assigned: {assigned.reason}"))
+        return _bullet(*parts)
 
     def mine_line(self, pr: PRRecord) -> str:
         parts = [self.pr_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]

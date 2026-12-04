@@ -33,7 +33,7 @@ from jingles.types import (
     Trigger,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -147,6 +147,26 @@ CREATE TABLE IF NOT EXISTS summaries (
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignments (   -- the assigner's decisions (DESIGN.md 4.7)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    decision TEXT NOT NULL,              -- assign | skip | error
+    decided_by TEXT NOT NULL,            -- rule | llm
+    reason TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    config_sha TEXT,                     -- agent config whose pr-assigner.md the model read
+    decided_at TEXT NOT NULL,
+    requested_at TEXT                    -- when my review was requested on GitHub
+);
+CREATE INDEX IF NOT EXISTS assignments_by_pr ON assignments (repo, number, id);
+
+CREATE TABLE IF NOT EXISTS commit_emails (  -- commit author email -> GitHub login
+    email TEXT PRIMARY KEY,              -- lowercased
+    login TEXT NOT NULL                  -- '' when GitHub links the email to no account
 );
 
 CREATE TABLE IF NOT EXISTS team_memberships (
@@ -268,6 +288,26 @@ class FindingFeedback:
     draft_id: int | None = None
     path: str | None = None
     line: int | None = None
+
+
+Decision = Literal["assign", "skip", "error"]
+
+
+@dataclass(frozen=True)
+class AssignmentRecord:
+    """One row of assignments: the assigner's decision for one PR head."""
+
+    id: int
+    repo: str
+    number: int
+    head_sha: str
+    decision: Decision
+    decided_by: Literal["rule", "llm"]
+    reason: str
+    evidence_json: str
+    decided_at: datetime
+    config_sha: str | None = None
+    requested_at: datetime | None = None
 
 
 # --- row conversion --------------------------------------------------------------
@@ -905,6 +945,79 @@ def is_paused(conn: sqlite3.Connection) -> bool:
 
 def set_paused(conn: sqlite3.Connection, paused: bool) -> None:
     set_kv(conn, KV_PAUSED, "1" if paused else "0")
+
+
+# --- assignments -------------------------------------------------------------------
+
+
+def add_assignment(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    head_sha: str,
+    decision: Decision,
+    decided_by: Literal["rule", "llm"],
+    reason: str,
+    evidence: dict[str, Any],
+    now: datetime,
+    config_sha: str | None = None,
+) -> int:
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO assignments (repo, number, head_sha, decision, decided_by, reason,"
+            " evidence_json, config_sha, decided_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                repo,
+                number,
+                head_sha,
+                decision,
+                decided_by,
+                reason,
+                json.dumps(evidence, sort_keys=True),
+                config_sha,
+                _iso(now),
+            ),
+        )
+    return int(cur.lastrowid)
+
+
+def latest_assignment(conn: sqlite3.Connection, repo: str, number: int) -> AssignmentRecord | None:
+    row = conn.execute(
+        "SELECT * FROM assignments WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1",
+        (repo, number),
+    ).fetchone()
+    return _from_db(AssignmentRecord, row) if row else None
+
+
+def requested_assignment(
+    conn: sqlite3.Connection, repo: str, number: int
+) -> AssignmentRecord | None:
+    """The decision that requested my review on the PR, if the assigner did."""
+    row = conn.execute(
+        "SELECT * FROM assignments WHERE repo=? AND number=? AND requested_at IS NOT NULL"
+        " ORDER BY id DESC LIMIT 1",
+        (repo, number),
+    ).fetchone()
+    return _from_db(AssignmentRecord, row) if row else None
+
+
+def mark_assignment_requested(conn: sqlite3.Connection, assignment_id: int, now: datetime) -> None:
+    with conn:
+        conn.execute("UPDATE assignments SET requested_at=? WHERE id=?", (_iso(now), assignment_id))
+
+
+def get_email_login(conn: sqlite3.Connection, email: str) -> str | None:
+    """The login cached for a commit email ('' for no account), None if not cached."""
+    row = conn.execute("SELECT login FROM commit_emails WHERE email=?", (email.lower(),)).fetchone()
+    return row[0] if row else None
+
+
+def put_email_login(conn: sqlite3.Connection, email: str, login: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO commit_emails (email, login) VALUES (?,?)",
+            (email.lower(), login),
+        )
 
 
 # --- team memberships --------------------------------------------------------------

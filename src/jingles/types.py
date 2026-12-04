@@ -261,6 +261,22 @@ class IssueSnapshot:
     updated_at: datetime
 
 
+@dataclass(frozen=True)
+class Discussion:
+    """Who took part in an issue or PR, for the assigner's linked-discussion evidence."""
+
+    repo: str
+    number: int
+    is_pr: bool
+    author: str
+    assignees: tuple[str, ...] = ()
+    participants: tuple[str, ...] = ()  # commenters, and reviewers on a PR
+
+    def involves(self, login: str) -> bool:
+        me = login.lower()
+        return any(u.lower() == me for u in (self.author, *self.assignees, *self.participants))
+
+
 # --- Runs and drafts -------------------------------------------------------------
 
 
@@ -614,4 +630,26 @@ class GitHubAPI(Protocol):
     def rerun_failed_jobs(self, repo: str, head_sha: str) -> int:
         """Re-run the failed jobs of each failed Actions run on head_sha that has not been
         re-run yet (run_attempt 1); returns how many runs were restarted."""
+        ...
+
+    def request_review(self, repo: str, number: int, login: str) -> None:
+        """Add login to the PR's requested reviewers."""
+        ...
+
+    def commit_login(self, repo: str, sha: str) -> str | None:
+        """The GitHub login of the commit's author: "" when GitHub has the commit but links
+        its author to no account, None when GitHub doesn't have the commit."""
+        ...
+
+    def get_discussion(self, repo: str, number: int) -> Discussion:
+        """An issue's or PR's author, assignees, commenters, and (PRs) reviewers."""
+        ...
+
+    def cross_references(self, repo: str, number: int) -> list[tuple[str, int]]:
+        """(repo, number) of the issues and PRs whose text references this one (timeline
+        cross-referenced events), oldest first."""
+        ...
+
+    def reviewed_prs(self, repo: str, login: str) -> set[int]:
+        """Numbers of the repo's PRs login reviewed (search; GitHub returns at most 1,000)."""
         ...
