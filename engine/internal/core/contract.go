@@ -91,6 +91,20 @@ type RunContext struct {
 	// Earlier lists the audit entries of an earlier run on this head that a crash cut
 	// short, so a rerun knows what is already done.
 	Earlier []AuditEntry `json:"earlier,omitempty"`
+	// Feedback is what my edits to this agent's recent pending reviews said about
+	// its findings (DESIGN 6.3), newest first.
+	Feedback []Feedback `json:"feedback,omitempty"`
+}
+
+// Feedback is one signal from my edit to an agent's pending review: a finding I
+// deleted (bad) or rewrote (edited) before submitting.
+type Feedback struct {
+	Subject SubjectKey `json:"subject"`
+	Path    string     `json:"path,omitempty"`
+	Line    int        `json:"line,omitempty"`
+	Finding string     `json:"finding"`
+	Signal  string     `json:"signal"`
+	At      time.Time  `json:"at"`
 }
 
 // RunResult is ResultFile: how the run ended, as jingles-agent-run saw it.

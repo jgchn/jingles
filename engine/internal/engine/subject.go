@@ -1,0 +1,140 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jgchn/jingles/engine/internal/agentfile"
+	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
+	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/engine/internal/store"
+)
+
+// ignoreChecks is the agent's watch.ignore_checks list from config. A key that is
+// not a list is reported and ignores nothing, so CI never reads greener than it is.
+func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentfile.Agent) []string {
+	if a.Watch == nil || a.Watch.IgnoreChecks == "" {
+		return nil
+	}
+	l, err := cfg.StringList(a.Watch.IgnoreChecks)
+	if err != nil {
+		e.alert(ctx, "config", fmt.Sprintf("%s: watch.ignore_checks: %v", a.Name, err), nil)
+		return nil
+	}
+	return l
+}
+
+// forAgent is the shared snapshot as one agent sees it: its ignore_checks left
+// out of CI.
+func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
+	pr, ok := snap.(*core.PR)
+	if !ok {
+		return snap
+	}
+	ignore := e.ignoreChecks(ctx, cfg, a)
+	if len(ignore) == 0 {
+		return snap
+	}
+	cp := *pr
+	cp.CI = github.ComputeCI(pr.CI.Checks, pr.CI.HeldRuns, ignore)
+	return &cp
+}
+
+// inGrant reports whether the agent's grant covers the subject: its subjects:
+// predicate holds (or it has none). An error is a no.
+func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent string, subject map[string]any) bool {
+	g := cfg.Agents[agent]
+	if g == nil {
+		return false
+	}
+	if g.Subjects.IsZero() {
+		return true
+	}
+	ok, err := g.Subjects.Bool(ctx, map[string]any{
+		policy.VarSubject: subject, policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
+	})
+	if err != nil {
+		e.d.Log.Warn("grant subjects", "agent", agent, "err", err)
+	}
+	return ok
+}
+
+// watchVars are the CEL variables of triggers, first_sight, hold.until, and ends'
+// if:. old is nil at first sight.
+func watchVars(cfg *config.Config, old, cur map[string]any, st *store.AgentSubject, now time.Time) map[string]any {
+	var heldFor time.Duration
+	if !st.HoldSince.IsZero() {
+		heldFor = now.Sub(st.HoldSince)
+	}
+	var o any
+	if old != nil {
+		o = old
+	}
+	return map[string]any{
+		policy.VarOld: o, policy.VarNew: cur, policy.VarSubject: cur,
+		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
+		policy.VarLastHead: st.LastHead, policy.VarHeldFor: heldFor,
+	}
+}
+
+// truth evaluates a predicate; an error is false and logged, since a broken
+// expression must neither run an agent nor stop the others.
+func (e *Engine) truth(ctx context.Context, what string, x *policy.Expr, vars map[string]any) bool {
+	ok, err := x.Bool(ctx, vars)
+	if err != nil {
+		e.d.Log.Warn("CEL", "where", what, "err", err)
+	}
+	return ok
+}
+
+func isOpen(cur map[string]any) bool { return cur["state"] == "open" }
+
+func author(snap core.Snapshot) string {
+	s, _ := snap.CEL()["author"].(string)
+	return s
+}
+
+func timeField(m map[string]any, k string) time.Time {
+	t, _ := m[k].(time.Time)
+	return t
+}
+
+// subjectURL is where a person looks at the subject.
+func subjectURL(key core.SubjectKey, kind core.SubjectKind) string {
+	if kind == core.KindIssue {
+		return fmt.Sprintf("https://github.com/%s/issues/%d", key.Repo, key.Number)
+	}
+	return fmt.Sprintf("https://github.com/%s/pull/%d", key.Repo, key.Number)
+}
+
+// label is "name#123 title", as today's pings name a PR.
+func label(snap core.Snapshot) string {
+	k := snap.Key()
+	_, name, _ := strings.Cut(k.Repo, "/")
+	s := fmt.Sprintf("%s#%d", name, k.Number)
+	if t, _ := snap.CEL()["title"].(string); t != "" {
+		s += " " + t
+	}
+	return s
+}
+
+func randomToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func short(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
