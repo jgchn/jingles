@@ -22,6 +22,8 @@ import json
 import logging
 import re
 import sqlite3
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from jingles import db, posting
@@ -48,6 +50,8 @@ _ANOTHER_LOOK = re.compile(r"\b(ptal|re-?review|take another look)\b", re.IGNORE
 # An optional nit's first comment (pr-reviewer.md); an open one never holds an approval.
 _NIT = re.compile(r"\s*\**\s*nit\b", re.IGNORECASE)
 _issue_reactions_refused = False  # logged once: the token lacks Issues write
+# GitHub computes mergeable lazily, so a fresh read can say UNKNOWN; ask again this often.
+MERGEABLE_RETRIES, MERGEABLE_RETRY_S = 3, 2.0
 
 
 def jingles_threads(github: GitHubAPI, owner: str, repo: str, number: int) -> list[ReviewThread]:
@@ -85,11 +89,15 @@ def apply_requests(
     run: RunRecord,
     result: RunResult,
     draft_id: int | None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """For a finished reviewer run with a review: resolve the open Jingles threads it names,
     add the reactions it asks for where allowed (_reaction_target), and let its draft post
     as an approval if every condition holds; else the draft stays a COMMENT. Only in auto
-    mode, and only while the run's head is still the PR head."""
+    mode, and only while the run's head is still the PR head. An UNKNOWN mergeable is read
+    again up to MERGEABLE_RETRIES times, sleep(MERGEABLE_RETRY_S) apart, before it blocks;
+    a head that moved meanwhile blocks the approval."""
     review = result.review
     approve = draft_id is not None and review.event == "APPROVE"
     if approve and (reason := _approval_off(cfg, run, result)):
@@ -114,6 +122,14 @@ def apply_requests(
             log.info("run %d: %d is no comment Jingles may react to; skipped", run.id, comment_id)
     if not approve:
         return
+    for _ in range(MERGEABLE_RETRIES):
+        if pr.mergeable != "UNKNOWN":
+            break
+        sleep(MERGEABLE_RETRY_S)
+        pr = github.get_pr(run.repo, run.number)
+        if pr.head_sha != run.head_sha:
+            _no_approval(run, "the head moved")
+            return
     if reason := _blocks_approval(conn, cfg, run, pr, threads, resolved):
         _no_approval(run, reason)
     else:
