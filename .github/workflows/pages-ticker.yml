@@ -35,6 +35,7 @@ jobs:
           end=$(( $(date +%s) + 330 * 60 ))
           while [ "$(date +%s)" -lt "$end" ]; do
             gh workflow run pages.yml --ref "$REF" || echo "::warning::starting pages.yml failed; trying again next tick"
-            sleep $(( EVERY * 60 ))
+            left=$(( end - $(date +%s) ))
+            sleep $(( left < EVERY * 60 ? (left > 0 ? left : 0) : EVERY * 60 ))
           done
           gh workflow run pages-ticker.yml --ref "$REF"

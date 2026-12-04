@@ -437,3 +437,4 @@ def test_pages_ticker_keeps_one_self_renewing_rebuild_loop() -> None:
     assert script.rstrip().endswith('gh workflow run pages-ticker.yml --ref "$REF"')
     loop_minutes = int(re.search(r"\+ (\d+) \* 60 \)\)", script)[1])
     assert loop_minutes + 10 < job["timeout-minutes"] < 360  # hands off before Actions' 6 h cap
+    assert "left < EVERY * 60" in script  # the last sleep stops at the loop's end, for any interval
