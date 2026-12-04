@@ -420,3 +420,20 @@ def test_pages_workflow_is_pinned_and_scoped() -> None:
     }
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
     assert "scripts/build_pages.py _site --target-hours" in text
+
+
+def test_pages_ticker_keeps_one_self_renewing_rebuild_loop() -> None:
+    import yaml
+
+    text = (REPO_ROOT / ".github/workflows/pages-ticker.yml").read_text()
+    flow = yaml.safe_load(text)
+    assert flow["permissions"] == {"actions": "write"}  # only to start workflow runs
+    assert {"schedule", "workflow_dispatch"} <= set(flow[True])
+    assert flow["concurrency"] == {"group": "pages-ticker", "cancel-in-progress": False}
+    (job,) = flow["jobs"].values()
+    assert "uses" not in text  # no third-party actions to pin
+    script = job["steps"][0]["run"]
+    assert 'gh workflow run pages.yml --ref "$REF"' in script
+    assert script.rstrip().endswith('gh workflow run pages-ticker.yml --ref "$REF"')
+    loop_minutes = int(re.search(r"\+ (\d+) \* 60 \)\)", script)[1])
+    assert loop_minutes + 10 < job["timeout-minutes"] < 360  # hands off before Actions' 6 h cap

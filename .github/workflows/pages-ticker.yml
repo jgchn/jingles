@@ -1,0 +1,40 @@
+name: Pages ticker
+
+# Keeps the PR board fresh (DESIGN.md 6.1). GitHub runs schedules late or drops them (pages.yml's
+# "*/30" schedule ran once in 8 hours on 2026-12-03), so this one job starts pages.yml every
+# JINGLES_REFRESH_MINUTES (default 5) for 5.5 hours, then starts its own next run, staying under
+# Actions' 6-hour job limit. Runs started with GITHUB_TOKEN are allowed to trigger
+# workflow_dispatch. The concurrency group keeps one ticker going: a run that arrives while one
+# is ticking waits, and only the newest waiting run is kept. The schedule only restarts the
+# chain if it ever breaks; Run workflow starts it by hand.
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write # gh workflow run
+
+concurrency:
+  group: pages-ticker
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Rebuild the board every few minutes, then hand off to the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          EVERY: ${{ vars.JINGLES_REFRESH_MINUTES || '5' }}
+        run: |
+          case "$EVERY" in '' | *[!0-9]* | 0) echo "::error::JINGLES_REFRESH_MINUTES must be a positive number"; exit 1 ;; esac
+          end=$(( $(date +%s) + 330 * 60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            gh workflow run pages.yml --ref "$REF" || echo "::warning::starting pages.yml failed; trying again next tick"
+            sleep $(( EVERY * 60 ))
+          done
+          gh workflow run pages-ticker.yml --ref "$REF"

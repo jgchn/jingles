@@ -1,10 +1,14 @@
 // Live updates and the toolbar for the public PR board (DESIGN.md 6.1), served as live.js.
 //
-// The page arrives as a snapshot from scripts/build_pages.py. This module runs its search,
-// filter, and sort, and keeps its lanes current from GitHub's public REST API, without a
-// token, so every request counts against the viewer's own limits:
+// The page arrives as a snapshot from scripts/build_pages.py, rebuilt every few minutes
+// (.github/workflows/pages-ticker.yml). This module runs its search, filter, and sort, and
+// keeps its lanes current from GitHub's public REST API, so every request counts against the
+// viewer's own limits: without a token, 10 searches a minute and 60 core requests an hour from
+// the viewer's IP. "Use a token" stores a viewer's own token in this browser only (localStorage,
+// TOKEN_KEY) and sends it to api.github.com, which raises those to 30 and 5,000; a token GitHub
+// rejects is dropped and the page goes on without one.
 //   - Every 30 s, one search query lists the open PRs of all watched repos. Search has its
-//     own budget (10 requests a minute), separate from the core one (60 an hour).
+//     own budget, separate from the core one.
 //   - A PR that is new or whose updated_at moved costs 5 core requests: the PR, its reviews,
 //     its events (for when reviews were requested), and its head commit's statuses and check
 //     runs. CI finishing doesn't move updated_at, so PRs with running CI get their checks
@@ -21,6 +25,9 @@ const TICK_MS = 5_000;
 const FULL_COST = 5;
 const CI_COST = 2;
 const HOUR_MS = 3_600_000;
+export const TOKEN_KEY = "jingles-board-token";
+// GitHub tokens are word characters (ghp_..., github_pat_...); anything else never reaches a header.
+const TOKEN_RE = /^[A-Za-z0-9_]{20,255}$/;
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -297,6 +304,46 @@ export function diffSearch(known, result) {
 }
 
 /** One rate limit bucket, tracked from GitHub's x-ratelimit headers. */
+// --- the viewer's token ------------------------------------------------------------------
+
+/** A pasted token, trimmed, if it looks like a GitHub token; else null. */
+export function cleanToken(raw) {
+  const token = String(raw ?? "").trim();
+  return TOKEN_RE.test(token) ? token : null;
+}
+
+/** The token saved in storage, or null (none, malformed, or storage blocked). */
+export function loadToken(storage) {
+  try {
+    return cleanToken(storage?.getItem(TOKEN_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Save a token, or remove it with null; false if storage is blocked. */
+export function saveToken(storage, token) {
+  try {
+    if (token) storage.setItem(TOKEN_KEY, token);
+    else storage.removeItem(TOKEN_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Request headers for api.github.com, with the viewer's token when there is one. */
+export function requestHeaders(token) {
+  const headers = { Accept: "application/vnd.github+json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/** Fresh search and core budgets: GitHub's limits with and without a token. */
+export function budgets(token) {
+  return token ? { search: new Budget(30), core: new Budget(5000) } : { search: new Budget(10), core: new Budget(60) };
+}
+
 export class Budget {
   constructor(limit) {
     this.remaining = limit;
@@ -531,10 +578,12 @@ function tickClock(row, cfg, now) {
 // --- the page ----------------------------------------------------------------------------
 
 class RateLimited extends Error {}
+class TokenRejected extends Error {}
 
-async function get(url, budget) {
+async function get(url, budget, token) {
   // no-cache revalidates instead of reusing GitHub's 60 s cached responses.
-  const res = await fetch(url, { headers: { Accept: "application/vnd.github+json" }, cache: "no-cache" });
+  const res = await fetch(url, { headers: requestHeaders(token), cache: "no-cache" });
+  if (res.status === 401 && token) throw new TokenRejected();
   budget.update(res.headers);
   if ((res.status === 403 || res.status === 429) && budget.remaining === 0) throw new RateLimited();
   if (!res.ok) throw new Error(`${res.status} from ${url}`);
@@ -566,8 +615,16 @@ function start(doc) {
 
   const watched = new Set(cfg.repos.map(lower));
   const url = searchUrl(cfg.repos);
-  const search = new Budget(10);
-  const core = new Budget(60);
+  const storage = (() => {
+    try {
+      return globalThis.localStorage ?? null;
+    } catch {
+      return null; // blocked site data
+    }
+  })();
+  let token = loadToken(storage);
+  let tokenRejected = false;
+  let { search, core } = budgets(token);
   const known = new Map(); // key -> updated_at on screen
   const models = new Map(); // key -> PR, for rows fetched live
   const ciChecked = new Map(); // key -> ms
@@ -604,14 +661,14 @@ function start(doc) {
   async function refresh(key) {
     const [repo, number] = key.split("#");
     const base = `${API}/repos/${repo}`;
-    const pull = await get(`${base}/pulls/${number}`, core);
+    const pull = await get(`${base}/pulls/${number}`, core, token);
     if (pull.state !== "open") return drop(key);
     const sha = pull.head.sha;
     const [reviews, events, status, runs] = await Promise.all([
-      get(`${base}/pulls/${number}/reviews?per_page=100`, core),
-      get(`${base}/issues/${number}/events?per_page=100`, core),
-      get(`${base}/commits/${sha}/status`, core),
-      get(`${base}/commits/${sha}/check-runs?per_page=100`, core),
+      get(`${base}/pulls/${number}/reviews?per_page=100`, core, token),
+      get(`${base}/issues/${number}/events?per_page=100`, core, token),
+      get(`${base}/commits/${sha}/status`, core, token),
+      get(`${base}/commits/${sha}/check-runs?per_page=100`, core, token),
     ]);
     const ci = ciRollup(status, runs);
     place(fromRest(repo, pull, reviews, { events, ci, ciStart: ciStarted(status, runs) }));
@@ -622,8 +679,8 @@ function start(doc) {
     if (!pr) return refresh(key); // a snapshot row: no head sha yet
     const base = `${API}/repos/${pr.repo}/commits/${pr.sha}`;
     const [status, runs] = await Promise.all([
-      get(`${base}/status`, core),
-      get(`${base}/check-runs?per_page=100`, core),
+      get(`${base}/status`, core, token),
+      get(`${base}/check-runs?per_page=100`, core, token),
     ]);
     const ci = ciRollup(status, runs);
     if (ci === pr.ci) ciChecked.set(key, Date.now());
@@ -657,6 +714,8 @@ function start(doc) {
     const now = Date.now();
     let state = "live";
     let text = lastPoll ? `Live · checked ${agoText(now - lastPoll)}` : "Live · connecting";
+    if (token) text += " · your token";
+    else if (tokenRejected) text += " · token rejected, removed";
     if (doc.hidden) {
       state = "paused";
       text = "Live updates paused while this tab is hidden";
@@ -681,7 +740,7 @@ function start(doc) {
     running = true;
     try {
       if (search.canSpend(1, Date.now())) {
-        const { changed, removed } = diffSearch(known, await get(url, search));
+        const { changed, removed } = diffSearch(known, await get(url, search, token));
         removed.forEach(drop);
         for (const key of changed) queue.set(key, "full");
         lastPoll = Date.now();
@@ -690,13 +749,63 @@ function start(doc) {
       await drain();
       failing = false;
     } catch (err) {
-      failing = !(err instanceof RateLimited);
+      if (err instanceof TokenRejected) {
+        setToken(null);
+        tokenRejected = true;
+      } else {
+        failing = !(err instanceof RateLimited);
+      }
     } finally {
       running = false;
       applyView(doc, view);
       show();
       timer = setTimeout(poll, POLL_MS);
     }
+  }
+
+  // "Use a token": the button opens a one-field form; with a token saved it removes it.
+  const toggle = doc.getElementById("token-toggle");
+  const form = doc.getElementById("token-form");
+  const input = doc.getElementById("token-input");
+
+  function setToken(next) {
+    token = next;
+    saveToken(storage, next);
+    ({ search, core } = budgets(next));
+    if (toggle) {
+      toggle.textContent = next ? "Remove token" : "Use a token";
+      toggle.setAttribute("aria-expanded", "false");
+    }
+    if (form) form.hidden = true;
+  }
+
+  if (toggle && form && input) {
+    toggle.hidden = false;
+    setToken(token);
+    toggle.addEventListener("click", () => {
+      if (token) {
+        setToken(null);
+        return show();
+      }
+      form.hidden = !form.hidden;
+      toggle.setAttribute("aria-expanded", String(!form.hidden));
+      if (!form.hidden) input.focus();
+    });
+    input.addEventListener("input", () => input.setCustomValidity(""));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const next = cleanToken(input.value);
+      input.setCustomValidity(""); // the form is novalidate: this handler does the checking
+      if (!next) {
+        input.setCustomValidity("That doesn't look like a GitHub token");
+        input.reportValidity();
+        return;
+      }
+      input.value = "";
+      tokenRejected = false;
+      setToken(next);
+      poll();
+    });
   }
 
   doc.addEventListener("visibilitychange", () => {
