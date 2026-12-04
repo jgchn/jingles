@@ -6,7 +6,8 @@ crash left mid-post with posting.reconcile_posting), JobLauncher (on_finished bo
 statemachine.on_run_finished; mirrors synced with jobs.mirror; fixer runs' commits and
 replies applied with fixing.apply_fix), Alerter, Pinger (my PRs' ready, rejected, and
 blocked pings, held in quiet hours), Poller (with the control issue, read with the
-read-only token by its own GitHubClient, and with assigner.enabled the Assigner),
+read-only token by its own GitHubClient, with assigner.enabled the Assigner, and with
+ci_approver.enabled the CIApprover, which /approveci on the control issue also reaches),
 digest Scheduler, the Slack sender (slack.mode: a WebhookSender, or ChimeApp over Socket
 Mode, whose slack_bolt is imported only in app mode), /healthz on cluster.health_port for
 the kubelet probes, and the sandbox API on cluster.sandbox_api_port (agent pods only).
@@ -37,6 +38,7 @@ from jingles.chime.llm import LLMClient
 from jingles.chime.pings import Pinger
 from jingles.chime.scheduler import Scheduler
 from jingles.chime.sender import Sender, WebhookSender
+from jingles.ci_approver import CIApprover
 from jingles.control import ControlIssue
 from jingles.github import GitHubClient
 from jingles.jobs import mirror, sandbox_api
@@ -127,19 +129,25 @@ def main() -> int:
         posting.reconcile_posting(conn, github, utcnow())
     finally:
         conn.close()
+
+    def sync(repo: str) -> None:
+        mirror.sync_mirror(cfg, repo, token)
+
+    assigner = Assigner(cfg, github, llm, sync, alert) if cfg.assigner.enabled else None
+    ci_approver = None
+    if cfg.ci_approver.enabled:
+        ci_approver = CIApprover(cfg, github, llm, sync, alert, pinger.ping)
     control = ControlIssue(
         cfg,
         control_github(cfg, env),
         launcher,
         notify=sender.send,
         send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
+        approve_ci=ci_approver.approve_command if ci_approver else None,
     )
-    assigner = None
-    if cfg.assigner.enabled:
-        assigner = Assigner(
-            cfg, github, llm, lambda repo: mirror.sync_mirror(cfg, repo, token), alert
-        )
-    poller = Poller(cfg, db_path, github, launcher, alert, control, pinger.ping, assigner)
+    poller = Poller(
+        cfg, db_path, github, launcher, alert, control, pinger.ping, assigner, ci_approver
+    )
     scheduler = Scheduler(cfg, lambda now: send_digest(now, scheduled=True))
 
     def pinned_configs() -> set[str]:

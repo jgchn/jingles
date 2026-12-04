@@ -357,6 +357,23 @@ def test_bad_assigner_value_fails(deploy: Path) -> None:
     assert proc.returncode != 0 and "ASSIGNER must be on or off" in proc.stderr
 
 
+def test_ci_approver_is_off_by_default_and_on_enables_it(deploy: Path) -> None:
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["ci_approver"]["enabled"] is False
+    assert config["ci_approver"]["mode"] == "suggest"
+    _set(deploy, CI_APPROVER="on")
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["ci_approver"]["enabled"] is True
+
+
+def test_bad_ci_approver_value_fails(deploy: Path) -> None:
+    _set(deploy, CI_APPROVER="yes")
+    proc = _run(deploy)
+    assert proc.returncode != 0 and "CI_APPROVER must be on or off" in proc.stderr
+
+
 def test_bad_fixer_value_fails(deploy: Path) -> None:
     _set(deploy, FIXER="yes")
     proc = _run(deploy)

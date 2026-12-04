@@ -16,6 +16,7 @@ from jingles.jobs import REVIEW_CONTEXT_FILE
 from jingles.types import (
     CheckRun,
     DraftStatus,
+    HeldRun,
     Outcome,
     PRActivity,
     ReviewPayload,
@@ -60,7 +61,7 @@ def gh() -> FakeGitHub:
 
 
 def finished_run(conn, payload: ReviewPayload | None, outcome=Outcome.READY, posting="auto"):
-    """A finished reviewer run of SHA on PR 1234, with its draft saved like the launcher's."""
+    """A finished reviewer run of SHA on PR 1234, with its draft held like the launcher's."""
     if db.get_pr(conn, REPO, 1234) is None:
         add_pr(conn, head_sha=SHA)
     req = RunRequest(REPO, 1234, RunKind.REVIEWER, Trigger.NEW_COMMITS, SHA, posting)
@@ -73,6 +74,8 @@ def finished_run(conn, payload: ReviewPayload | None, outcome=Outcome.READY, pos
 def apply(conn, cfg, gh, payload, outcome=Outcome.READY, posting="auto"):
     run, result, draft_id = finished_run(conn, payload, outcome, posting)
     reviewing.apply_requests(conn, cfg, gh, run, result, draft_id)
+    if draft_id:
+        db.release_held_draft(conn, draft_id)  # as the launcher does next
     return db.get_draft(conn, draft_id) if draft_id else None
 
 
@@ -224,6 +227,13 @@ def _setting(cfg: Config, **kw) -> Config:
             {"checks": (CheckRun("ci", "completed", "failure"),)},
             {},
         ),
+        (
+            "CI awaiting approval",
+            Outcome.READY,
+            "auto",
+            {"checks": (), "held_runs": (HeldRun(9, "CI", ".github/workflows/ci.yml"),)},
+            {},
+        ),
         ("conflict", Outcome.READY, "auto", {"mergeable": "CONFLICTING"}, {}),
         ("open thread", Outcome.READY, "auto", {"_open_thread": True}, {}),
     ],
@@ -244,6 +254,32 @@ def test_an_ignored_check_doesnt_block_the_approval(conn, auto_cfg, gh) -> None:
     gh.add_pr(replace(gh.prs[(REPO, 1234)], checks=(*gh.prs[(REPO, 1234)].checks, coverage)))
     cfg = _setting(auto_cfg, ignore_checks=["coverage"])
     assert apply(conn, cfg, gh, approval()).event == "APPROVE"
+
+
+def test_an_open_nit_doesnt_block_the_approval(conn, auto_cfg, gh) -> None:
+    nit = replace(thread("T1", 1), body="**Nit (optional):** `slices.Contains` reads better.")
+    gh.threads[(REPO, 1234)][0] = nit
+    assert apply(conn, auto_cfg, gh, approval()).event == "APPROVE"
+
+
+def test_the_poller_never_posts_a_held_draft(conn, auto_cfg, gh) -> None:
+    """The poller runs between a run's finish and its requests: the draft stays held, and
+    after the requests it goes up as the approval."""
+    gh.threads[(REPO, 1234)] = []
+    run, result, draft_id = finished_run(conn, approval())
+    posting.sync_drafts(conn, gh, REPO, NOW)
+    assert gh.posted == [] and db.get_draft(conn, draft_id).status is DraftStatus.HELD
+    reviewing.apply_requests(conn, auto_cfg, gh, run, result, draft_id)
+    db.release_held_draft(conn, draft_id)
+    posting.sync_drafts(conn, gh, REPO, NOW)
+    assert [r.state for r in gh.posted] == ["APPROVED"]
+
+
+def test_startup_releases_a_draft_a_crash_left_held(conn, gh) -> None:
+    _, _, draft_id = finished_run(conn, approval())
+    posting.reconcile_posting(conn, gh, NOW)
+    draft = db.get_draft(conn, draft_id)
+    assert draft.status is DraftStatus.PENDING and draft.event == "COMMENT"
 
 
 def test_one_approval_per_head(conn, auto_cfg, gh) -> None:
@@ -273,6 +309,7 @@ def _approved_old_head(conn, gh) -> int:
     result = RunResult(run_id, True, Outcome.READY, review=ReviewPayload(OLD, "Ready."))
     draft_id = db.finish_run(conn, result, NOW, pr=(REPO, 1234))
     db.set_draft_event(conn, draft_id, "APPROVE")
+    db.release_held_draft(conn, draft_id)
     posting.post_draft(conn, gh, db.get_draft(conn, draft_id), NOW)
     return db.get_draft(conn, draft_id).review_id
 
@@ -280,6 +317,7 @@ def _approved_old_head(conn, gh) -> int:
 def test_a_newer_head_that_isnt_ready_dismisses_our_approval(conn, gh) -> None:
     review_id = _approved_old_head(conn, gh)
     run, result, draft_id = finished_run(conn, ReviewPayload(SHA, "1 blocking"), Outcome.CONTINUE)
+    db.release_held_draft(conn, draft_id)
     posting.post_draft(conn, gh, db.get_draft(conn, draft_id), NOW)
     reviewing.dismiss_stale_approvals(conn, gh, run, result, draft_id)
     [(dismissed, message)] = gh.dismissed

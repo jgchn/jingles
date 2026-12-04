@@ -6,7 +6,8 @@ requested me on says so, with its reason, DESIGN.md 4.7), Your PRs (mine,
 open), New PRs since the window start (created_at >= since, neither of the above), New
 issues (db.list_issues_created_since), Gone quiet (DORMANT), and Drafts waiting on
 GitHub (live drafts, linked to their PRs; "waiting" when my own pending review is in the
-way). Snoozed PRs are left out. Agent review text comes from the PR's latest finished run.
+way). Snoozed PRs are left out. Agent review text comes from the PR's latest finished run;
+a review held for CI says why, with the CI approver's word when CI waits for approval (4.8).
 
 A DORMANT PR is listed only under Gone quiet, so no PR appears twice. Empty sections
 are omitted.
@@ -197,10 +198,24 @@ class _Ctx:
         elif active:
             text = "Agent review: in progress."
         if pr.review_held_since and not active:  # the green-CI gate (DESIGN.md 4.3)
-            red = pr.checks_state == "failure"
-            hold = "CI failed, waiting on the author." if red else "Waiting on green CI."
+            if pr.checks_state == "awaiting_approval":
+                hold = self.approval_text(pr)
+            elif pr.checks_state == "failure":
+                hold = "CI failed, waiting on the author."
+            else:
+                hold = "Waiting on green CI."
             text = f"{text} {hold}".strip()
         return text
+
+    def approval_text(self, pr: PRRecord) -> str:
+        """A held head's CI waits for a maintainer's approval, with the CI approver's word
+        on it (DESIGN.md 4.8) when it judged this head."""
+        decision = db.latest_ci_decision(self.conn, pr.repo, pr.number)
+        if decision is None or decision.head_sha != pr.head_sha:
+            return "CI is waiting for a maintainer's approval."
+        if decision.decision == "approve":
+            return "CI is waiting for your approval; it looks safe."
+        return f"CI is waiting for your approval; it needs a look: {decision.reason}"
 
     def needs_line(self, pr: PRRecord) -> str:
         parts = [self.pr_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]

@@ -20,6 +20,7 @@ models:
     digest: claude-opus-5-5
     feedback: claude-opus-5-5
     assigner: claude-opus-5-5
+    ci_approver: claude-opus-5-5
 llm:
   base_url: https://litellm.example.internal
   litellm_aliases: {}            # e.g. { claude-opus-5-5: <proxy model name> }
@@ -51,6 +52,31 @@ assigner:                        # requests my review on PRs that need me (DESIG
     - Makefile
     - go.mod
     - Dockerfile
+
+ci_approver:                     # approves outside contributors' held CI (DESIGN.md 4.8)
+  enabled: false
+  mode: suggest                  # suggest: Slack me, approve on /approveci; auto: approve safe ones
+  scope: reviewed                # reviewed: PRs that requested my review; all: every PR
+  max_diff_chars: 40000          # a longer diff comes to me, not the model
+  min_account_age: 30d           # younger accounts with no contributions come to me
+  ci_paths:                      # globs; what decides what CI runs: touching one comes to me
+    - .github/**
+    - scripts/ci-*
+    - k8s/ci/**
+    - "**/Makefile"
+    - "**/*.mk"
+    - "**/Dockerfile*"
+    - .golangci*
+  dependency_paths:              # new third-party code; the model is told to look at it
+    - "**/go.mod"
+    - "**/go.sum"
+    - "**/package.json"
+    - "**/package-lock.json"
+    - "**/npm-shrinkwrap.json"
+    - "**/requirements*.txt"
+    - "**/pyproject.toml"
+  inert_paths:                   # files CI never runs: changing only these is approved
+    - "**/*.md"
 
 limits:
   agent_jobs: 8

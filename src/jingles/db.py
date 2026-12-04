@@ -34,7 +34,7 @@ from jingles.types import (
     Trigger,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS prs (
     review_requested_ever INTEGER NOT NULL DEFAULT 0,
     requested_via TEXT,                  -- my login (direct) or "org/slug" of the team
     mergeable TEXT NOT NULL DEFAULT 'UNKNOWN',
-    checks_state TEXT,                   -- success | failure | pending | NULL (no checks)
+    checks_state TEXT,                   -- success | failure | pending | awaiting_approval | NULL
     additions INTEGER NOT NULL DEFAULT 0,
     deletions INTEGER NOT NULL DEFAULT 0,
     changed_files INTEGER NOT NULL DEFAULT 0,
@@ -166,6 +166,25 @@ CREATE TABLE IF NOT EXISTS assignments (   -- the assigner's decisions (DESIGN.m
     requested_at TEXT                    -- when my review was requested on GitHub
 );
 CREATE INDEX IF NOT EXISTS assignments_by_pr ON assignments (repo, number, id);
+
+CREATE TABLE IF NOT EXISTS ci_approvals (  -- the CI approver's decisions (DESIGN.md 4.8)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    author TEXT NOT NULL,
+    run_ids_json TEXT NOT NULL,          -- the held runs the decision is about
+    decision TEXT NOT NULL,              -- approve | escalate | error
+    decided_by TEXT NOT NULL,            -- rule | llm | me
+    reason TEXT NOT NULL,
+    concerns_json TEXT NOT NULL DEFAULT '[]',
+    evidence_json TEXT NOT NULL,
+    config_sha TEXT,                     -- agent config whose pr-ci-approver.md the model read
+    decided_at TEXT NOT NULL,
+    approved_at TEXT,                    -- when the head's held runs were approved
+    approved_by TEXT                     -- auto | me (through Jingles) | other (on GitHub)
+);
+CREATE INDEX IF NOT EXISTS ci_approvals_by_pr ON ci_approvals (repo, number, id);
 
 CREATE TABLE IF NOT EXISTS commit_emails (  -- commit author email -> GitHub login
     email TEXT PRIMARY KEY,              -- lowercased
@@ -312,6 +331,36 @@ class AssignmentRecord:
     decided_at: datetime
     config_sha: str | None = None
     requested_at: datetime | None = None
+
+
+CIDecision = Literal["approve", "escalate", "error"]
+CIDecidedBy = Literal["rule", "llm", "me"]
+CIApprovedBy = Literal["auto", "me", "other"]
+
+
+@dataclass(frozen=True)
+class CIApprovalRecord:
+    """One row of ci_approvals: the CI approver's decision for one PR head."""
+
+    id: int
+    repo: str
+    number: int
+    head_sha: str
+    author: str
+    run_ids_json: str
+    decision: CIDecision
+    decided_by: CIDecidedBy
+    reason: str
+    concerns_json: str
+    evidence_json: str
+    decided_at: datetime
+    config_sha: str | None = None
+    approved_at: datetime | None = None
+    approved_by: CIApprovedBy | None = None
+
+    @property
+    def concerns(self) -> list[str]:
+        return json.loads(self.concerns_json)
 
 
 # --- row conversion --------------------------------------------------------------
@@ -576,7 +625,8 @@ def finish_run(
     set, replaces the run's head_sha with the commit actually reviewed.
 
     With pr (repo, number) and a result.review with something to post, also saves it as
-    a pending draft in the same transaction (see create_draft) and returns the draft id. A
+    a held draft in the same transaction (see create_draft) and returns the draft id; the
+    caller releases it once the run's requests are carried out (release_held_draft). A
     successful fixer run gets fix_state pending until settle_fix records what was applied.
     """
     status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
@@ -601,7 +651,7 @@ def finish_run(
             ),
         )
         if pr and result.review and not result.review.is_empty:
-            return _insert_draft(conn, result.run_id, *pr, result.review, now)
+            return _insert_draft(conn, result.run_id, *pr, result.review, now, DraftStatus.HELD)
     return None
 
 
@@ -651,7 +701,7 @@ def create_draft(
     now: datetime,
 ) -> int:
     """Save a pending draft and mark older drafts on the same PR that never reached GitHub
-    (pending or waiting) superseded. One already on GitHub is superseded when posting
+    (held, pending, or waiting) superseded. One already on GitHub is superseded when posting
     deletes its pending review."""
     with conn:
         return _insert_draft(conn, run_id, repo, number, payload, now)
@@ -664,14 +714,16 @@ def _insert_draft(
     number: int,
     payload: ReviewPayload,
     now: datetime,
+    status: DraftStatus = DraftStatus.PENDING,
 ) -> int:
     """create_draft without the commit, for use inside a caller's transaction."""
     conn.execute(
-        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status IN (?,?)",
+        "UPDATE drafts SET status=? WHERE repo=? AND number=? AND status IN (?,?,?)",
         (
             DraftStatus.SUPERSEDED.value,
             repo,
             number,
+            DraftStatus.HELD.value,
             DraftStatus.PENDING.value,
             DraftStatus.WAITING.value,
         ),
@@ -686,7 +738,7 @@ def _insert_draft(
             payload.commit_id,
             payload.body,
             _comments_to_json(payload.comments),
-            DraftStatus.PENDING.value,
+            status.value,
             _iso(now),
         ),
     )
@@ -743,6 +795,23 @@ def _move_draft(
     with conn:
         cur = conn.execute(sql, args)
     return cur.rowcount == 1
+
+
+def release_held_draft(conn: sqlite3.Connection, draft_id: int) -> bool:
+    """held -> pending: its run's requests are carried out, so it may be delivered."""
+    return _move_draft(conn, draft_id, DraftStatus.HELD, DraftStatus.PENDING)
+
+
+def release_held_drafts(conn: sqlite3.Connection) -> int:
+    """Every held draft -> pending, at startup: a crash came after its run finished and
+    before its requests were carried out, so it posts with the event it has (COMMENT unless
+    an approval was already allowed). Returns how many."""
+    with conn:
+        cur = conn.execute(
+            "UPDATE drafts SET status=? WHERE status=?",
+            (DraftStatus.PENDING.value, DraftStatus.HELD.value),
+        )
+    return cur.rowcount
 
 
 def claim_draft_for_posting(conn: sqlite3.Connection, draft_id: int) -> bool:
@@ -1034,6 +1103,84 @@ def requested_assignment(
 def mark_assignment_requested(conn: sqlite3.Connection, assignment_id: int, now: datetime) -> None:
     with conn:
         conn.execute("UPDATE assignments SET requested_at=? WHERE id=?", (_iso(now), assignment_id))
+
+
+# --- CI approvals ------------------------------------------------------------------
+
+
+def add_ci_decision(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    head_sha: str,
+    author: str,
+    run_ids: Collection[int],
+    decision: CIDecision,
+    decided_by: CIDecidedBy,
+    reason: str,
+    evidence: dict[str, Any],
+    now: datetime,
+    concerns: Collection[str] = (),
+    config_sha: str | None = None,
+) -> int:
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO ci_approvals (repo, number, head_sha, author, run_ids_json, decision,"
+            " decided_by, reason, concerns_json, evidence_json, config_sha, decided_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                repo,
+                number,
+                head_sha,
+                author,
+                json.dumps(sorted(run_ids)),
+                decision,
+                decided_by,
+                reason,
+                json.dumps(list(concerns)),
+                json.dumps(evidence, sort_keys=True),
+                config_sha,
+                _iso(now),
+            ),
+        )
+    return int(cur.lastrowid)
+
+
+def latest_ci_decision(conn: sqlite3.Connection, repo: str, number: int) -> CIApprovalRecord | None:
+    row = conn.execute(
+        "SELECT * FROM ci_approvals WHERE repo=? AND number=? ORDER BY id DESC LIMIT 1",
+        (repo, number),
+    ).fetchone()
+    return _from_db(CIApprovalRecord, row) if row else None
+
+
+def approved_ci_head(conn: sqlite3.Connection, repo: str, number: int) -> CIApprovalRecord | None:
+    """The PR's newest head whose held runs were approved, by anyone."""
+    row = conn.execute(
+        "SELECT * FROM ci_approvals WHERE repo=? AND number=? AND approved_at IS NOT NULL"
+        " ORDER BY id DESC LIMIT 1",
+        (repo, number),
+    ).fetchone()
+    return _from_db(CIApprovalRecord, row) if row else None
+
+
+def ci_approved_for_author(conn: sqlite3.Connection, author: str) -> bool:
+    """Whether any PR of author's had its held runs approved."""
+    row = conn.execute(
+        "SELECT 1 FROM ci_approvals WHERE lower(author)=lower(?) AND approved_at IS NOT NULL",
+        (author,),
+    ).fetchone()
+    return row is not None
+
+
+def mark_ci_approved(
+    conn: sqlite3.Connection, decision_id: int, by: CIApprovedBy, now: datetime
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE ci_approvals SET approved_at=?, approved_by=? WHERE id=?",
+            (_iso(now), by, decision_id),
+        )
 
 
 def get_email_login(conn: sqlite3.Connection, email: str) -> str | None:
