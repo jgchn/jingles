@@ -92,6 +92,7 @@ def make_pr(number: int = 1234, **overrides) -> PRSnapshot:
         is_draft=False,
         head_sha="a" * 40,
         base_ref="main",
+        default_branch="main",
         head_ref=f"feature-{number}",
         head_repo=REPO,
         requested_reviewers=(OWNER,),

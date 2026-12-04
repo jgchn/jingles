@@ -156,6 +156,7 @@ class GitHubClient:
             is_draft=bool(pr.get("draft")),
             head_sha=pr["head"]["sha"],
             base_ref=pr["base"]["ref"],
+            default_branch=(pr["base"].get("repo") or {}).get("default_branch", ""),
             head_ref=pr["head"]["ref"],
             head_repo=(pr["head"].get("repo") or {}).get("full_name", ""),
             requested_reviewers=tuple(_login(u) for u in pr.get("requested_reviewers") or ()),

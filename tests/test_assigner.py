@@ -238,6 +238,33 @@ def test_a_bigger_owner_reviewing_covers_it(setup, conn, now, mirror, fake_githu
     assert rec.reason == "Already covered by bob."
 
 
+def test_the_default_branch_comes_from_github_not_the_mirror_head(setup, conn, now, mirror):
+    a, pr = setup()
+    # As two of the cluster's mirror clones have it; git won't set this name itself.
+    (mirror.path / ".git" / "HEAD").write_text("ref: refs/heads/.invalid\n")
+
+    rec = a.decide(conn, pr, [], now)
+
+    ev = json.loads(rec.evidence_json)
+    assert ev["builds_on_my_work"] == {
+        "base_branch_is_mine": False,
+        "mine": False,
+        "my_commits_in_pr": [],
+    }
+    assert rec.reason == "Nothing connects you to this PR."
+
+
+def test_a_base_branch_of_mine_is_building_on_my_work(setup, conn, now, mirror):
+    mirror.git("checkout", "-q", "-b", "stack", "main")
+    mirror.commit({"stack.txt": "base\n"}, "My base", ME)  # the branch's tip is mine
+    mirror.git("checkout", "-q", "main")
+    a, pr = setup(ScriptedLLM(SKIP), base_ref="stack")
+
+    ev = json.loads(a.decide(conn, pr, [], now).evidence_json)
+
+    assert ev["builds_on_my_work"]["base_branch_is_mine"] is True
+
+
 def test_linked_discussion_i_took_part_in_is_evidence(setup, conn, now, fake_github):
     fake_github.discussions[(REPO, 5)] = Discussion(REPO, 5, False, "frank", (), (OWNER,))
     fake_github.xrefs[(REPO, 7)] = [("other/repo", 9)]  # not watched: never fetched

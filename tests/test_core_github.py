@@ -41,7 +41,7 @@ def pull(number: int = 7, **kw) -> dict:
         "merged_at": None,
         "draft": False,
         "head": {"sha": "abc", "ref": "routing", "repo": {"full_name": REPO}},
-        "base": {"ref": "main"},
+        "base": {"ref": "main", "repo": {"default_branch": "main"}},
         "requested_reviewers": [user("jgchn")],
         "requested_teams": [{"slug": "core"}],
         "mergeable": None,
@@ -149,6 +149,7 @@ def test_get_pr_builds_full_snapshot() -> None:
     assert snap.gh_state == "merged" and snap.body == "" and snap.mergeable == "CONFLICTING"
     assert snap.requested_reviewers == ("jgchn",)
     assert (snap.head_ref, snap.head_repo) == ("routing", REPO)
+    assert snap.default_branch == "main"
     assert snap.requested_teams == ("inference-sim/core",)
     assert snap.review_requests == (
         ReviewRequestEvent("jgchn", False, datetime(2026, 12, 1, 11, tzinfo=UTC)),
