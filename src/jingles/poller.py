@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from jingles import db, posting, statemachine
+from jingles import db, posting, reviewing, statemachine
 from jingles.assigner import Assigner
 from jingles.config import Config
 from jingles.control import ControlIssue
@@ -53,9 +53,10 @@ class Poller:
 
         - Refresh my teams (db.replace_teams) when older than 24h.
         - list_open_prs; get_pr only for PRs whose head sha or updated_at differs from the
-          db row, plus my open PRs every cycle (checks and mergeable change without updated_at).
+          db row, plus my open PRs and PRs whose review waits for green CI every cycle
+          (checks and mergeable change without updated_at).
         - Re-fetch db rows still open on GitHub's list but missing from it (closed/merged).
-        - statemachine.observe() each fetched snapshot.
+        - statemachine.observe() each fetched snapshot, then reviewing.acknowledge_held.
         - list_issues since the last cycle; db.upsert_issue each.
         - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
         - With an assigner, decide its candidates in each repo after observing it (4.7).
@@ -112,10 +113,11 @@ class Poller:
         for number in to_fetch:
             with self._guard(f"{repo}#{number}", auth_stops_repo=True):
                 snap = self._github.get_pr(repo, number)
-                statemachine.observe(
+                rec = statemachine.observe(
                     conn, self._cfg, snap, teams, self._launcher, now, self._notify
                 )
                 self._seen_updated[(repo, number)] = snap.updated_at
+                reviewing.acknowledge_held(conn, self._cfg, self._github, rec, snap)
         if self._assigner:
             for pr in self._assigner.candidates(conn, repo):
                 with self._guard(f"{repo}#{pr.number} assigner", auth_stops_repo=True):
@@ -129,7 +131,9 @@ class Poller:
             return True
         row = db.get_pr(conn, item.repo, item.number)
         seen = self._seen_updated.get((item.repo, item.number))
-        return row is None or row.head_sha != item.head_sha or seen != item.updated_at
+        if row is None or row.review_held_since is not None:  # CI moves without updated_at
+            return True
+        return row.head_sha != item.head_sha or seen != item.updated_at
 
     def _poll_issues(self, conn: sqlite3.Connection, repo: str, now: datetime) -> None:
         since = self._issues_since.get(repo) or (

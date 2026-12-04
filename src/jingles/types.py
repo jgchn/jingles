@@ -6,13 +6,15 @@ All datetimes are timezone-aware UTC.
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
 PostingMode = Literal["manual", "auto"]
+ReviewEvent = Literal["COMMENT", "APPROVE"]
+ReactionContent = Literal["+1", "eyes"]  # the only reactions Jingles ever adds
 GitHubState = Literal["open", "closed", "merged"]
 Mergeable = Literal["MERGEABLE", "CONFLICTING", "UNKNOWN"]
 ChecksState = Literal["success", "failure", "pending"]
@@ -70,7 +72,7 @@ class Trigger(StrEnum):
     STATE_CHANGE = "state_change"  # reopened, draft toggled
     CI_FAILED = "ci_failed"
     CONFLICT = "conflict"
-    CI_FINISHED = "ci_finished"  # CI finished on a head the reviewer was waiting on
+    CI_FINISHED = "ci_finished"  # CI passed on a head whose review was held for it
     FOLLOW_UP = "follow_up"  # reviewer -> fixer -> reviewer loop, or a dirty re-run
     MANUAL = "manual"  # /pr command or a /rereview comment on the control issue
 
@@ -80,7 +82,6 @@ class Outcome(StrEnum):
     READY = "READY"
     REJECT = "REJECT"
     CLOSED = "CLOSED"
-    WAITING_ON_CI = "WAITING_ON_CI"  # reviewer: nothing to fix, only CI is still running
     DONE = "DONE"
     BLOCKED = "BLOCKED"
 
@@ -101,9 +102,7 @@ class AlertKind(StrEnum):
 # The final line keyword and the outcomes each agent may emit.
 RESULT_KEYWORD: dict[RunKind, str] = {RunKind.REVIEWER: "VERDICT", RunKind.FIXER: "STATUS"}
 ALLOWED_OUTCOMES: dict[RunKind, frozenset[Outcome]] = {
-    RunKind.REVIEWER: frozenset(
-        {Outcome.CONTINUE, Outcome.WAITING_ON_CI, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}
-    ),
+    RunKind.REVIEWER: frozenset({Outcome.CONTINUE, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}),
     RunKind.FIXER: frozenset({Outcome.CONTINUE, Outcome.DONE, Outcome.BLOCKED}),
 }
 
@@ -172,6 +171,8 @@ class PRActivity:
     is_agent: bool  # marker in body, or an inline comment belonging to a marked review
     is_bot: bool = False  # GitHub App / bot account; never counts as human activity
     review_state: str | None = None  # APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+    id: int = 0  # GitHub's id, in the id space of its kind
+    reply_to: int | None = None  # review_comment: the first comment of its thread, if a reply
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,21 @@ class CheckRun:
 
 
 _FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "action_required"})
+
+
+def checks_state(checks: Sequence[CheckRun], ignore: Collection[str] = ()) -> ChecksState | None:
+    """Aggregate CI state of checks, leaving out those named in ignore; None when none are
+    left. A failed check reads "pending" until every check has finished, so CI_FAILED
+    waits for the workflow runs to complete: only then are all failures known, their logs
+    saved, and a re-run allowed."""
+    counted = [c for c in checks if c.name not in ignore]
+    if not counted:
+        return None
+    if any(c.status != "completed" for c in counted):
+        return "pending"
+    if any(c.conclusion in _FAILED_CONCLUSIONS for c in counted):
+        return "failure"
+    return "success"
 
 
 @dataclass(frozen=True)
@@ -237,16 +253,8 @@ class PRSnapshot:
 
     @property
     def checks_state(self) -> ChecksState | None:
-        """Aggregate CI state; None when the head has no checks. A failed check reads
-        "pending" until every check has finished, so CI_FAILED waits for the workflow runs
-        to complete: only then are all failures known, their logs saved, and a re-run allowed."""
-        if not self.checks:
-            return None
-        if any(c.status != "completed" for c in self.checks):
-            return "pending"
-        if any(c.conclusion in _FAILED_CONCLUSIONS for c in self.checks):
-            return "failure"
-        return "success"
+        """CI state of all the head's checks (types.checks_state); None without checks."""
+        return checks_state(self.checks)
 
 
 @dataclass(frozen=True)
@@ -308,44 +316,85 @@ class DraftComment:
 
 @dataclass(frozen=True)
 class ReviewPayload:
-    """What the reviewer writes to $REVIEW_OUT: the create-review body (DESIGN.md 4.6).
-
-    The controller posts it with event COMMENT; agents never post. Build one from
-    untrusted agent output with parse_review.
+    """What the reviewer writes to $REVIEW_OUT: the create-review body (DESIGN.md 4.6),
+    plus requests the controller checks before carrying them out (reviewing.py): event
+    APPROVE, the threads to resolve (by their first comment's id), and reactions to add
+    (comment id -> content). Agents never post. Build one from untrusted agent output with
+    parse_review.
     """
 
     commit_id: str
     body: str
     comments: tuple[DraftComment, ...] = ()
+    event: ReviewEvent = "COMMENT"
+    resolve: tuple[int, ...] = ()
+    react: tuple[tuple[int, ReactionContent], ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        """Nothing to post: no inline comments and no body beyond a marker."""
+        return not self.comments and not split_agent_marker(self.body)[0].strip()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "commit_id": self.commit_id,
             "body": self.body,
             "comments": [c.to_dict() for c in self.comments],
+            "event": self.event,
+            "resolve": list(self.resolve),
+            "react": [{"comment_id": i, "content": c} for i, c in self.react],
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "ReviewPayload":
         comments = tuple(DraftComment.from_dict(c) for c in d.get("comments") or ())
-        return cls(commit_id=d["commit_id"], body=d.get("body", ""), comments=comments)
+        return cls(
+            commit_id=d["commit_id"],
+            body=d.get("body", ""),
+            comments=comments,
+            event=d.get("event") or "COMMENT",
+            resolve=tuple(d.get("resolve") or ()),
+            react=tuple((r["comment_id"], r["content"]) for r in d.get("react") or ()),
+        )
+
+
+MAX_RESOLVES = 100  # and reactions
 
 
 def parse_review(raw: Any, commit_id: str) -> ReviewPayload:
     """Validate the reviewer's $REVIEW_OUT JSON for the run that reviewed commit_id.
 
-    event, if present, must be COMMENT; commit_id must match; every other top-level or
-    comment field is dropped. Raises ValueError on anything else.
+    event, if present, must be COMMENT or APPROVE; commit_id must match, and only a payload
+    with no body or comments (resolve alone, say) may leave it out; resolve is a list of
+    positive comment ids, react a list of {comment_id, content "+1" or "eyes"} (the first
+    per comment counts). Every other top-level or comment field is dropped. Raises
+    ValueError on anything else.
     """
     if not isinstance(raw, dict):
         raise ValueError("review must be a JSON object")
-    if raw.get("event", "COMMENT") != "COMMENT":
-        raise ValueError(f"review event must be COMMENT, got {raw['event']!r}")
-    if raw.get("commit_id") != commit_id:
-        raise ValueError(f"review commit_id {raw.get('commit_id')!r} is not the run's {commit_id}")
+    event = raw.get("event", "COMMENT")
+    if event not in ("COMMENT", "APPROVE"):
+        raise ValueError(f"review event must be COMMENT or APPROVE, got {event!r}")
     body, comments = raw.get("body", ""), raw.get("comments") or []
     if not isinstance(body, str) or not isinstance(comments, list):
         raise ValueError("review body must be a string and comments a list")
+    if raw.get("commit_id", None if body or comments else commit_id) != commit_id:
+        raise ValueError(f"review commit_id {raw.get('commit_id')!r} is not the run's {commit_id}")
+    resolve = raw.get("resolve") or []
+    if not isinstance(resolve, list) or len(resolve) > MAX_RESOLVES:
+        raise ValueError(f"review resolve must be a list of at most {MAX_RESOLVES} comment ids")
+    if any(type(i) is not int or i <= 0 for i in resolve):
+        raise ValueError(f"review resolve ids must be positive integers: {resolve!r}")
+    react = raw.get("react") or []
+    if not isinstance(react, list) or len(react) > MAX_RESOLVES:
+        raise ValueError(f"review react must be a list of at most {MAX_RESOLVES} reactions")
+    reactions: dict[int, ReactionContent] = {}
+    for r in react:
+        if not (isinstance(r, dict) and type(r.get("comment_id")) is int and r["comment_id"] > 0):
+            raise ValueError(f"bad review reaction: {r!r}")
+        if r.get("content") not in ("+1", "eyes"):
+            raise ValueError(f"review reactions may only be +1 or eyes: {r!r}")
+        reactions.setdefault(r["comment_id"], r["content"])
     parsed = []
     for c in comments:
         if not (isinstance(c, dict) and isinstance(c.get("path"), str)):
@@ -359,7 +408,14 @@ def parse_review(raw: Any, commit_id: str) -> ReviewPayload:
             if c.get(key) not in (None, "LEFT", "RIGHT"):
                 raise ValueError(f"review comment {key} must be LEFT or RIGHT: {c!r}")
         parsed.append(DraftComment.from_dict(c))
-    return ReviewPayload(commit_id=commit_id, body=body, comments=tuple(parsed))
+    return ReviewPayload(
+        commit_id,
+        body,
+        tuple(parsed),
+        event,
+        tuple(dict.fromkeys(resolve)),
+        tuple(reactions.items()),
+    )
 
 
 @dataclass(frozen=True)
@@ -436,6 +492,7 @@ class Draft:
     posted_review_url: str | None = None  # the pending review's URL until I submit it
     posted_at: datetime | None = None
     review_id: int | None = None  # the GitHub review it became, tracked by id (not marker)
+    event: ReviewEvent = "COMMENT"  # APPROVE only once the controller allowed the request
 
 
 @dataclass(frozen=True)
@@ -448,6 +505,19 @@ class Review:
     state: str
     body: str
     html_url: str
+
+
+@dataclass(frozen=True)
+class ReviewThread:
+    """One inline review thread, from GraphQL (REST shows no resolved state), with the
+    author and body of the review its first comment belongs to."""
+
+    id: str  # GraphQL node id, for resolveReviewThread
+    is_resolved: bool
+    comment_id: int  # the first comment's REST id
+    path: str
+    review_author: str
+    review_body: str
 
 
 @dataclass(frozen=True)
@@ -583,11 +653,39 @@ class GitHubAPI(Protocol):
     def get_user_teams(self) -> list[str]: ...
 
     def post_review(
-        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
-    ) -> str: ...
+        self,
+        repo: str,
+        number: int,
+        commit_id: str,
+        body: str,
+        comments: Sequence[DraftComment],
+        event: ReviewEvent = "COMMENT",
+    ) -> Review:
+        """Submit one review, event COMMENT or APPROVE."""
+        ...
 
-    def find_review(self, repo: str, number: int, marker: str) -> str | None:
-        """html_url of my review on the PR whose last line is marker, else None."""
+    def find_review(self, repo: str, number: int, marker: str) -> Review | None:
+        """My review on the PR whose last line is marker, else None."""
+        ...
+
+    def dismiss_review(self, repo: str, number: int, review_id: int, message: str) -> None:
+        """Dismiss an approval; Jingles only ever dismisses its own."""
+        ...
+
+    def review_threads(self, repo: str, number: int) -> list[ReviewThread]:
+        """The PR's inline review threads, with their resolved state."""
+        ...
+
+    def resolve_review_thread(self, thread_id: str) -> None: ...
+
+    def add_reaction(
+        self,
+        repo: str,
+        kind: Literal["comment", "review_comment"],
+        comment_id: int,
+        content: ReactionContent,
+    ) -> None:
+        """React to a PR conversation comment or an inline comment; an existing one is fine."""
         ...
 
     def my_pending_review(self, repo: str, number: int) -> Review | None:

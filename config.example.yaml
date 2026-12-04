@@ -31,6 +31,8 @@ review:
     my_prs: manual               # v0 shadow phase: nothing is submitted but by me
   include_team_requests: true
   stale_after: 48h
+  ignore_checks: []              # check names that don't hold a review for green CI
+  approve: false                 # auto mode: a READY review of others' PRs approves them
 fixer:
   authors: []                    # [jgchn] turns the fixer on for my PRs (needs a wider token)
   max_rounds: 5

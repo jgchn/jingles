@@ -49,7 +49,6 @@ DRAFT_TEXT = {
 }
 OUTCOME_TEXT = {
     Outcome.CONTINUE: "Continue",
-    Outcome.WAITING_ON_CI: "Waiting on CI",
     Outcome.READY: "Ready to merge",
     Outcome.REJECT: "Reject",
     Outcome.CLOSED: "Closed",
@@ -191,12 +190,17 @@ class _Ctx:
     def review_text(self, pr: PRRecord) -> str:
         run = _latest_finished(self.conn, pr)
         active = db.active_run(self.conn, pr.repo, pr.number)
+        text = ""
         if run and run.outcome:
-            text = OUTCOME_TEXT.get(run.outcome, run.outcome.value)
-            return f"Agent review: {text}{f' ({run.detail})' if run.detail else ''}."
-        if active:
-            return "Agent review: in progress."
-        return ""
+            verdict = OUTCOME_TEXT.get(run.outcome, run.outcome.value)
+            text = f"Agent review: {verdict}{f' ({run.detail})' if run.detail else ''}."
+        elif active:
+            text = "Agent review: in progress."
+        if pr.review_held_since and not active:  # the green-CI gate (DESIGN.md 4.3)
+            red = pr.checks_state == "failure"
+            hold = "CI failed, waiting on the author." if red else "Waiting on green CI."
+            text = f"{text} {hold}".strip()
+        return text
 
     def needs_line(self, pr: PRRecord) -> str:
         parts = [self.pr_link(pr), _esc(self.summary(pr)), _esc(self.review_text(pr))]

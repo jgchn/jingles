@@ -21,6 +21,7 @@ ENV_SANDBOX_URL = "JINGLES_SANDBOX_URL"  # cluster.controller_internal_url
 ENV_REVIEW_OUT = "REVIEW_OUT"  # the reviewer writes its review JSON here; the controller posts
 ENV_FIX_OUT = "FIX_OUT"  # the fixer writes its replies JSON here; the controller posts them
 ENV_CI_LOGS = "JINGLES_CI_LOGS"  # dir of failed CI job logs the controller fetched for the fixer
+ENV_REVIEW_CONTEXT = "JINGLES_REVIEW_CONTEXT"  # the reviewer's review-context.json
 # claude_config_dir/<runs.config_sha>, mounted read-only: agent files, CLAUDE.md, cluster prompt
 ENV_AGENT_CONFIG = "JINGLES_AGENT_CONFIG"
 ENV_WORKTREE = "JINGLES_WORKTREE"  # set by agent_run for claude; sandbox-run resolves cwd from it
@@ -36,6 +37,8 @@ RESULT_FILE = "result.json"  # types.RunResult.to_dict()
 FIX_FILE = "fix.json"  # $FIX_OUT, a types.FixPayload
 BUNDLE_FILE = "fix.bundle"  # the fixer's new commits, bundled by agent_run for the controller
 CI_LOGS_DIR = "ci-logs"  # $JINGLES_CI_LOGS: <job>.log tails, written before a fixer run starts
+# $JINGLES_REVIEW_CONTEXT, written before a reviewer run starts (reviewing.write_review_context)
+REVIEW_CONTEXT_FILE = "review-context.json"
 
 # Let git authenticate to GitHub with GH_TOKEN, without writing credentials to disk. The
 # helper is a shell function, not `gh auth git-credential`: git runs under CAPPED_GIT's

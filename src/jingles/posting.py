@@ -8,8 +8,9 @@ validated review is saved as a draft, then delivered by posting mode:
   user per PR, so an older agent pending review (a stored review id, or a body whose last
   line is a Jingles marker) is deleted first and its draft superseded. My own pending
   review is never touched: the draft waits and is retried on the next poll.
-- auto: post_draft posts it as a submitted COMMENT review. A post whose outcome is
-  unknown (timeout, crash) is looked up by its marker instead of sent twice.
+- auto: post_draft posts it as a submitted COMMENT review, or APPROVE where reviewing.py
+  allowed the agent's request. A post whose outcome is unknown (timeout, crash) is looked
+  up by its marker instead of sent twice.
 
 Each poll, sync_drafts follows the pending reviews by id (I may edit the body and its
 marker): submitted means posted, with feedback for agent comments I deleted (bad) or
@@ -126,8 +127,9 @@ def publish_pending(
 def post_draft(
     conn: sqlite3.Connection, github: GitHubAPI, draft: Draft, now: datetime
 ) -> str | None:
-    """Auto mode: claim the draft and post it as one COMMENT review at draft.commit_id;
-    returns the review URL, or None if the draft wasn't pending.
+    """Auto mode: claim the draft and post it as one review at draft.commit_id, with the
+    draft's event (COMMENT, or APPROVE where reviewing.py allowed it); returns the review
+    URL, or None if the draft wasn't pending.
 
     If GitHub refuses the review, the draft is rejected; on another 4xx it is released for
     the next poll. If the outcome is unknown (timeout, 5xx), GitHub is checked for the
@@ -137,7 +139,9 @@ def post_draft(
         return None
     body, comments = review_body(draft), clean_comments(draft.comments)
     try:
-        url = github.post_review(draft.repo, draft.number, draft.commit_id, body, comments)
+        review = github.post_review(
+            draft.repo, draft.number, draft.commit_id, body, comments, draft.event
+        )
     except Exception as e:
         status = e.status if isinstance(e, GitHubError) else None
         if status is not None and status < 500:
@@ -145,13 +149,14 @@ def post_draft(
         elif url := _settle(conn, github, draft, body, comments, now):
             return url
         raise
-    db.mark_draft_posted(conn, draft.id, url, body, comments, now)
-    return url
+    db.mark_draft_posted(conn, draft.id, review.html_url, body, comments, now, review.id)
+    return review.html_url
 
 
 def sync_drafts(conn: sqlite3.Connection, github: GitHubAPI, repo: str, now: datetime) -> None:
     """Each poll, for repo's live drafts, oldest first: drop those whose PR closed, follow
-    the pending reviews on GitHub, and retry the ones not up yet (pending or waiting)."""
+    the pending reviews on GitHub, and retry the ones not up yet (pending or waiting). An
+    approval retried after the PR's head moved goes up as a comment instead."""
     for draft in reversed(db.list_drafts(conn, LIVE, repo=repo)):
         pr = db.get_pr(conn, draft.repo, draft.number)
         if pr is None or pr.gh_state != "open":
@@ -159,6 +164,9 @@ def sync_drafts(conn: sqlite3.Connection, github: GitHubAPI, repo: str, now: dat
         elif draft.status is DraftStatus.ON_GITHUB:
             _follow(conn, github, draft, now)
         else:
+            if draft.event == "APPROVE" and pr.head_sha != draft.commit_id:
+                db.set_draft_event(conn, draft.id, "COMMENT")
+                draft = replace(draft, event="COMMENT")
             run = db.get_run(conn, draft.run_id)
             deliver_draft(conn, github, draft, run.posting if run else "manual", now)
 
@@ -248,12 +256,13 @@ def _settle(
     """For an auto draft in POSTING: mark it posted if GitHub has its marker, else release
     it. If GitHub can't be asked, it stays POSTING until the next startup."""
     try:
-        url = github.find_review(draft.repo, draft.number, marker(draft))
+        review = github.find_review(draft.repo, draft.number, marker(draft))
     except Exception:
         log.exception("can't tell whether draft %d was posted; it stays claimed", draft.id)
         return None
-    if url is None:
+    if review is None:
         db.release_draft(conn, draft.id)
         return None
-    db.mark_draft_posted(conn, draft.id, url, body, list(comments), now)
+    url = review.html_url or f"https://github.com/{draft.repo}/pull/{draft.number}"
+    db.mark_draft_posted(conn, draft.id, url, body, list(comments), now, review.id)
     return url

@@ -6,6 +6,11 @@ round_count; the poller calls observe(), the launcher calls on_run_finished(). E
 public function holds _LOCK across its read-decide-write, so the poller and launcher
 threads can't overwrite each other's update of the same PR row.
 
+A review of new code waits for green CI (4.3): instead of a run, the PR gets
+review_held_since, and each poll starts the reviewer once every check that counts passed
+on the head (or none showed up within NO_CHECKS_WAIT). Red CI and conflicts are the
+author's to act on, so nothing is posted meanwhile; a new push restarts the hold.
+
 It also decides the pings about my PRs (DESIGN.md 5.1), sent through notify: ready to
 merge (the latest review of the current head says READY, CI is green, and there is no
 conflict; once per head), rejected by the reviewer, and the fixer loop blocked.
@@ -13,11 +18,12 @@ conflict; once per head), rejected by the reviewer, and the fixer loop blocked.
 
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 from collections.abc import Collection
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from jingles import db
 from jingles.config import Config
@@ -35,10 +41,21 @@ from jingles.types import (
     RunResult,
     RunStatus,
     Trigger,
+    checks_state,
 )
 
+log = logging.getLogger(__name__)
+
+# A head without any checks this long after the hold began gets its review anyway, so
+# repos without CI are still reviewed.
+NO_CHECKS_WAIT = timedelta(minutes=5)
 # Triggers only the fixer acts on; on PRs without the fixer they are recorded but not run.
 _FIXER_ONLY = frozenset({Trigger.CI_FAILED, Trigger.CONFLICT})
+# Reviewer triggers that bring code to review, so the review waits for green CI. A comment
+# alone (answer it now) and a re-request (asked for now) don't wait.
+_NEW_CODE = frozenset(
+    {Trigger.NEW_PR, Trigger.NEW_COMMITS, Trigger.STATE_CHANGE, Trigger.REVIEW_REQUESTED}
+)
 # One controller process; db.upsert_pr rewrites the whole row, so updates must not interleave.
 _LOCK = threading.Lock()
 # DONE and BLOCKED PRs wake only on these (4.2): comments alone don't reopen a finished
@@ -111,7 +128,7 @@ def detect_changes(
     - STATE_CHANGE: reopened or draft toggled
     - REVIEW_REQUESTED: a new or repeated request for me or one of my_teams
     - my PRs only: CI_FAILED (checks newly failure), CONFLICT (mergeable newly CONFLICTING)
-    CI_FINISHED needs the db, so observe adds it (_claim_ci_finished).
+    CI_FINISHED is not a change: observe starts a held review with it (_release_hold).
     """
     if prev is None:
         return [Trigger.NEW_PR]
@@ -157,6 +174,9 @@ def observe(
     - Closed/merged PRs move to DONE with no run.
     - If the PR has an active run (db.active_run), set dirty instead of enqueuing.
     - Snoozed PRs (snoozed_until > now) don't enqueue unless the snapshot changed.
+    - A reviewer run for new code (_NEW_CODE, unless a re-request is among the triggers)
+      waits for green CI: review_held_since is set (to now on new commits) and the run
+      starts, with CI_FINISHED, on the poll that finds the gate open (_ci_passed).
     - Posting mode comes from cfg.posting_mode(author).
     - A DONE PR of mine whose READY review is now green and mergeable pings notify.
     Returns the stored record.
@@ -183,15 +203,15 @@ def _observe(
         triggers.append(Trigger.REVIEW_REQUESTED)  # e.g. a team request seen after a refresh
 
     rec = _record_from_snapshot(prev, snap, now)
-    if _claim_ci_finished(conn, rec, now):
-        triggers.append(Trigger.CI_FINISHED)
     rec = replace(
         rec,
         review_requested_ever=requested_before or source is not None,
         requested_via=source or (prev.requested_via if prev else None),
         last_activity_at=now if triggers else rec.last_activity_at,
     )
-    rec = _apply_triggers(conn, cfg, rec, prev, snap, triggers, launcher, now)
+    rerequest = requested_before and Trigger.REVIEW_REQUESTED in triggers
+    rec = _apply_triggers(conn, cfg, rec, prev, snap, triggers, rerequest, launcher, now)
+    rec = _release_hold(conn, cfg, rec, snap, launcher, now)
     db.upsert_pr(conn, rec)
     return rec
 
@@ -209,18 +229,20 @@ def on_run_finished(
     """Transition after a run (4.2). Called by the launcher after db.finish_run (and, for a
     fixer, after its work was pushed and posted).
 
-    Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; WAITING_ON_CI -> WAITING
-    (observe wakes the reviewer once CI finishes); READY/REJECT/CLOSED -> DONE.
-    Fixer: CONTINUE -> REVIEWING (enqueue FOLLOW_UP reviewer); DONE -> DONE; BLOCKED -> BLOCKED.
+    Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; READY/REJECT/CLOSED -> DONE.
+    Fixer: CONTINUE -> REVIEWING (enqueue FOLLOW_UP reviewer); DONE -> DONE, or WAITING
+    while a review is held for green CI; BLOCKED -> BLOCKED.
     A fixer run that pushed (run.pushed_sha) makes that commit the PR's head, unless the
-    poller already saw the head move, and the follow-up run is requested for it.
+    poller already saw the head move.
     Fixer runs increment round_count; past fixer.max_rounds -> BLOCKED.
     Failed run (result.ok False): state unchanged. If the PR is dirty, clear it and
     enqueue a FOLLOW_UP run of the right kind.
+    A follow-up reviewer for a head other than the run's (the fixer's push, or commits
+    seen during the run) is held for green CI instead (WAITING), as in observe.
     On my PRs, notify gets the ready, rejected, and blocked pings.
     """
     with _LOCK:
-        _on_run_finished(conn, cfg, run, result, launcher, notify)
+        _on_run_finished(conn, cfg, run, result, launcher, now, notify)
 
 
 def _on_run_finished(
@@ -229,6 +251,7 @@ def _on_run_finished(
     run: RunRecord,
     result: RunResult,
     launcher: Launcher,
+    now: datetime,
     notify: NotifyFn | None = None,
 ) -> None:
     pr = db.get_pr(conn, run.repo, run.number)
@@ -238,7 +261,8 @@ def _on_run_finished(
             db.update_pr(conn, pr.repo, pr.number, dirty=False)
         return
 
-    if run.pushed_sha and pr.head_sha == run.head_sha:
+    pushed = bool(run.pushed_sha) and pr.head_sha == run.head_sha
+    if pushed:
         # The poller sees the fixer's push a cycle later (and GitHub's refs/pull a moment
         # later), so the follow-up targets the pushed commit, not the stale stored head;
         # storing it also keeps the poller from taking the push for new commits. A head
@@ -249,10 +273,27 @@ def _on_run_finished(
     if follow_up is None and pr.dirty and state != PRState.BLOCKED:
         follow_up = RunKind.FIXER if state == PRState.FIXING else RunKind.REVIEWER
         state = PRState.FIXING if follow_up == RunKind.FIXER else PRState.REVIEWING
+    held = pr.review_held_since
+    reviewed = run.kind == RunKind.REVIEWER and result.ok and pr.head_sha == run.head_sha
+    if reviewed and result.outcome != Outcome.CONTINUE:
+        held = None  # a final verdict on this head: green CI has nothing to add
+    if follow_up == RunKind.REVIEWER and pr.head_sha != run.head_sha:
+        # New code since the run started: its review waits for green CI. A push of the
+        # fixer's is a head first seen now.
+        held, follow_up, state = (now if pushed else held or now), None, PRState.WAITING
+    elif run.kind == RunKind.FIXER and state == PRState.DONE and held:
+        state = PRState.WAITING  # nothing to fix, but the held review is still to come
     if follow_up:
         launcher.enqueue(_request(cfg, pr, follow_up, Trigger.FOLLOW_UP))
     db.update_pr(
-        conn, pr.repo, pr.number, state=state, round_count=rounds, dirty=False, head_sha=pr.head_sha
+        conn,
+        pr.repo,
+        pr.number,
+        state=state,
+        round_count=rounds,
+        dirty=False,
+        head_sha=pr.head_sha,
+        review_held_since=held,
     )
     if notify is None or not cfg.is_mine(pr.author) or not result.ok:
         return
@@ -333,12 +374,13 @@ def _apply_triggers(
     prev: PRRecord | None,
     snap: PRSnapshot,
     triggers: list[Trigger],
+    rerequest: bool,
     launcher: Launcher,
     now: datetime,
 ) -> PRRecord:
-    """Decide state, dirty, and whether to enqueue; returns the updated record."""
+    """Decide state, dirty, the review hold, and whether to enqueue; returns the record."""
     if snap.gh_state != "open":
-        return replace(rec, state=PRState.DONE)
+        return replace(rec, state=PRState.DONE, review_held_since=None)
     if not (cfg.is_mine(snap.author) or rec.review_requested_ever):
         return replace(rec, state=PRState.UNTRACKED)
 
@@ -354,6 +396,19 @@ def _apply_triggers(
         return replace(rec, state=PRState.WAITING) if newly_tracked or woke else rec
 
     active = db.active_run(conn, rec.repo, rec.number)
+    if _NEW_CODE.intersection(triggers) and not rerequest:
+        # New code's review waits for green CI, even while the fixer takes the same poll
+        # (CI already red, say); a new push restarts the hold on its head.
+        if rec.review_held_since is None or Trigger.NEW_COMMITS in triggers:
+            rec = replace(rec, review_held_since=now)
+        if kind == RunKind.REVIEWER:
+            if active or not _ci_passed(cfg, snap, rec.review_held_since, now):
+                if state in _FINISHED:  # a person woke the loop: a fresh set of rounds
+                    rec = replace(rec, round_count=0)
+                if active:
+                    return replace(rec, state=PRState.REVIEWING) if newly_tracked else rec
+                return replace(rec, state=PRState.WAITING)
+            rec = replace(rec, review_held_since=None)
     if active:
         if newly_tracked:  # e.g. a manual run is in flight when the request arrives
             rec = replace(rec, state=PRState.REVIEWING)
@@ -366,10 +421,40 @@ def _apply_triggers(
         return replace(rec, state=PRState.WAITING) if newly_tracked else rec
 
     launcher.enqueue(_request(cfg, rec, kind, _primary(cfg, snap.author, kind, triggers)))
-    if state in _FINISHED and any(t not in _FIXER_ONLY | {Trigger.CI_FINISHED} for t in triggers):
+    if state in _FINISHED and any(t not in _FIXER_ONLY for t in triggers):
         # A person woke the loop up (CI or a conflict alone doesn't): a fresh set of rounds.
         rec = replace(rec, round_count=0)
     return replace(rec, state=PRState.FIXING if kind == RunKind.FIXER else PRState.REVIEWING)
+
+
+def _release_hold(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    rec: PRRecord,
+    snap: PRSnapshot,
+    launcher: Launcher,
+    now: datetime,
+) -> PRRecord:
+    """Start the held review once its gate opens, when no run is active and the PR isn't
+    snoozed; returns the updated record."""
+    held = rec.review_held_since
+    if held is None or rec.state == PRState.UNTRACKED or rec.gh_state != "open":
+        return rec
+    if rec.snoozed_until is not None and rec.snoozed_until > now:
+        return rec
+    if db.active_run(conn, rec.repo, rec.number) or not _ci_passed(cfg, snap, held, now):
+        return rec
+    log.info("%s#%d: CI passed %s after the hold began", rec.repo, rec.number, now - held)
+    launcher.enqueue(_request(cfg, rec, RunKind.REVIEWER, Trigger.CI_FINISHED))
+    return replace(rec, review_held_since=None, state=PRState.REVIEWING)
+
+
+def _ci_passed(cfg: Config, snap: PRSnapshot, held_since: datetime, now: datetime) -> bool:
+    """The green-CI gate (4.3): every check that counts passed on the head, or it has gone
+    NO_CHECKS_WAIT without any checks since the hold began."""
+    if not snap.checks:
+        return now - held_since >= NO_CHECKS_WAIT
+    return checks_state(snap.checks, cfg.review.ignore_checks) in (None, "success")
 
 
 def _fixer_triggers(cfg: Config, author: str) -> frozenset[Trigger]:
@@ -413,8 +498,6 @@ def _next_state(
         return pr.state, None
     out = result.outcome
     if kind == RunKind.REVIEWER:
-        if out == Outcome.WAITING_ON_CI:
-            return PRState.WAITING, None
         if out != Outcome.CONTINUE:
             return PRState.DONE, None
         if not (cfg.is_mine(pr.author) and cfg.fixer_enabled_for(pr.author)):
@@ -427,30 +510,6 @@ def _next_state(
     if out == Outcome.BLOCKED or rounds >= cfg.fixer.max_rounds:
         return PRState.BLOCKED, None
     return PRState.REVIEWING, RunKind.REVIEWER
-
-
-def _latest_review(conn: sqlite3.Connection, pr: PRRecord) -> RunRecord | None:
-    done = db.list_runs(conn, pr.repo, pr.number, [RunStatus.SUCCEEDED], limit=20)
-    return next((r for r in done if r.kind == RunKind.REVIEWER), None)
-
-
-def _claim_ci_finished(conn: sqlite3.Connection, pr: PRRecord, now: datetime) -> bool:
-    """True, once per head, when the latest review of this head said WAITING_ON_CI and CI
-    has since finished. Checked on every poll rather than on the pending-to-done change,
-    so CI that finishes while that review is still running isn't missed. Not claimed while
-    snoozed, since an unchanged snoozed PR doesn't enqueue and the claim would be lost."""
-    if pr.state not in (PRState.WAITING, PRState.DORMANT) or pr.checks_state == "pending":
-        return False
-    if pr.snoozed_until is not None and pr.snoozed_until > now:
-        return False
-    review = _latest_review(conn, pr)
-    if review is None or review.outcome != Outcome.WAITING_ON_CI or review.head_sha != pr.head_sha:
-        return False
-    key = db.ci_finished_kv_key(pr.repo, pr.number)
-    if db.get_kv(conn, key) == pr.head_sha:
-        return False
-    db.set_kv(conn, key, pr.head_sha)
-    return True
 
 
 def _link(pr: PRRecord) -> str:
@@ -468,7 +527,7 @@ def _ping_ready(
         return
     if pr.mergeable != "MERGEABLE":
         return
-    review = _latest_review(conn, pr)
+    review = db.latest_review(conn, pr.repo, pr.number)
     if review is None or review.outcome != Outcome.READY or review.head_sha != pr.head_sha:
         return
     key = db.ping_kv_key("ready", pr.repo, pr.number)

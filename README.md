@@ -20,6 +20,7 @@ Always-on personal PR assistant. **Jingles** is a single controller process that
 | `src/jingles/github.py`, `poller.py`, `statemachine.py` | GitHub client, polling, PR state transitions |
 | `src/jingles/posting.py` | Drafts to GitHub: pending reviews (manual) or COMMENT reviews (auto), followed by review id |
 | `src/jingles/fixing.py` | The fixer's work to GitHub: checks and fast-forwards its local commits, posts its replies, re-runs flaky CI |
+| `src/jingles/reviewing.py` | A reviewer run's requests, checked and carried out by the controller: review context, resolving threads, reactions, approving, dismissing stale approvals |
 | `src/jingles/assigner.py` | The assigner: requests my review on others' PRs that need me, from git and GitHub evidence, hard rules, and `config/agents/pr-assigner.md` |
 | `src/jingles/control.py` | Control issue commands (`/pause`, `/resume`, `/digest`, `/rereview`) |
 | `src/jingles/jobs/` | Agent Job launcher, `jingles-agent-run` (in the agent pod), the sandbox API and `sandbox-run`, permission rules |

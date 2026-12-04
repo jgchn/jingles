@@ -16,6 +16,7 @@ from jingles.db import PRRecord
 from jingles.github import GitHubError, ends_with_line
 from jingles.types import (
     AlertKind,
+    CheckRun,
     Discussion,
     DraftComment,
     IssueComment,
@@ -25,6 +26,7 @@ from jingles.types import (
     PRSnapshot,
     PRState,
     Review,
+    ReviewThread,
     RunKind,
     RunRequest,
     RunResult,
@@ -77,8 +79,12 @@ def conn(db_path: Path) -> Iterator[sqlite3.Connection]:
     c.close()
 
 
+GREEN_CI = (CheckRun("ci", "completed", "success"),)
+
+
 def make_pr(number: int = 1234, **overrides) -> PRSnapshot:
-    """An open PR by alice requesting my review; override any PRSnapshot field."""
+    """An open PR by alice requesting my review, with green CI (so a review isn't held
+    for it); override any PRSnapshot field."""
     pr = PRSnapshot(
         repo=REPO,
         number=number,
@@ -96,6 +102,7 @@ def make_pr(number: int = 1234, **overrides) -> PRSnapshot:
         head_ref=f"feature-{number}",
         head_repo=REPO,
         requested_reviewers=(OWNER,),
+        checks=GREEN_CI,
         additions=120,
         deletions=30,
         changed_files=4,
@@ -142,8 +149,9 @@ class FakeReview:
 
 @dataclass
 class FakeGitHub:
-    """In-memory types.GitHubAPI. Tests set prs/issues/teams/issue_comments; reviews are
-    kept in `reviews` by id (`posted` lists the submitted ones made by post_review)."""
+    """In-memory types.GitHubAPI. Tests set prs/issues/teams/issue_comments and review
+    `threads`; reviews are kept in `reviews` by id (`posted` lists the submitted ones made
+    by post_review). Resolved thread ids, dismissals, and reactions are recorded."""
 
     prs: dict[tuple[str, int], PRSnapshot] = field(default_factory=dict)
     diffs: dict[tuple[str, int], str] = field(default_factory=dict)
@@ -163,6 +171,12 @@ class FakeGitHub:
     reviewed: dict[str, set[int]] = field(default_factory=dict)
     review_requests: list[tuple[str, int, str]] = field(default_factory=list)
     request_error: GitHubError | None = None
+    # Reviewer requests the controller carries out.
+    threads: dict[tuple[str, int], list[ReviewThread]] = field(default_factory=dict)
+    resolved: list[str] = field(default_factory=list)  # thread ids
+    dismissed: list[tuple[int, str]] = field(default_factory=list)  # (review id, message)
+    reactions: list[tuple[str, int, str]] = field(default_factory=list)  # (kind, id, content)
+    reaction_error: GitHubError | None = None
 
     def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
         self.prs[(pr.repo, pr.number)] = pr
@@ -170,7 +184,7 @@ class FakeGitHub:
 
     @property
     def posted(self) -> list[FakeReview]:
-        return [r for r in self.reviews.values() if r.state == "COMMENTED"]
+        return [r for r in self.reviews.values() if r.state in ("COMMENTED", "APPROVED")]
 
     @property
     def pending(self) -> list[FakeReview]:
@@ -203,15 +217,42 @@ class FakeGitHub:
         return self.reviews[review.id]
 
     def post_review(
-        self, repo: str, number: int, commit_id: str, body: str, comments: Sequence[DraftComment]
-    ) -> str:
-        return self._add(repo, number, commit_id, body, comments, "COMMENTED").html_url
+        self,
+        repo: str,
+        number: int,
+        commit_id: str,
+        body: str,
+        comments: Sequence[DraftComment],
+        event: str = "COMMENT",
+    ) -> Review:
+        state = "APPROVED" if event == "APPROVE" else "COMMENTED"
+        return self._add(repo, number, commit_id, body, comments, state).as_review()
 
-    def find_review(self, repo: str, number: int, marker: str) -> str | None:
+    def find_review(self, repo: str, number: int, marker: str) -> Review | None:
         for r in self.reviews.values():
             if (r.repo, r.number) == (repo, number) and ends_with_line(r.body, marker):
-                return r.html_url
+                return r.as_review()
         return None
+
+    def dismiss_review(self, repo: str, number: int, review_id: int, message: str) -> None:
+        self.reviews[review_id].state = "DISMISSED"
+        self.dismissed.append((review_id, message))
+
+    def review_threads(self, repo: str, number: int) -> list[ReviewThread]:
+        self.calls.append(f"review_threads {repo}#{number}")
+        return list(self.threads.get((repo, number), []))
+
+    def resolve_review_thread(self, thread_id: str) -> None:
+        self.resolved.append(thread_id)
+        for key, threads in self.threads.items():
+            self.threads[key] = [
+                replace(t, is_resolved=True) if t.id == thread_id else t for t in threads
+            ]
+
+    def add_reaction(self, repo: str, kind: str, comment_id: int, content: str) -> None:
+        if self.reaction_error and kind == "comment":
+            raise self.reaction_error
+        self.reactions.append((kind, comment_id, content))
 
     def my_pending_review(self, repo: str, number: int) -> Review | None:
         return next(

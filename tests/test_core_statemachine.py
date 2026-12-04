@@ -24,6 +24,7 @@ from jingles.types import (
 
 LATER = NOW + timedelta(minutes=5)
 MARKED = "Looks good.\n<!-- pr-reviewer sha=aaaa -->"
+PENDING = (CheckRun("ci", "in_progress", None),)
 
 
 def comment(author: str, when: datetime, body: str = "hm?", **kw) -> PRActivity:
@@ -334,7 +335,6 @@ def test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun(
     ("outcome", "expected"),
     [
         (Outcome.CONTINUE, PRState.WAITING),
-        (Outcome.WAITING_ON_CI, PRState.WAITING),
         (Outcome.READY, PRState.DONE),
         (Outcome.REJECT, PRState.DONE),
         (Outcome.CLOSED, PRState.DONE),
@@ -403,14 +403,15 @@ def test_follow_up_after_a_push_targets_the_pushed_commit(conn, fixer_cfg, fake_
     finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
     # The poller hasn't seen the push yet: the stored head is still the fixer's start.
     _finish_fixer_push(conn, fixer_cfg, fake_launcher, "b" * 40)
-    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
-    assert fake_launcher.requests[-1].head_sha == "b" * 40
+    pr = db.get_pr(conn, REPO, 1234)
+    assert pr.head_sha == "b" * 40 and pr.review_held_since == LATER
+    # When the poller sees the pushed head, it isn't new commits: the hold keeps its start.
+    pending = mine(head_sha="b" * 40, checks=PENDING)
+    rec = observe(conn, fixer_cfg, fake_launcher, pending, LATER + timedelta(minutes=1))
+    assert rec.review_held_since == LATER and len(fake_launcher.requests) == 2
+    observe(conn, fixer_cfg, fake_launcher, mine(head_sha="b" * 40), T2)
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.CI_FINISHED)
     assert db.active_run(conn, REPO, 1234).head_sha == "b" * 40
-    assert db.get_pr(conn, REPO, 1234).head_sha == "b" * 40
-    _start_active(conn)
-    # When the poller sees the pushed head, it isn't new commits for another run.
-    rec = observe(conn, fixer_cfg, fake_launcher, mine(head_sha="b" * 40), LATER)
-    assert not rec.dirty and len(fake_launcher.requests) == 3
 
 
 def test_push_never_rolls_back_a_newer_head(conn, fixer_cfg, fake_launcher) -> None:
@@ -450,21 +451,22 @@ def _start_active(conn) -> None:
 
 
 def test_change_during_run_sets_dirty_and_reruns(conn, cfg, fake_launcher) -> None:
+    """A comment mid-run reruns the reviewer; commits mid-run go through the green-CI gate
+    (test_push_during_a_run_holds_the_follow_up)."""
     observe(conn, cfg, fake_launcher, make_pr())
     _start_active(conn)
-    rec = observe(conn, cfg, fake_launcher, make_pr(head_sha="b" * 40), LATER)
+    rec = observe(conn, cfg, fake_launcher, make_pr(activity=(comment("bob", LATER),)), LATER)
     assert rec.dirty and len(fake_launcher.requests) == 1
     finish(conn, cfg, fake_launcher, Outcome.READY)
     rec = db.get_pr(conn, REPO, 1234)
     assert not rec.dirty and rec.state == PRState.REVIEWING
     assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
-    assert fake_launcher.requests[-1].head_sha == "b" * 40
 
 
 def test_dirty_failed_run_still_reruns(conn, cfg, fake_launcher) -> None:
     observe(conn, cfg, fake_launcher, make_pr())
     _start_active(conn)
-    observe(conn, cfg, fake_launcher, make_pr(head_sha="b" * 40), LATER)
+    observe(conn, cfg, fake_launcher, make_pr(activity=(comment("bob", LATER),)), LATER)
     finish(conn, cfg, fake_launcher, None, ok=False)
     assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
 
@@ -504,9 +506,10 @@ def test_request_during_manual_run_tracks_and_reruns(conn, cfg, fake_launcher) -
     fake_launcher.enqueue(RunRequest(REPO, 1234, RunKind.REVIEWER, Trigger.MANUAL, "a", "manual"))
     _start_active(conn)
     rec = observe(conn, cfg, fake_launcher, make_pr(), LATER)
-    assert rec.state == PRState.REVIEWING and rec.dirty
+    assert rec.state == PRState.REVIEWING and rec.review_held_since == LATER
     finish(conn, cfg, fake_launcher, Outcome.CONTINUE)
-    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
+    observe(conn, cfg, fake_launcher, make_pr(), T2)  # the request's own review
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.CI_FINISHED)
 
 
 # --- dormancy (48h) ------------------------------------------------------------------
@@ -603,14 +606,13 @@ def test_run_finishing_mid_observe_is_not_lost(
 
     threads: list[threading.Thread] = []
     monkeypatch.setattr(statemachine.db, "upsert_pr", upsert_mid_observe)
-    new_head = make_pr(head_sha="b" * 40, updated_at=LATER)
-    assert observe(conn, cfg, fake_launcher, new_head, LATER).dirty
+    reply = make_pr(activity=(comment("bob", LATER),), updated_at=LATER)
+    assert observe(conn, cfg, fake_launcher, reply, LATER).dirty
     threads[0].join(timeout=5)
     assert finisher_blocked == [True]
     pr = db.get_pr(conn, REPO, 1234)
     assert not pr.dirty and pr.state == PRState.REVIEWING
     assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.FOLLOW_UP)
-    assert fake_launcher.requests[-1].head_sha == "b" * 40
 
 
 # --- v2: the fixer on my PRs, and pings (4.4, 5.1) ------------------------------------
@@ -682,60 +684,163 @@ def test_ready_ping_right_after_review_when_green(conn, fixer_cfg, fake_launcher
     assert len(pings) == 1
 
 
-PENDING = (CheckRun("ci", "in_progress", None),)
+RED = (CheckRun("ci", "completed", "failure"),)
+B, C = "b" * 40, "c" * 40
 
 
-def test_waiting_on_ci_reruns_reviewer_once_when_ci_goes_green(
+def held(conn) -> datetime | None:
+    return db.get_pr(conn, REPO, 1234).review_held_since
+
+
+# --- the green-CI gate (4.3) ---------------------------------------------------------
+
+
+def test_new_commits_are_reviewed_once_ci_passes(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    rec = observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), T2)
+    assert rec.state == PRState.WAITING and rec.review_held_since == T2
+    assert len(fake_launcher.requests) == 1
+    rec = observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=GREEN), T2)
+    assert rec.state == PRState.REVIEWING and rec.review_held_since is None
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+    assert fake_launcher.requests[-1].head_sha == B
+
+
+def test_red_ci_holds_and_a_new_push_restarts_the_hold(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=RED), T2)
+    later = T2 + timedelta(hours=1)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=RED), later)
+    assert len(fake_launcher.requests) == 1 and held(conn) == T2
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=C, checks=PENDING), later)
+    assert held(conn) == later
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=C, checks=GREEN), later)
+    assert [r.head_sha for r in fake_launcher.requests[1:]] == [C]
+
+
+def test_a_head_without_checks_is_reviewed_after_five_minutes(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    snap = make_pr(head_sha=B, checks=())
+    observe(conn, cfg, fake_launcher, snap, T2)
+    observe(conn, cfg, fake_launcher, snap, T2 + timedelta(minutes=4))
+    assert len(fake_launcher.requests) == 1
+    observe(conn, cfg, fake_launcher, snap, T2 + statemachine.NO_CHECKS_WAIT)
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_ignored_checks_dont_hold_a_review(conn, cfg, fake_launcher) -> None:
+    review = cfg.review.model_copy(update={"ignore_checks": ["coverage"]})
+    cfg = cfg.model_copy(update={"review": review})
+    _waiting(conn, cfg, fake_launcher)
+    coverage = CheckRun("coverage", "completed", "failure")
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=(*GREEN, coverage)), T2)
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.NEW_COMMITS)]
+    assert held(conn) is None
+
+
+def test_first_request_waits_for_ci(conn, cfg, fake_launcher) -> None:
+    rec = observe(conn, cfg, fake_launcher, make_pr(checks=PENDING))
+    assert rec.state == PRState.WAITING and fake_launcher.requests == []
+    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), LATER)
+    assert kinds(fake_launcher) == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_comments_and_rerequests_skip_the_gate(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    reply = make_pr(checks=PENDING, activity=(comment("alice", T2),))
+    observe(conn, cfg, fake_launcher, reply, T2)
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.HUMAN_COMMENT)
+    finish(conn, cfg, fake_launcher, Outcome.CONTINUE, now=T2)
+    later = T2 + timedelta(minutes=5)
+    again = replace(reply, review_requests=(ReviewRequestEvent(OWNER, False, later),))
+    observe(conn, cfg, fake_launcher, again, later)
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.REVIEW_REQUESTED)
+    assert held(conn) is None
+
+
+@pytest.mark.parametrize("outcome", [Outcome.READY, Outcome.CONTINUE])
+def test_a_final_review_of_the_held_head_consumes_the_hold(
+    conn, cfg, fake_launcher, outcome
+) -> None:
+    """A READY covers the held head; a CONTINUE (CI still pending) keeps the hold."""
+    _waiting(conn, cfg, fake_launcher)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), T2)
+    assert held(conn) == T2
+    later = T2 + timedelta(minutes=5)
+    request = ReviewRequestEvent(OWNER, False, later)
+    rerequest = make_pr(head_sha=B, checks=PENDING, review_requests=(request,))
+    observe(conn, cfg, fake_launcher, rerequest, later)
+    assert kinds(fake_launcher)[-1] == (RunKind.REVIEWER, Trigger.REVIEW_REQUESTED)
+    finish(conn, cfg, fake_launcher, outcome, now=later)
+    assert held(conn) == (None if outcome == Outcome.READY else T2)
+    count = len(fake_launcher.requests)
+    green = make_pr(head_sha=B, checks=GREEN)  # the review cleared the request
+    observe(conn, cfg, fake_launcher, green, later)
+    if outcome == Outcome.READY:
+        assert len(fake_launcher.requests) == count and state(conn) == PRState.DONE
+    else:
+        assert kinds(fake_launcher)[count:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_push_during_a_run_holds_the_follow_up(conn, cfg, fake_launcher) -> None:
+    observe(conn, cfg, fake_launcher, make_pr())
+    _start_active(conn)
+    rec = observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), LATER)
+    assert not rec.dirty and rec.review_held_since == LATER
+    finish(conn, cfg, fake_launcher, Outcome.CONTINUE)
+    assert state(conn) == PRState.WAITING and len(fake_launcher.requests) == 1
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=GREEN), T2)
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_held_review_waits_out_a_snooze(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), T2)
+    db.update_pr(conn, REPO, 1234, snoozed_until=T2 + timedelta(hours=1))
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=GREEN), T2)
+    assert len(fake_launcher.requests) == 1
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=GREEN), T2 + timedelta(hours=2))
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_closing_drops_the_hold(conn, cfg, fake_launcher) -> None:
+    _waiting(conn, cfg, fake_launcher)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=PENDING), T2)
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, gh_state="closed", checks=GREEN), T2)
+    assert held(conn) is None and len(fake_launcher.requests) == 1
+
+
+def test_fixer_push_is_reviewed_once_its_ci_passes(conn, fixer_cfg, fake_launcher) -> None:
+    observe(conn, fixer_cfg, fake_launcher, mine())
+    finish(conn, fixer_cfg, fake_launcher, Outcome.CONTINUE)
+    _finish_fixer_push(conn, fixer_cfg, fake_launcher, B)
+    assert state(conn) == PRState.WAITING and held(conn) == LATER
+    assert len(fake_launcher.requests) == 2
+    observe(conn, fixer_cfg, fake_launcher, mine(head_sha=B, checks=PENDING), T2)
+    observe(conn, fixer_cfg, fake_launcher, mine(head_sha=B, checks=GREEN), T2)
+    assert kinds(fake_launcher)[2:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+    assert fake_launcher.requests[-1].head_sha == B
+
+
+def test_fixer_done_while_a_review_is_held_keeps_the_loop_open(
     conn, fixer_cfg, fake_launcher
 ) -> None:
-    """Issue #13: a review that only waited on CI skips the fixer, and CI finishing green
-    brings the reviewer back once for its merge verdict and the ready ping."""
+    """inference-sim#2781: CI failed on its first attempt, the fixer found nothing to do,
+    and attempt 2 went green: the new head still gets its review and ready ping."""
     pings: list[str] = []
-    snap = mine(mergeable="MERGEABLE", checks=PENDING)
-    observe(conn, fixer_cfg, fake_launcher, snap, notify=pings.append)
-    finish(conn, fixer_cfg, fake_launcher, Outcome.WAITING_ON_CI, notify=pings.append)
-    assert state(conn) == PRState.WAITING and len(fake_launcher.requests) == 1
-    green = replace(snap, checks=GREEN)
-    assert observe(conn, fixer_cfg, fake_launcher, green, T2).state == PRState.REVIEWING
-    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
-    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, now=T2, notify=pings.append)
-    assert len(pings) == 1 and "Ready to merge" in pings[0]
-    # A flaky job re-run on the same head that ends green again posts nothing new.
-    later = T2 + timedelta(minutes=10)
-    observe(conn, fixer_cfg, fake_launcher, snap, later)
-    observe(conn, fixer_cfg, fake_launcher, green, later + timedelta(minutes=5))
-    assert len(fake_launcher.requests) == 2
-
-
-def test_waiting_on_ci_catches_ci_finishing_during_the_review(conn, cfg, fake_launcher) -> None:
-    observe(conn, cfg, fake_launcher, make_pr(checks=PENDING))
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), LATER)  # mid-run: only dirty
-    db.update_pr(conn, REPO, 1234, dirty=False)
-    finish(conn, cfg, fake_launcher, Outcome.WAITING_ON_CI)
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2)  # snapshot unchanged
-    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2 + timedelta(minutes=1))
-    assert len(fake_launcher.requests) == 2
-
-
-def test_waiting_on_ci_claim_survives_a_snooze(conn, cfg, fake_launcher) -> None:
-    observe(conn, cfg, fake_launcher, make_pr(checks=PENDING))
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), LATER)  # mid-run: only dirty
-    db.update_pr(conn, REPO, 1234, dirty=False)
-    finish(conn, cfg, fake_launcher, Outcome.WAITING_ON_CI)
-    db.update_pr(conn, REPO, 1234, snoozed_until=T2 + timedelta(hours=1))
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2)  # snoozed, unchanged
-    assert len(fake_launcher.requests) == 1
-    observe(conn, cfg, fake_launcher, make_pr(checks=GREEN), T2 + timedelta(hours=2))
-    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
-
-
-def test_waiting_on_ci_red_goes_to_the_fixer(conn, fixer_cfg, fake_launcher) -> None:
-    observe(conn, fixer_cfg, fake_launcher, mine(checks=PENDING))
-    finish(conn, fixer_cfg, fake_launcher, Outcome.WAITING_ON_CI)
-    red = mine(checks=(CheckRun("ci", "completed", "failure"),))
+    observe(conn, fixer_cfg, fake_launcher, mine(mergeable="MERGEABLE"))
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY)
+    red = mine(head_sha=B, mergeable="MERGEABLE", checks=RED)
     assert observe(conn, fixer_cfg, fake_launcher, red, T2).state == PRState.FIXING
     assert kinds(fake_launcher)[1:] == [(RunKind.FIXER, Trigger.CI_FAILED)]
+    assert held(conn) == T2
+    finish(conn, fixer_cfg, fake_launcher, Outcome.DONE, now=T2, detail="nothing to do")
+    assert state(conn) == PRState.WAITING
+    green = replace(red, checks=GREEN)
+    assert observe(conn, fixer_cfg, fake_launcher, green, T2).state == PRState.REVIEWING
+    assert kinds(fake_launcher)[2:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+    finish(conn, fixer_cfg, fake_launcher, Outcome.READY, now=T2, notify=pings.append)
+    assert len(pings) == 1 and "Ready to merge" in pings[0]
 
 
 def test_no_ready_ping_with_a_conflict_or_for_others(conn, fixer_cfg, fake_launcher) -> None:
