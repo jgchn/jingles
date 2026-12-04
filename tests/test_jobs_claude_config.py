@@ -113,6 +113,7 @@ def test_switch_is_atomic_for_readers(cfg: Config, src: Path, alerts_seen: list)
     [
         ({"cluster-prompt.md": None}, "cluster-prompt.md is missing"),
         ({"pr-assigner.md": None}, "pr-assigner.md is missing"),
+        ({"pr-ci-approver.md": None}, "pr-ci-approver.md is missing"),
         ({"pr-fixer.md": "no frontmatter\n"}, "frontmatter"),
         ({"pr-reviewer.md": "---\nname: [unclosed\n---\nbody\n"}, "bad frontmatter"),
         ({"pr-reviewer.md": "---\nname: reviewer\ntools: Read\n---\nbody\n"}, "name is"),
@@ -171,7 +172,9 @@ def test_validate_rejects_frontmatter_outside_the_allowlist(tmp_path: Path, key:
         validate(tmp_path / "v")
 
 
-@pytest.mark.parametrize("name", ["CLAUDE.md", "pr-reviewer.md", "pr-fixer.md", "pr-assigner.md"])
+@pytest.mark.parametrize(
+    "name", ["CLAUDE.md", "pr-reviewer.md", "pr-fixer.md", "pr-assigner.md", "pr-ci-approver.md"]
+)
 @pytest.mark.parametrize("line", ["@/dev/shm/jingles-x/run", "  @~/.ssh/id_rsa", "@./notes.md"])
 def test_validate_rejects_import_lines(tmp_path: Path, name: str, line: str) -> None:
     shutil.copytree(REPO_ROOT / AGENTS, tmp_path / "v")

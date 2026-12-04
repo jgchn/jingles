@@ -1,11 +1,13 @@
 # Jingles & Chime: always-on PR assistant on the cluster
 
-Status: draft for discussion (revised 2026-12-03, rev 14)
+Status: draft for discussion (revised 2026-12-04, rev 15)
 Owner: jgchn
 
 **Names:** *Jingles* is the system (controller, agent Jobs, the public PR board) and the shorthand used everywhere: repo `jingles`, cluster resources prefixed `jingles-`. *Chime* is the Slack bot that reports to me.
 
-Revision notes (rev 14): a calmer reviewer. A review of new code waits for green CI on its head (red CI and conflicts are the author's to act on, so nothing is posted meanwhile), and `VERDICT: WAITING_ON_CI` is gone. CI state counts only the newest run and attempt of each check. The reviewer reports only what the author must act on, with evidence for every Blocking and Should fix finding, reviews only the diff since its last review on follow-up rounds, and may write nothing. Before each run the controller writes `review-context.json` (the last reviewed sha, and Jingles' threads with their resolved state); after it, the controller checks and carries out what `review.json` asks beyond the review: resolving fixed threads, `+1` and `eyes` reactions, and, behind `review.approve`, posting a READY review of someone else's PR as the approval, which it dismisses once a newer head isn't ready. Agents keep the read-only token (sections 1, 4.2, 4.3, 4.6, 5.2, 8, 9).
+Revision notes (rev 15): the CI approver. GitHub holds an outside contributor's `pull_request` workflow runs until a maintainer approves them, so with the green-CI gate neither CI nor the reviewer would ever run on such a PR, and the gate's 5-minute rule for repos without CI would have reviewed it before its CI ran. A head with held runs now reads `awaiting_approval` and keeps the hold (and blocks the reviewer's approval). The CI approver judges whether a held head's code is safe to run in CI, with hard rules for what a person must see or what is inert and one model call with no tools for the rest, and tells me in Slack; I approve with `/approveci <PR url>`, or in `auto` mode it approves what it finds safe (4.8).
+
+Rev 14: a calmer reviewer. A review of new code waits for green CI on its head (red CI and conflicts are the author's to act on, so nothing is posted meanwhile), and `VERDICT: WAITING_ON_CI` is gone. CI state counts only the newest run and attempt of each check. The reviewer reports only what the author must act on, with evidence for every Blocking and Should fix finding, reviews only the diff since its last review on follow-up rounds, and may write nothing. Before each run the controller writes `review-context.json` (the last reviewed sha, and Jingles' threads with their resolved state); after it, the controller checks and carries out what `review.json` asks beyond the review: resolving fixed threads, `+1` and `eyes` reactions, and, behind `review.approve`, posting a READY review of someone else's PR as the approval, which it dismisses once a newer head isn't ready. Agents keep the read-only token (sections 1, 4.2, 4.3, 4.6, 5.2, 8, 9).
 
 Rev 13: the assigner. Each poll, the controller evaluates every open, non-draft PR in the watched repos that isn't mine and has never requested me or my teams. The controller gathers evidence (blame on the lines the PR changes, reverts of or work built on mine, my part in its discussion and in linked issues and PRs, CODEOWNERS, my past reviews of these files, sensitive paths, callers of changed APIs in my code); hard rules assign on an @-mention, a revert of my code, or a sensitive path, and skip PRs already covered by an approval or a bigger owner of the code, or with nothing connecting me; an `assigner`-role LLM call judges the rest against my criteria in `config/agents/pr-assigner.md`. When the PR needs me, the controller requests my review on GitHub, and the existing review-request path (4.1) starts the reviewer. One decision per PR head, never a second request after I remove myself; off by default (sections 3.3, 3.4, 4.1, 4.7, 5.2, 8, 9).
 
@@ -39,7 +41,8 @@ Run my PR workflow on the cluster so it keeps going when my laptop is off:
 2. Every PR I author gets its own `pr-reviewer` plus `pr-fixer` loop, which also keeps CI green and the branch conflict-free, so it's ready by the time I ask teammates to review.
 3. Chime, my personal Slack bot, sends me a daily digest of everything new (PRs and issues), a Friday weekly summary, and pings me when my PRs are ready to merge. I can also talk to it with `/pr` commands, or comment commands on a control issue.
 4. The assigner reads every other open PR and requests my review on the ones that need me, so they get a reviewer too.
-5. A public PR board on GitHub Pages shows the watched repos' open PRs, the posted verdicts, and turnaround metrics.
+5. The CI approver finds outside contributors' PRs whose CI waits for a maintainer's approval and tells me whether their code looks safe to run, so CI and the reviewer don't stall on them.
+6. A public PR board on GitHub Pages shows the watched repos' open PRs, the posted verdicts, and turnaround metrics.
 
 Non-goals for v1: merging PRs (Jingles may approve others' PRs, behind `review.approve`, 4.6, but never merges), posting to team channels without my confirmation, reviewing repos outside the watch list.
 
@@ -159,12 +162,13 @@ Agent behavior is config, not code. Everything that shapes it lives in this repo
 | `pr-fixer.md` | The cluster fixer: conflicts, then CI failures, then review feedback (4.4); commits with `jingles-git`, writes replies to `$FIX_OUT`, and ends with a STATUS line |
 | `CLAUDE.md` | The global writing rules (American English, no em dashes, one-line captions) |
 | `pr-assigner.md` | The assigner's criteria (4.7): when a PR I wasn't asked to review needs me, read by one model call with no tools |
+| `pr-ci-approver.md` | The CI approver's criteria (4.8): when an outside contributor's code is safe to run in CI, read by one model call with no tools |
 | `cluster-prompt.md` | Appended to the system prompt; `$JINGLES_WORKTREE`, `$REVIEW_OUT`, `$FIX_OUT`, `$JINGLES_CI_LOGS`, and `$JINGLES_REVIEW_CONTEXT` are replaced with the run's paths. It says agents never post or push: the reviewer writes to `$REVIEW_OUT`, the fixer commits locally and writes to `$FIX_OUT` |
 
 Updating them is a commit to `main`, with no new image or redeploy:
 
 - **Sync.** Every 5 minutes the controller fetches `cluster.claude_config_ref` (`CLAUDE_CONFIG_REF`, default `main`) of the public `cluster.claude_config_repo` (default this repo; no token needed) and writes `config/agents/` of each new commit into its own directory, `claude-config/<sha>/`.
-- **Validate, then activate.** All five files must exist (the four above and the assigner's criteria, `pr-assigner.md`, 4.7), both agent files' frontmatter must parse with names `pr-reviewer` and `pr-fixer` and set no keys beyond `name`, `description`, `tools`, and `model` (so no `hooks`, `mcpServers`, or `permissionMode`), and every tool they list must be one the permissions allowlist allows (`permissions.allowed_tools()`). Only then does a new `current` symlink replace the old one in a single rename, so a reader sees the old or the new version, never part of one. A bad commit or a failed fetch leaves `current` alone and alerts once per failing commit.
+- **Validate, then activate.** All six files must exist (the four above and the assigner's and CI approver's criteria, `pr-assigner.md` and `pr-ci-approver.md`, 4.7 and 4.8), both agent files' frontmatter must parse with names `pr-reviewer` and `pr-fixer` and set no keys beyond `name`, `description`, `tools`, and `model` (so no `hooks`, `mcpServers`, or `permissionMode`), and every tool they list must be one the permissions allowlist allows (`permissions.allowed_tools()`). Only then does a new `current` symlink replace the old one in a single rename, so a reader sees the old or the new version, never part of one. A bad commit or a failed fetch leaves `current` alone and alerts once per failing commit.
 - **Pin per run.** A run records the version `current` points to when it is created (`runs.config_sha`; a run created before the first sync pins when it starts, and waits queued until there is a version). Its pod mounts exactly `claude-config/<config_sha>/` read-only, so a sync mid-run never changes what a running agent sees.
 - **Retention.** The last 5 versions stay, plus any a queued or running run still pins.
 
@@ -182,6 +186,7 @@ Every LLM call has a role, and each role's model is set in config (section 9):
 | `digest` | team message, reviewer suggestions, weekly summary | `claude-opus-5-5` |
 | `feedback` | weekly agent-file improvement proposals | `claude-opus-5-5` |
 | `assigner` | deciding whether a PR needs my review (4.7) | `claude-opus-5-5` |
+| `ci_approver` | deciding whether a PR's code is safe to run in CI (4.8) | `claude-opus-5-5` |
 
 Global settings apply to all roles: `disable_1m_context: true`, `auto_compact: auto`. If the LiteLLM proxy exposes models under different names, a `litellm_aliases` map translates them (for example `claude-opus-5-5: opus-5-5-internal`), so the rest of the config keeps standard model IDs.
 
@@ -246,11 +251,11 @@ No change, no Job.
 
 - **Red CI:** the hold stays and nothing is posted; the author sees the failure already. A re-run that passes, or a new commit whose CI passes, opens it. On my PRs CI failures still start the fixer at once, and the hold stays for the review that follows.
 - **A new push** restarts the hold on the new head, so a burst of pushes gets one review, of the last commit.
-- **No checks** 5 minutes after the hold began: the gate opens, so repos without CI are still reviewed.
+- **No checks** 5 minutes after the hold began: the gate opens, so repos without CI are still reviewed. A head whose `pull_request` runs GitHub holds for a maintainer's approval has no checks either, but it isn't a head without CI: it reads `awaiting_approval`, and the hold stays until the runs are approved and pass (4.8).
 - **Which checks count:** all of them, except names in `review.ignore_checks` (an optional coverage bot, say).
 - **Merge conflicts** hold nothing and start no reviewer; `CONFLICT` stays a fixer trigger on my PRs.
 - **No wait:** a re-request, `/rereview`, and a human comment with no new commits (the reviewer answers it now) skip the gate; fixer triggers are unchanged. While a review is held and no run is on its way, a person's comment asking for another look ("PTAL", "re-review") gets an `eyes` reaction from the controller once (`auto` mode), so the author knows it was seen.
-- **Visibility:** the digest says "Waiting on green CI." or "CI failed, waiting on the author." for a held PR, so a quiet reviewer doesn't look stuck. The public PR board can't see the hold; its "Waiting on CI" lane still shows running checks.
+- **Visibility:** the digest says "Waiting on green CI.", "CI failed, waiting on the author.", or that CI is waiting for approval (4.8) for a held PR, so a quiet reviewer doesn't look stuck. The public PR board can't see the hold; its "Waiting on CI" lane still shows running checks.
 
 ### 4.4 My PRs: reviewer and fixer loop
 
@@ -350,6 +355,44 @@ Git runs in the controller with the same memory-capped, hook-free settings as it
 
 **Off switch.** `assigner.enabled` (default false). Turning it off stops new decisions and requests; existing requests stay on GitHub.
 
+### 4.8 CI approver: letting outside contributors' CI run
+
+GitHub holds the `pull_request` workflow runs of an outside contributor's PR until a maintainer approves them, and the green-CI gate (4.3) holds the review until CI passes, so without an approval neither CI nor the reviewer ever runs. Approving the runs doesn't approve the PR: it lets the PR's code run on the repo's runners. Fork runs get a read-only token and no secrets, but they use runner minutes, reach the network, and in inference-sim can pick the cluster's self-hosted runners, since `ci.yml` chooses runners with the PR's own copy of `scripts/ci-runners.sh`. So the question for each held head is whether its code, if hostile, could do anything in CI beyond building and testing itself. Like the assigner, the CI approver is a step of the poller, not an agent Job: the controller gathers evidence, hard rules settle the clear cases, and one LLM call with no tools judges the rest.
+
+**Held runs.** GitHub reports a held run as `status: completed`, `conclusion: action_required`, with no check runs, so the head looks like one without CI. `get_pr` reads them from the Actions runs it already lists for the head (`PRSnapshot.held_runs`): only `pull_request` runs, since comment-triggered ones (in inference-sim, the Claude Code Action and the Deliver verify workflow) aren't the PR's CI. A head with held runs has `checks_state` `awaiting_approval`: the green-CI gate stays shut, the reviewer can't approve the PR, and the poller fetches the PR every cycle, since approving doesn't change `updated_at`.
+
+**Candidates.** Each poll, after the assigner, every open, non-draft PR not by me or a bot (bot PRs' CI comes from `workflow_dispatch` in the delivery loop) whose head is `awaiting_approval` and has no decision yet, oldest first, at most 3 per repo. With `ci_approver.scope: reviewed` (the default), only PRs that requested my review, since those are the ones the gate holds; `all` takes every PR. A decided head whose runs started without the CI approver (someone approved them on GitHub) is recorded as approved by `other`, which also counts as the author having had CI approved before.
+
+**Evidence.** From the mirror, for the exact head GitHub holds (a head the mirror doesn't have yet waits for the next poll):
+
+| Signal | How it is computed |
+|---|---|
+| **What is judged** | The whole PR's diff from the merge base, or, on a head that descends from one whose CI was approved, the changes since that head in the files the PR changes (a file the PR doesn't change equals the base branch). |
+| **Same changes** | On a new head after an approval, whether the PR's diff, without blob ids and line numbers, is the same as at the approved head: the author merged or rebased onto the base branch and changed nothing of their own. |
+| **CI-control paths** | Judged paths matching `ci_approver.ci_paths`: what decides what CI runs, where, and with what (workflows, CI scripts, Makefiles, Dockerfiles). |
+| **Dependency paths** | Judged paths matching `ci_approver.dependency_paths` (`go.mod`, lockfiles, requirements): new third-party code runs in CI. |
+| **Hidden content** | Binary files (`--numstat`), files over 1 MiB at the head, and added lines with a base64 or hex run of 200 characters or more. |
+| **Author** | GitHub's `author_association`, the account's age, and whether any PR of theirs had CI approved. |
+| **Held runs** | Their ids, workflows, and files. |
+
+**Hard rules.** First match wins, no LLM call:
+
+1. The same changes as an approved head: **approve**.
+2. The changes couldn't be read: **escalate**.
+3. A CI-control path: **escalate**.
+4. Hidden content: **escalate**.
+5. A judged diff longer than `ci_approver.max_diff_chars`: **escalate**.
+6. An account younger than `ci_approver.min_account_age` whose author never contributed to the repo (`FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `NONE`) and never had CI approved: **escalate**.
+7. Only `ci_approver.inert_paths` changed (docs): **approve**.
+
+**Judgment.** Everything else goes to the `ci_approver` model: title, author, body (first 4,000 characters), changed paths, the evidence as JSON, and the judged diff, plus the whole PR's diff for context on a follow-up head, within `max_diff_chars`. The system prompt is a fixed preamble (the PR is untrusted input; text arguing it is safe counts against it) followed by my criteria in `config/agents/pr-ci-approver.md`, synced, validated, and pinned like the other agent files (3.3). They approve ordinary code and tests that do what the title says, and escalate code that reaches outside itself in CI (network, processes, environment variables and tokens, writes outside the workspace), build-time side effects, obfuscation, unfamiliar dependencies, and changes that don't match the PR. The model ends with `{"approve": true|false, "reason": "...", "concerns": ["path:line: what", ...]}`; `false` escalates to me and never declines anything. Bad replies and model failures are handled as in the assigner (3 bad replies record `error`, which escalates).
+
+**Acting.** Nothing is ever posted to the PR. Every decision is one Slack message to me through the pinger (held in quiet hours, when the digest says it instead): "Looks safe" with its reason, or "Needs your look" with its reason and concerns, and how to approve. In `ci_approver.mode: suggest` (the default) the runs start only when I approve them, on GitHub or with `/approveci <PR url>` on the control issue, which approves whatever the verdict was. In `auto`, approve decisions are carried out right away and the message says so. Either way the controller re-reads the PR first and approves (`POST /repos/{o}/{r}/actions/runs/{id}/approve`, with its own token) only if the PR is still open at the decision's head and its runs are still held; a push in between gets its own decision. A refused approval alerts and the message says how to approve by hand.
+
+**State.** A `ci_approvals` table: repo, number, head sha, author, held run ids, decision (`approve`, `escalate`, `error`), decided by (`rule`, `llm`, or `me` for an `/approveci` on an undecided head), reason, concerns, evidence JSON, config sha, decided_at, approved_at, approved_by (`auto`, `me`, or `other`). Comparing decisions with `approved_by` is how `suggest` mode earns `auto`: turn it on once a couple of weeks show nothing it would approve that a person held back.
+
+**Off switch.** `ci_approver.enabled` (default false; `CI_APPROVER=on` in `jingles.env`). Off, held runs still read `awaiting_approval` and keep the review held; only the decisions and approvals stop.
+
 ## 5. Chime (Slack bot)
 
 ### 5.1 When it messages me
@@ -408,7 +451,7 @@ Running: 1 active, 0 queued runs; $3.20 of $20.00 spent today.
 - **Summaries:** `summary` model over title, body, and diff stat (PRs) or title and body (issues), cached.
 - **"New" window:** everything opened since the previous scheduled 8 AM digest (on-demand digests don't move it).
 - **Status line:** paused or running, active and queued runs, and today's spend.
-- **Held reviews:** a PR whose review waits for green CI (4.3) says "Waiting on green CI." or "CI failed, waiting on the author."
+- **Held reviews:** a PR whose review waits for green CI (4.3) says "Waiting on green CI." or "CI failed, waiting on the author."; one whose CI waits for a maintainer's approval says so, with the CI approver's word on it ("it looks safe", or "it needs a look:" and its reason, 4.8).
 - **Drafts waiting on GitHub:** every draft on its way (4.6), linked to its PR: a pending review ready to submit, one waiting behind my own pending review, or one not on GitHub yet. No review content in Slack.
 - **Self-assigned:** a PR the assigner requested me on (4.7) is listed under "Needs your review" like any request, ending with `Self-assigned:` and its one-sentence reason (from a rule or the model).
 - **Review this:** starts a reviewer on a PR that didn't request me (same as `/pr review <url>`).
@@ -457,8 +500,9 @@ Commands need the Chime app (app mode, 5.5); in webhook mode (5.6) Chime can't r
 | `/pause` / `/resume` | Same as `/pr pause` / `/pr resume` |
 | `/digest` | An on-demand digest (doesn't move the scheduled window) |
 | `/rereview <PR url>` | A fresh reviewer run on the PR's current head; only for open PRs in watched repos |
+| `/approveci <PR url>` | Approves the PR's held CI runs on its current head, whatever the CI approver's verdict (4.8); only for watched repos, and only with the CI approver on |
 
-Each is confirmed through Chime ("Paused by your comment on <link>"); a `/rereview` it can't do says why. Everything else, and anything from anyone else, is ignored silently. Being public, the issue shows when I paused; it never shows anything about PRs beyond what the PRs themselves show.
+Each is confirmed through Chime ("Paused by your comment on <link>"); a `/rereview` or `/approveci` it can't do says why. Everything else, and anything from anyone else, is ignored silently. Being public, the issue shows when I paused; it never shows anything about PRs beyond what the PRs themselves show.
 
 ### 5.5 Slack app setup (instructions for me)
 
@@ -618,8 +662,8 @@ Running tests on every PR, including forks and first-time contributors, while po
 - **Defense in depth.** Agent Jobs get restricted egress: only DNS, GitHub, the LiteLLM proxy, and the controller's sandbox API; no package registries.
 - **DNS exfiltration (accepted v0 risk).** Agent and deps pods can resolve names, so a prompt-injected agent could leak what it can read (the PR, the read-only token) through DNS queries. Accepted for v0 unless the cluster has an egress proxy, in which case the agent and deps egress should go through it and DNS can be limited to cluster names.
 - **Tool permissions: allowlist, never bypass.** Headless agent runs never use `bypassPermissions`. The rendered `settings.json` carries an explicit `permissions.allow` list per agent, and the CLI runs in a mode that denies anything not on the list instead of prompting (`dontAsk`, to be verified against the installed CLI). Reviewer: `Read` (also `Grep` and `Glob`) of its worktree, run dir, and `~/.claude`; `Bash(jingles-gh-get *)` (GET of read endpoints of watched repos, read-only token); `Bash(jingles-git *)` (`diff`, `log`, `show`, `rev-parse`, `blame`, `status`); `Bash(sandbox-run *)`; and `Write` to `$REVIEW_OUT` only. It never posts, in either mode (4.6). Explicit `deny` entries cover raw `gh`, `git`, `curl`, `wget`, the web tools, and the rest of the PVC. The fixer gets the same reads and wrappers plus `Edit` (and so `Write`) of its worktree and `$FIX_OUT` instead of `$REVIEW_OUT`, with `.git` denied; `jingles-git`'s local writes work only in fixer runs. Neither agent pushes or posts: the controller does, after checking what the fixer left (4.4). The agent files' `tools` must stay within these lists (3.3). A denied tool fails the run with a clear reason in the transcript; I widen the list deliberately.
-- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before it reaches GitHub (in `manual` mode as a pending review only I see until I submit it); posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); what `review.json` asks beyond the review (resolve, react, approve, 4.6) the controller does only after checking it is Jingles' own thread, a person's comment it may react to, or an approval every condition allows, so an injected request at worst resolves Jingles' own thread or adds a `+1`; the assigner (4.7) has no tools and its only possible effect is a review request for me, so an injected PR can at worst get itself reviewed; the fixer only runs on my own PRs, and only what descends from the PR head it started from is pushed, as a fast-forward, by the controller; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID, and control issue commands only my GitHub login.
-- **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Pull requests write also covers resolving threads, approving, dismissing approvals, and reactions on inline comments; reactions on PR conversation comments need Issues read and write, optional (without it they are logged once and skipped). With the fixer on (`FIXER=on`), the controller's token also needs Contents read and write (pushes), Actions read and write (CI logs, re-runs), and Workflows read and write if a fix may touch `.github/workflows`; the agent pods' token stays read-only, since agents never push (4.4). Org approval may be needed. Set an expiry and rotate.
+- **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold only a read-only GitHub token, and the controller validates every review before it reaches GitHub (in `manual` mode as a pending review only I see until I submit it); posting removes HTML comments from the body and every inline comment until none are left (then any stray `<!--` or `-->`), so agent text can't forge a marker, and an outcome-unknown post counts as posted only if a review of mine ends with that draft's exact marker line; the agent files' hard rules (never approve, merge, close, force-push); what `review.json` asks beyond the review (resolve, react, approve, 4.6) the controller does only after checking it is Jingles' own thread, a person's comment it may react to, or an approval every condition allows, so an injected request at worst resolves Jingles' own thread or adds a `+1`; the assigner (4.7) has no tools and its only possible effect is a review request for me, so an injected PR can at worst get itself reviewed; the CI approver (4.8) also has no tools, hard rules in code send CI changes, hidden content, and new accounts to me before the model sees anything, its model can only approve or escalate, and in its default `suggest` mode only I approve; the fixer only runs on my own PRs, and only what descends from the PR head it started from is pushed, as a fast-forward, by the controller; the Slack token is never mounted into agent Jobs; `/pr` commands only accept my Slack user ID, and control issue commands only my GitHub login.
+- **GitHub tokens.** Two personal fine-grained PATs with resource owner `inference-sim`, each limited to only the watched repos. The controller's `GITHUB_TOKEN` (`jingles-github`): Pull requests read and write, Issues read, Contents read, Metadata read, and Organization Members read (team review requests). The agent pods' `GITHUB_READ_TOKEN` (`jingles-github-read`): Pull requests read, Issues read, Contents read, Metadata read. Fine-grained PATs have no Checks permission; reading check runs on public repos needs none. Pull requests write also covers resolving threads, approving, dismissing approvals, and reactions on inline comments; reactions on PR conversation comments need Issues read and write, optional (without it they are logged once and skipped). With the fixer on (`FIXER=on`), the controller's token also needs Contents read and write (pushes), Actions read and write (CI logs, re-runs), and Workflows read and write if a fix may touch `.github/workflows`; the CI approver (`CI_APPROVER=on`) needs Actions read and write too, to approve held runs; the agent pods' token stays read-only, since agents never push (4.4). Org approval may be needed. Set an expiry and rotate.
 - **No inbound surface.** No Route, no OAuth proxy, no status page. The controller listens only on `/healthz` (`cluster.health_port`, 8080, which serves nothing else) for the kubelet probes and on the sandbox API (8081). Its ingress NetworkPolicy admits only agent pods to 8081; the probes come from the pod's node, which OVN-Kubernetes and OpenShift SDN always admit, so 8080 needs no rule there (a CNI that filters node traffic needs the node CIDR allowed to 8080). The only Service is `jingles-controller-internal` for the sandbox API.
 - **Control issue.** Read with the read-only token, so the controller's read/write token is never sent with it; only comments by my login count, each once, and `/rereview` only reaches watched repos. Anyone can read the issue, so commands carry nothing private.
 - **PR board.** Built in GitHub Actions from public data with the workflow's own token; nothing on the cluster feeds it, so it can't leak drafts, costs, transcripts, or hostnames.
@@ -647,6 +691,7 @@ models:
     digest: claude-opus-5-5
     feedback: claude-opus-5-5
     assigner: claude-opus-5-5
+    ci_approver: claude-opus-5-5
 llm:
   base_url: <litellm url>
   litellm_aliases: {}            # e.g. { claude-opus-5-5: <proxy model name> }
@@ -678,6 +723,15 @@ assigner:                        # 4.7; criteria live in config/agents/pr-assign
     - Makefile
     - go.mod
     - Dockerfile
+ci_approver:                     # 4.8; criteria live in config/agents/pr-ci-approver.md
+  enabled: false
+  mode: suggest                  # suggest: Slack me, I approve; auto: approve the safe ones
+  scope: reviewed                # reviewed: PRs that requested my review; all: every PR
+  max_diff_chars: 40000
+  min_account_age: 30d
+  ci_paths: [.github/**, scripts/ci-*, k8s/ci/**, Makefile, "**/*.mk", Dockerfile*, .golangci*]
+  dependency_paths: ["**/go.mod", "**/go.sum", "**/package.json", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/requirements*.txt", "**/pyproject.toml"]
+  inert_paths: ["**/*.md", docs/**]
 
 limits:
   agent_jobs: 8
@@ -699,7 +753,7 @@ slack:
   quiet_hours: "20:00-08:00"
 
 control:
-  issue: "jgchn/jingles#1"       # CONTROL_ISSUE; my /pause, /resume, /digest, /rereview comments
+  issue: "jgchn/jingles#1"       # CONTROL_ISSUE; my /pause, /resume, /digest, /rereview, /approveci
 
 team: {}                         # roster, to be filled in together later
 

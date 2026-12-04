@@ -1,15 +1,21 @@
 """Assigner tests (owner: core), DESIGN.md 4.7, over a real git repo as the mirror."""
 
 import json
-import os
-import subprocess
 from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
-from conftest import OWNER, REPO, FakeLauncher, add_pr, install_agent_config, make_pr
+from conftest import (
+    ALICE,
+    OWNER,
+    REPO,
+    FakeLauncher,
+    Mirror,
+    add_pr,
+    install_agent_config,
+    make_pr,
+)
 from jingles import assigner as asg
 from jingles import db
 from jingles.chime.digest import build_digest
@@ -26,52 +32,8 @@ from jingles.types import (
 )
 
 ME = f"123+{OWNER}@users.noreply.github.com"  # resolves to my login without the API
-ALICE = "alice@example.com"
 BOB = "bob@example.com"
 SCHED = "\n".join(f"line {i}" for i in range(1, 11)) + "\n"
-
-
-class Mirror:
-    """A non-bare repo at the mirror path: main, plus PR heads as refs/pull/<n>/head."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        path.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main")
-
-    def git(self, *args: str, email: str = ALICE) -> str:
-        env = {
-            **os.environ,
-            "GIT_AUTHOR_NAME": email.split("@")[0],
-            "GIT_AUTHOR_EMAIL": email,
-            "GIT_COMMITTER_NAME": "ci",
-            "GIT_COMMITTER_EMAIL": "ci@example.com",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-        }
-        cmd = ["git", "-C", str(self.path), "-c", "commit.gpgsign=false", *args]
-        return subprocess.run(
-            cmd, check=True, capture_output=True, text=True, env=env
-        ).stdout.strip()
-
-    def commit(self, files: dict[str, str | None], message: str, email: str = ALICE) -> str:
-        for name, text in files.items():
-            path = self.path / name
-            if text is None:
-                path.unlink()
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", message, email=email)
-        return self.git("rev-parse", "HEAD")
-
-    def pull(self, number: int, files: dict[str, str | None], message: str = "Change") -> str:
-        """Commit files on a branch off main as alice, publish it as PR number's head."""
-        self.git("checkout", "-q", "-b", f"pr-{number}", "main")
-        sha = self.commit(files, message)
-        self.git("update-ref", f"refs/pull/{number}/head", sha)
-        self.git("checkout", "-q", "main")
-        return sha
 
 
 class ScriptedLLM:

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from jingles import db, posting, reviewing, statemachine
 from jingles.assigner import Assigner
+from jingles.ci_approver import CIApprover
 from jingles.config import Config
 from jingles.control import ControlIssue
 from jingles.github import GitHubAuthError, GitHubError
@@ -33,10 +34,12 @@ class Poller:
         control: ControlIssue | None = None,
         notify: NotifyFn | None = None,
         assigner: Assigner | None = None,
+        ci_approver: CIApprover | None = None,
     ) -> None:
         """notify gets the state machine's pings about my PRs (chime.pings.Pinger.ping)."""
         self._cfg = cfg
         self._assigner = assigner
+        self._ci_approver = ci_approver
         self._notify = notify
         self._control = control
         self._db_path = db_path
@@ -53,13 +56,15 @@ class Poller:
 
         - Refresh my teams (db.replace_teams) when older than 24h.
         - list_open_prs; get_pr only for PRs whose head sha or updated_at differs from the
-          db row, plus my open PRs and PRs whose review waits for green CI every cycle
-          (checks and mergeable change without updated_at).
+          db row, plus my open PRs, PRs whose review waits for green CI, and PRs whose
+          CI waits for approval every cycle (checks and mergeable change without
+          updated_at).
         - Re-fetch db rows still open on GitHub's list but missing from it (closed/merged).
         - statemachine.observe() each fetched snapshot, then reviewing.acknowledge_held.
         - list_issues since the last cycle; db.upsert_issue each.
         - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
-        - With an assigner, decide its candidates in each repo after observing it (4.7).
+        - With an assigner, decide its candidates in each repo after observing it (4.7),
+          then with a CI approver its candidates (4.8).
         - statemachine.sweep_dormant(), then the control issue's new commands.
         GitHubAuthError -> alert(AlertKind.GITHUB_AUTH, ...); other GitHubError ->
         alert(AlertKind.GITHUB_ERROR, ...); any other exception for a PR or repo is logged,
@@ -122,6 +127,10 @@ class Poller:
             for pr in self._assigner.candidates(conn, repo):
                 with self._guard(f"{repo}#{pr.number} assigner", auth_stops_repo=True):
                     self._assigner.decide(conn, pr, teams, now)
+        if self._ci_approver:
+            for pr in self._ci_approver.candidates(conn, repo, now):
+                with self._guard(f"{repo}#{pr.number} CI approver", auth_stops_repo=True):
+                    self._ci_approver.decide(conn, pr, now)
         self._poll_issues(conn, repo, now)
         with self._guard(f"{repo} drafts", auth_stops_repo=True):
             posting.sync_drafts(conn, self._github, repo, now)
@@ -132,6 +141,8 @@ class Poller:
         row = db.get_pr(conn, item.repo, item.number)
         seen = self._seen_updated.get((item.repo, item.number))
         if row is None or row.review_held_since is not None:  # CI moves without updated_at
+            return True
+        if row.checks_state == "awaiting_approval":  # so is approving it
             return True
         return row.head_sha != item.head_sha or seen != item.updated_at
 

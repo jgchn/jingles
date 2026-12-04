@@ -17,7 +17,9 @@ ReviewEvent = Literal["COMMENT", "APPROVE"]
 ReactionContent = Literal["+1", "eyes"]  # the only reactions Jingles ever adds
 GitHubState = Literal["open", "closed", "merged"]
 Mergeable = Literal["MERGEABLE", "CONFLICTING", "UNKNOWN"]
-ChecksState = Literal["success", "failure", "pending"]
+# awaiting_approval: GitHub holds the head's pull_request workflow runs for a maintainer's
+# approval (an outside contributor's PR), so its CI hasn't started.
+ChecksState = Literal["success", "failure", "pending", "awaiting_approval"]
 
 
 def utcnow() -> datetime:
@@ -194,6 +196,17 @@ class CheckRun:
 _FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "action_required"})
 
 
+@dataclass(frozen=True)
+class HeldRun:
+    """An Actions run GitHub holds for a maintainer's approval (conclusion action_required)
+    before it starts. Only pull_request runs on the PR head are kept: comment-triggered runs
+    aren't the PR's CI."""
+
+    id: int
+    name: str  # the workflow's name
+    path: str  # its file, e.g. .github/workflows/ci.yml
+
+
 def checks_state(checks: Sequence[CheckRun], ignore: Collection[str] = ()) -> ChecksState | None:
     """Aggregate CI state of checks, leaving out those named in ignore; None when none are
     left. A failed check reads "pending" until every check has finished, so CI_FAILED
@@ -247,14 +260,17 @@ class PRSnapshot:
     activity: tuple[PRActivity, ...] = ()  # oldest first
     mergeable: Mergeable = "UNKNOWN"
     checks: tuple[CheckRun, ...] = ()
+    held_runs: tuple[HeldRun, ...] = ()  # the head's pull_request runs awaiting approval
+    author_association: str = ""  # GitHub's, e.g. FIRST_TIME_CONTRIBUTOR, CONTRIBUTOR, MEMBER
     additions: int = 0
     deletions: int = 0
     changed_files: int = 0
 
     @property
     def checks_state(self) -> ChecksState | None:
-        """CI state of all the head's checks (types.checks_state); None without checks."""
-        return checks_state(self.checks)
+        """CI state of all the head's checks (types.checks_state), or awaiting_approval
+        while any of its runs waits for a maintainer; None without either."""
+        return "awaiting_approval" if self.held_runs else checks_state(self.checks)
 
 
 @dataclass(frozen=True)
@@ -747,4 +763,12 @@ class GitHubAPI(Protocol):
 
     def reviewed_prs(self, repo: str, login: str) -> set[int]:
         """Numbers of the repo's PRs login reviewed (search; GitHub returns at most 1,000)."""
+        ...
+
+    def user_created_at(self, login: str) -> datetime:
+        """When the GitHub account was created."""
+        ...
+
+    def approve_workflow_run(self, repo: str, run_id: int) -> None:
+        """Let an Actions run that waits for a maintainer's approval start."""
         ...

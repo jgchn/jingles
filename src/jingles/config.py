@@ -34,7 +34,7 @@ ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack, app mode
 ENV_SLACK_WEBHOOK_URL = "SLACK_WEBHOOK_URL"  # Secret jingles-slack, webhook mode
 SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"  # Workflow Builder: .../triggers/...
 
-Role = Literal["reviewer", "fixer", "summary", "digest", "feedback", "assigner"]
+Role = Literal["reviewer", "fixer", "summary", "digest", "feedback", "assigner", "ci_approver"]
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
@@ -73,6 +73,7 @@ class ModelRoles(_Model):
     digest: str = "claude-opus-5-5"
     feedback: str = "claude-opus-5-5"
     assigner: str = "claude-opus-5-5"
+    ci_approver: str = "claude-opus-5-5"
 
 
 class ModelsConfig(_Model):
@@ -122,6 +123,43 @@ class AssignerConfig(_Model):
     # Globs over repo paths (`*` within a directory, `**` across them); a PR touching one
     # gets my review without asking the model.
     sensitive_paths: list[str] = [".github/workflows/**", "Makefile", "go.mod", "Dockerfile"]
+
+
+class CIApproverConfig(_Model):
+    """Finds PRs whose CI waits for a maintainer's approval and judges whether their code is
+    safe to run in CI (DESIGN.md 4.8). Globs as in assigner.sensitive_paths."""
+
+    enabled: bool = False
+    # suggest: Slack me the verdict and approve only on my command; auto: approve the PRs
+    # the rules or the model find safe, and Slack me the rest.
+    mode: Literal["suggest", "auto"] = "suggest"
+    # reviewed: only PRs the reviewer runs on (my review was requested); all: every PR.
+    scope: Literal["reviewed", "all"] = "reviewed"
+    max_diff_chars: int = Field(40_000, ge=0)  # a longer diff goes to me, not the model
+    # Younger accounts that never contributed to the repo go to me.
+    min_account_age: Duration = timedelta(days=30)
+    # What decides what CI runs, where, and with what: a PR touching one goes to me.
+    ci_paths: list[str] = [
+        ".github/**",
+        "scripts/ci-*",
+        "k8s/ci/**",
+        "Makefile",
+        "**/*.mk",
+        "Dockerfile*",
+        ".golangci*",
+    ]
+    # New third-party code that runs in CI; the model is told to look at it.
+    dependency_paths: list[str] = [
+        "**/go.mod",
+        "**/go.sum",
+        "**/package.json",
+        "**/package-lock.json",
+        "**/npm-shrinkwrap.json",
+        "**/requirements*.txt",
+        "**/pyproject.toml",
+    ]
+    # Files CI never executes: a PR changing only these is approved without the model.
+    inert_paths: list[str] = ["**/*.md", "docs/**"]
 
 
 class LimitsConfig(_Model):
@@ -261,6 +299,7 @@ class Config(_Model):
     review: ReviewConfig = ReviewConfig()
     fixer: FixerConfig = FixerConfig()
     assigner: AssignerConfig = AssignerConfig()
+    ci_approver: CIApproverConfig = CIApproverConfig()
     limits: LimitsConfig = LimitsConfig()
     digest: DigestConfig = DigestConfig()
     weekly: WeeklyConfig = WeeklyConfig()

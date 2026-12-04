@@ -17,6 +17,7 @@ from jingles.types import (
     CheckRun,
     Discussion,
     DraftComment,
+    HeldRun,
     IssueComment,
     IssueSnapshot,
     Mergeable,
@@ -127,7 +128,7 @@ class GitHubClient:
     def get_pr(self, repo: str, number: int) -> PRSnapshot:
         """Full detail: the PR, its reviews, issue comments, review comments, timeline
         review_requested events, the latest check runs for the head sha (_latest_check_runs),
-        and mergeable.
+        its pull_request Actions runs awaiting approval (_held_runs), and mergeable.
 
         PRActivity.is_agent is True for bodies with an agent marker and for inline
         comments that belong to a marked review. mergeable is "UNKNOWN" while GitHub
@@ -139,7 +140,11 @@ class GitHubClient:
         comments = self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100})
         inline = self._paginate(f"/repos/{repo}/pulls/{number}/comments", {"per_page": 100})
         timeline = self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100})
-        checks = self._latest_check_runs(repo, pr["head"]["sha"])
+        try:
+            runs, superseded = self._workflow_runs(repo, pr["head"]["sha"])
+        except GitHubAuthError:  # no Actions read access: no suite is left out, none held
+            runs, superseded = [], set()
+        checks = self._latest_check_runs(repo, pr["head"]["sha"], superseded)
 
         me = self._owner
         marked_reviews = {
@@ -185,6 +190,8 @@ class GitHubClient:
             activity=tuple(activity),
             mergeable=_mergeable(pr.get("mergeable")),
             checks=tuple(CheckRun(c["name"], c["status"], c.get("conclusion")) for c in checks),
+            held_runs=_held_runs(runs),
+            author_association=pr.get("author_association") or "",
             additions=pr.get("additions", 0),
             deletions=pr.get("deletions", 0),
             changed_files=pr.get("changed_files", 0),
@@ -411,17 +418,12 @@ class GitHubClient:
             reruns += 1
         return reruns
 
-    def _latest_check_runs(self, repo: str, sha: str) -> list[dict[str, Any]]:
+    def _latest_check_runs(self, repo: str, sha: str, superseded: set[int]) -> list[dict[str, Any]]:
         """The check runs on sha that count, as in GitHub's PR rollup: the newest (highest
-        id, so the latest attempt) of each name in each check suite, leaving out the suites
-        of Actions runs a newer run superseded (_workflow_runs). The check-runs endpoint
-        returns those too, even with its default filter=latest, and their failures and
-        cancellations must not read as CI failing. Without Actions read access (403), no
-        suite is left out."""
-        try:
-            _, superseded = self._workflow_runs(repo, sha)
-        except GitHubAuthError:
-            superseded = set()
+        id, so the latest attempt) of each name in each check suite, leaving out the
+        superseded suites, those of Actions runs a newer run replaced (_workflow_runs). The
+        check-runs endpoint returns those too, even with its default filter=latest, and
+        their failures and cancellations must not read as CI failing."""
         latest: dict[tuple[Any, str], dict[str, Any]] = {}
         path = f"/repos/{repo}/commits/{sha}/check-runs"
         for c in self._paginate(path, {"per_page": 100}, items_key="check_runs"):
@@ -510,6 +512,15 @@ class GitHubClient:
     def reviewed_prs(self, repo: str, login: str) -> set[int]:
         params = {"q": f"repo:{repo} is:pr reviewed-by:{login}", "per_page": 100}
         return {i["number"] for i in self._paginate("/search/issues", params, items_key="items")}
+
+    def user_created_at(self, login: str) -> datetime:
+        user, _ = self._get(f"/users/{login}")
+        return _dt(user["created_at"])
+
+    def approve_workflow_run(self, repo: str, run_id: int) -> None:
+        """POST .../actions/runs/{id}/approve: needs Actions write on the token."""
+        url = self._url(f"/repos/{repo}/actions/runs/{run_id}/approve")
+        _raise_for_status(self._send("POST", url))
 
     def close(self) -> None:
         if self._owns_http:
@@ -669,6 +680,16 @@ def _review_requests(
         elif user := e.get("requested_reviewer"):
             events.append(ReviewRequestEvent(user["login"], False, _dt(e["created_at"])))
     return tuple(sorted(events, key=lambda e: e.created_at))
+
+
+def _held_runs(runs: list[dict[str, Any]]) -> tuple[HeldRun, ...]:
+    """The current pull_request runs that wait for a maintainer's approval. GitHub reports
+    them as completed with conclusion action_required, and they have no check runs yet."""
+    return tuple(
+        HeldRun(r["id"], r.get("name") or "", r.get("path") or "")
+        for r in sorted(runs, key=lambda r: r["id"])
+        if r.get("event") == "pull_request" and r.get("conclusion") == "action_required"
+    )
 
 
 def _mergeable(value: bool | None) -> Mergeable:
