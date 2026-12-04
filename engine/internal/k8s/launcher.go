@@ -1,0 +1,496 @@
+package k8s
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/mirror"
+)
+
+// Paths and names inside a run's pod.
+const (
+	ConfigDir = "/etc/jingles" // jingles-config, as a directory so it reloads in place
+	// AgentsDir is where the run's pinned agents ConfigMap is mounted.
+	AgentsDir = "/etc/jingles-agents"
+	// TokenDir holds TokenFile, the per-run token from the run's Secret.
+	TokenDir  = "/var/run/jingles"
+	TokenFile = TokenDir + "/" + tokenKey
+	AgentHome = "/home/jingles" // emptyDir; the runner installs the claude config here
+	scratch   = "/tmp"
+	tokenKey  = "token"
+)
+
+// Environment variables beyond core's contract; see the report on moving them to core.
+const (
+	EnvAgentsDir = "JINGLES_AGENTS_DIR"
+	EnvMirror    = "JINGLES_MIRROR" // the subject repo's read-only mirror, when mounted
+	EnvModel     = "JINGLES_MODEL"  // already alias-translated
+)
+
+// The LLM sidecar: the only container with the LiteLLM key.
+const (
+	LiteLLMSecret = "jingles-litellm"
+	llmProxyName  = "llm-proxy"
+	llmProxyPort  = 4000
+	// EnvLLMUpstream is the sidecar's upstream, llm.base_url.
+	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM"
+	// LLMURL is the sidecar as the pod's containers reach it.
+	LLMURL = "http://127.0.0.1:4000"
+)
+
+// It listens on 127.0.0.1 only, which the kubelet cannot reach, so the probe runs
+// in the pod: the proxy dials itself.
+var llmProxyProbe = []string{"jingles-llm-proxy", "--check"}
+
+var llmProxyResources = corev1.ResourceRequirements{
+	Requests: corev1.ResourceList{"cpu": resource.MustParse("50m"), "memory": resource.MustParse("64Mi")},
+	Limits:   corev1.ResourceList{"cpu": resource.MustParse("500m"), "memory": resource.MustParse("256Mi")},
+}
+
+// Launcher starts run pods as Jobs. It implements core.Launcher.
+type Launcher struct {
+	Client    kubernetes.Interface
+	Namespace string
+	// Config is read on every launch, so a reloaded config.yaml applies to the
+	// next run.
+	Config func() *config.Config
+}
+
+var _ core.Launcher = (*Launcher)(nil)
+
+// Launch creates the run's token Secret and Job. A Job that already exists for the
+// run (created before a controller crash) is adopted. The run dir and worktree
+// are created on the PVC first: a subPath mount of a missing directory would be
+// created by the kubelet as root.
+func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
+	cfg := l.Config()
+	job, err := BuildRunJob(cfg, spec)
+	if err != nil {
+		return err
+	}
+	dataDir := cfg.Cluster.DataDir
+	dirs := []string{RunDir(dataDir, spec.Run.ID)}
+	if spec.Runtime == core.RuntimeClaude && spec.Checkout != core.CheckoutNone {
+		dirs = append(dirs, WorktreeDir(dataDir, spec.Run.Subject))
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	if spec.Checkout != core.CheckoutNone {
+		// The engine syncs the mirror before launching; without it the pod has no code.
+		if _, err := os.Stat(filepath.Join(mirror.Dir(dataDir, spec.Run.Subject.Repo), "HEAD")); err != nil {
+			return fmt.Errorf("run %d: mirror of %s is missing: %w", spec.Run.ID, spec.Run.Subject.Repo, err)
+		}
+	}
+
+	jobs := l.Client.BatchV1().Jobs(l.Namespace)
+	created, err := jobs.Create(ctx, job, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		created, err = jobs.Get(ctx, job.Name, metav1.GetOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("run %d: creating Job %s: %w", spec.Run.ID, job.Name, err)
+	}
+	// The pod waits in ContainerCreating until its token Secret exists. Owned by the
+	// Job, the Secret goes when the Job's TTL removes it.
+	if err := l.putToken(ctx, spec, created); err != nil {
+		l.deleteJob(context.WithoutCancel(ctx), created.Name)
+		return fmt.Errorf("run %d: token Secret: %w", spec.Run.ID, err)
+	}
+	return nil
+}
+
+func (l *Launcher) putToken(ctx context.Context, spec core.LaunchSpec, owner *batchv1.Job) error {
+	if spec.Token == "" {
+		return errors.New("no run token")
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   TokenSecretName(spec.Run.ID),
+			Labels: Labels(RoleRunToken, spec.Run.ID),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1", Kind: "Job", Name: owner.Name, UID: owner.UID,
+			}},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{tokenKey: []byte(spec.Token)},
+	}
+	secrets := l.Client.CoreV1().Secrets(l.Namespace)
+	_, err := secrets.Create(ctx, secret, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	return err
+}
+
+// Phase is what the run's Job says: pending until its pod is ready, then running,
+// then succeeded or failed (a timeout is a failure); missing when there is no Job.
+func (l *Launcher) Phase(ctx context.Context, runID int64) (core.JobPhase, error) {
+	jobs, err := l.runJobs(ctx, runID)
+	if err != nil || len(jobs) == 0 {
+		return core.JobMissing, err
+	}
+	return jobPhase(&jobs[0]), nil
+}
+
+func jobPhase(job *batchv1.Job) core.JobPhase {
+	if phase, _ := JobDone(job); phase != core.JobRunning {
+		return phase
+	}
+	if job.Status.Ready != nil && *job.Status.Ready > 0 {
+		return core.JobRunning
+	}
+	return core.JobPending
+}
+
+// Cancel deletes the run's Job, its pod, and its token Secret. Nothing left is
+// not an error.
+func (l *Launcher) Cancel(ctx context.Context, runID int64) error {
+	jobs, err := l.runJobs(ctx, runID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, j := range jobs {
+		errs = append(errs, l.deleteJob(ctx, j.Name))
+	}
+	errs = append(errs, l.deleteToken(ctx, runID))
+	return errors.Join(errs...)
+}
+
+// Cleanup is for a run that ended: it deletes the token Secret at once, rather
+// than with the Job's TTL, and the run's dependency cache.
+func (l *Launcher) Cleanup(ctx context.Context, runID int64) error {
+	return errors.Join(l.deleteToken(ctx, runID), RemoveRunCache(l.Config().Cluster.DataDir, runID))
+}
+
+// AgentJobs lists every run Job by run id, for the engine to match against its
+// runs at startup: a queued run with a Job was launched just before a crash, and a
+// running run without one is gone.
+func (l *Launcher) AgentJobs(ctx context.Context) (map[int64]core.JobPhase, error) {
+	list, err := l.Client.BatchV1().Jobs(l.Namespace).List(ctx, metav1.ListOptions{LabelSelector: Selector(RoleAgent, 0)})
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]core.JobPhase{}
+	for i := range list.Items {
+		if id, err := strconv.ParseInt(list.Items[i].Labels[LabelRunID], 10, 64); err == nil {
+			out[id] = jobPhase(&list.Items[i])
+		}
+	}
+	return out, nil
+}
+
+// Reconcile runs at startup, after the engine has settled its runs: active says
+// which runs are still queued or running. It deletes every sandbox and deps Job
+// (nobody waits on them after a restart), and the token Secrets and caches of runs
+// that ended while the controller was down. Agent Jobs are left to AgentJobs and
+// their TTL.
+func (l *Launcher) Reconcile(ctx context.Context, active map[int64]bool) error {
+	var errs []error
+	for _, role := range []Role{RoleSandbox, RoleDeps} {
+		list, err := l.Client.BatchV1().Jobs(l.Namespace).List(ctx, metav1.ListOptions{LabelSelector: Selector(role, 0)})
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, j := range list.Items {
+			errs = append(errs, l.deleteJob(ctx, j.Name))
+		}
+	}
+	secrets, err := l.Client.CoreV1().Secrets(l.Namespace).List(ctx, metav1.ListOptions{LabelSelector: Selector(RoleRunToken, 0)})
+	errs = append(errs, err)
+	if err == nil {
+		for _, s := range secrets.Items {
+			if id, err := strconv.ParseInt(s.Labels[LabelRunID], 10, 64); err == nil && !active[id] {
+				errs = append(errs, l.deleteToken(ctx, id))
+			}
+		}
+	}
+	root := filepath.Dir(RunCacheDir(l.Config().Cluster.DataDir, 0))
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err)
+	}
+	for _, e := range entries {
+		if id, err := strconv.ParseInt(e.Name(), 10, 64); err == nil && !active[id] {
+			errs = append(errs, RemoveRunCache(l.Config().Cluster.DataDir, id))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (l *Launcher) runJobs(ctx context.Context, runID int64) ([]batchv1.Job, error) {
+	list, err := l.Client.BatchV1().Jobs(l.Namespace).List(ctx, metav1.ListOptions{LabelSelector: Selector(RoleAgent, runID)})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+func (l *Launcher) deleteJob(ctx context.Context, name string) error {
+	return DeleteJob(ctx, l.Client, l.Namespace, name)
+}
+
+func (l *Launcher) deleteToken(ctx context.Context, runID int64) error {
+	err := l.Client.CoreV1().Secrets(l.Namespace).Delete(ctx, TokenSecretName(runID), metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// DeleteJob deletes a Job and, in the background, its pods; a Job already gone is
+// not an error.
+func DeleteJob(ctx context.Context, client kubernetes.Interface, namespace, name string) error {
+	bg := metav1.DeletePropagationBackground
+	err := client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// TokenSecretName is the run's token Secret.
+func TokenSecretName(runID int64) string { return fmt.Sprintf("jingles-run-%d-token", runID) }
+
+const maxName = 63
+
+var nonAlnumRE = regexp.MustCompile(`[^a-z0-9]+`)
+
+// JobName is a DNS-1123 name like jingles-pr-reviewer-inference-sim-1234-ab12cd3-17
+// (at most 63 characters). A subject without a head (an issue) has "tip". Only the
+// agent and repo part is shortened, so the name stays unique per run.
+func JobName(run core.Run) string {
+	head := strings.ToLower(run.HeadSHA)
+	if len(head) > 7 {
+		head = head[:7]
+	}
+	if head == "" || nonAlnumRE.MatchString(head) {
+		head = "tip"
+	}
+	suffix := fmt.Sprintf("-%d-%s-%d", run.Subject.Number, head, run.ID)
+	_, repo, _ := strings.Cut(run.Subject.Repo, "/")
+	middle := strings.Trim(nonAlnumRE.ReplaceAllString(strings.ToLower(run.Agent+"-"+repo), "-"), "-")
+	const prefix = "jingles-"
+	if room := maxName - len(prefix) - len(suffix); len(middle) > room {
+		middle = strings.TrimRight(middle[:max(room, 0)], "-")
+	}
+	if middle == "" {
+		return prefix + suffix[1:]
+	}
+	return prefix + middle + suffix
+}
+
+var scriptNameRE = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+
+// BuildRunJob is a run's Job. Both runtimes get the run dir, the pinned agents
+// ConfigMap and the token Secret mounted read-only, the contract's env vars, and
+// the LLM sidecar; neither gets a GitHub token, a service account token, or any
+// other Secret. claude runs jingles-agent-run with the worktree (read/write) and
+// the mirror (read-only) when it checks out code; script runs the agent's code file
+// on spec.Image with the mirror read-only when it asks for code, and no worktree.
+func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error) {
+	c := cfg.Cluster
+	run := spec.Run
+	if run.ID <= 0 || run.AgentsConfigMap == "" || spec.Image == "" {
+		return nil, fmt.Errorf("run %d: launch needs a run id, a pinned agents ConfigMap, and an image", run.ID)
+	}
+	agentImage := cfg.Images["agent"]
+	if agentImage == "" {
+		return nil, errors.New("images.agent is not set")
+	}
+	proxyURL, err := withPort(c.ControllerInternalURL, c.APIProxyPort)
+	if err != nil {
+		return nil, err
+	}
+	res, err := Resources(c.AgentResources.Requests, c.AgentResources.Limits)
+	if err != nil {
+		return nil, fmt.Errorf("cluster.agent_resources: %w", err)
+	}
+
+	runDir := RunDir(c.DataDir, run.ID)
+	env := map[string]string{
+		core.EnvRunContext: filepath.Join(runDir, core.RunContextFile),
+		core.EnvRunDir:     runDir,
+		core.EnvProxyURL:   proxyURL,
+		core.EnvTokenFile:  TokenFile,
+		EnvAgentsDir:       AgentsDir,
+		config.EnvConfig:   filepath.Join(ConfigDir, "config.yaml"),
+		"HOME":             AgentHome,
+	}
+	if spec.Model != "" {
+		env[EnvModel] = spec.Model
+	}
+	paths := map[string]bool{runDir: false} // PVC path to read-only
+	if spec.Checkout != core.CheckoutNone {
+		m := mirror.Dir(c.DataDir, run.Subject.Repo)
+		paths[m] = true
+		env[EnvMirror] = m
+	}
+
+	// Both runtimes start under jingles-agent-run, which always writes the result file.
+	command := []string{"jingles-agent-run"}
+	var readOnlyRoot bool
+	agentsMode := int32(0o444)
+	volumes := []corev1.Volume{DataVolume(c.PVC), EmptyDir("home", "", nil)}
+	mounts := []corev1.VolumeMount{
+		{Name: "config", MountPath: ConfigDir, ReadOnly: true},
+		{Name: "agents", MountPath: AgentsDir, ReadOnly: true},
+		{Name: "token", MountPath: TokenDir, ReadOnly: true},
+		{Name: "home", MountPath: AgentHome},
+	}
+	switch spec.Runtime {
+	case core.RuntimeClaude:
+		env["GOPROXY"] = "off" // no module downloads from the agent; sandboxes build
+		if spec.Checkout != core.CheckoutNone {
+			wt := WorktreeDir(c.DataDir, run.Subject)
+			paths[wt] = false
+			env[core.EnvWorktree] = wt
+		}
+		if spec.Sandbox {
+			env[core.EnvSandboxURL] = c.ControllerInternalURL
+		}
+	case core.RuntimeScript:
+		if !scriptNameRE.MatchString(spec.Script) || strings.HasPrefix(spec.Script, ".") {
+			return nil, fmt.Errorf("run %d: script %q is not a file of the agents ConfigMap", run.ID, spec.Script)
+		}
+		// jingles-agent-run starts the code file through its #! line, in whatever
+		// language the image provides.
+		readOnlyRoot = true
+		env["ANTHROPIC_BASE_URL"] = LLMURL
+		env["TMPDIR"] = scratch
+		volumes = append(volumes, EmptyDir("tmp", "", nil))
+		mounts = append(mounts, corev1.VolumeMount{Name: "tmp", MountPath: scratch})
+	default:
+		return nil, fmt.Errorf("run %d: unknown runtime %q", run.ID, spec.Runtime)
+	}
+	// The engine's extra env never replaces the contract's.
+	for k, v := range spec.Env {
+		if _, ok := env[k]; !ok {
+			env[k] = v
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(paths)) {
+		m, err := PVCMount(c.DataDir, p, "", paths[p])
+		if err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, m)
+	}
+	volumes = append(volumes,
+		corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: c.ConfigMap}}}},
+		corev1.Volume{Name: "agents", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: run.AgentsConfigMap}, DefaultMode: &agentsMode}}},
+		// 0400: only the pod's user reads it (the kubelet adds group read for fsGroup).
+		corev1.Volume{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: TokenSecretName(run.ID), DefaultMode: ptr(int32(0o400))}}},
+	)
+
+	container := corev1.Container{
+		Name:            "agent",
+		Image:           spec.Image,
+		ImagePullPolicy: PullPolicy(spec.Image),
+		Command:         command,
+		Env:             envVars(env),
+		VolumeMounts:    mounts,
+		Resources:       res,
+		SecurityContext: ContainerSecurity(readOnlyRoot),
+	}
+	timeout := spec.Timeout
+	if timeout <= 0 {
+		timeout = time.Duration(cfg.Limits.AgentTimeout)
+	}
+	labels := Labels(RoleAgent, run.ID)
+	labels[LabelRuntime] = string(spec.Runtime)
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: JobName(run), Labels: labels},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:            ptr(int32(0)),
+			ActiveDeadlineSeconds:   ptr(int64(timeout.Seconds())),
+			TTLSecondsAfterFinished: ptr(int32(time.Duration(c.JobTTL).Seconds())),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					InitContainers:               []corev1.Container{llmSidecar(agentImage, cfg.LLM.BaseURL)},
+					Containers:                   []corev1.Container{container},
+					RestartPolicy:                corev1.RestartPolicyNever,
+					ServiceAccountName:           c.AgentServiceAccount,
+					AutomountServiceAccountToken: ptr(false),
+					EnableServiceLinks:           ptr(false),
+					SecurityContext:              PodSecurity(),
+					Volumes:                      volumes,
+				},
+			},
+		},
+	}, nil
+}
+
+// llmSidecar is jingles-llm-proxy as a native sidecar (an init container with
+// restartPolicy Always): it starts, and passes its startup probe, before the run's
+// container, and stops after it. LITELLM_KEY is in this container's env only.
+func llmSidecar(image, upstream string) corev1.Container {
+	return corev1.Container{
+		Name:            llmProxyName,
+		Image:           image,
+		ImagePullPolicy: PullPolicy(image),
+		Command:         []string{"jingles-llm-proxy"},
+		RestartPolicy:   ptr(corev1.ContainerRestartPolicyAlways),
+		Env: []corev1.EnvVar{
+			{Name: EnvLLMUpstream, Value: upstream},
+			{Name: config.EnvLiteLLMKey, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: LiteLLMSecret}, Key: config.EnvLiteLLMKey}}},
+		},
+		StartupProbe: &corev1.Probe{
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: llmProxyProbe}},
+			PeriodSeconds:    1,
+			FailureThreshold: 30,
+			TimeoutSeconds:   3,
+		},
+		Resources:       llmProxyResources,
+		SecurityContext: ContainerSecurity(true),
+	}
+}
+
+// withPort is base with its port replaced: api-proxy is served by the same
+// controller pod and Service as the sandbox API, on another port.
+func withPort(base string, port int) (string, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("cluster.controller_internal_url %q: not a URL", base)
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+	return strings.TrimSuffix(u.String(), "/"), nil
+}
+
+// envVars sorts env, so specs are stable and comparable.
+func envVars(env map[string]string) []corev1.EnvVar {
+	out := make([]corev1.EnvVar, 0, len(env))
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, corev1.EnvVar{Name: k, Value: env[k]})
+	}
+	return out
+}

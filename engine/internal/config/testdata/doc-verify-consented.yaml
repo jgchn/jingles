@@ -1,0 +1,26 @@
+scopes:
+  descends-from-base:
+    inputs: { base: sha, new: sha }
+    verify:
+      image: sandbox
+      script: |
+        git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"
+  consented:              # issue.assign: consented
+    fetch:
+      ask:
+        audit: { agent: run.agent, action: issue.comment, mentions: request.body.assignees, latest: true }
+      reactions:
+        rest: "GET /repos/{subject.repo}/issues/comments/{ask.comment_id}/reactions"
+        paginate: true
+      replies:
+        rest: "GET /repos/{subject.repo}/issues/{subject.number}/comments?since={ask.created_at}"
+        paginate: true
+    let:
+      who: request.body.assignees[0]
+      reacted: reactions.exists(r, r.user.login == who && r.content in ["+1", "heart"])
+      said: replies.filter(c, c.user.login == who && c.id != ask.comment_id)
+    allow: request.body.assignees.size() == 1 && ask != null && (reacted || said.size() > 0)
+    judge:
+      skip_if: reacted
+      criteria: consent-criteria.md
+      input: said.map(c, c.body)

@@ -1,0 +1,34 @@
+package store
+
+import (
+	"maps"
+	"slices"
+	"testing"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+func TestPinnedConfigMaps(t *testing.T) {
+	s, _ := open(t)
+	for i, r := range []struct {
+		status core.RunStatus
+		cm     string
+	}{
+		{core.RunQueued, "agents-a"},
+		{core.RunRunning, "agents-b"},
+		{core.RunRunning, "agents-b"},
+		{core.RunSucceeded, "agents-c"},
+		{core.RunFailed, "agents-d"},
+		{core.RunQueued, ""},
+	} {
+		run := &core.Run{Agent: "x", Kind: core.KindPR, Subject: core.SubjectKey{Repo: "o/r", Number: i + 1},
+			Status: r.status, AgentsConfigMap: r.cm, CreatedAt: t0}
+		if err := s.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.PinnedConfigMaps(ctx)
+	if keys := slices.Sorted(maps.Keys(got)); err != nil || !slices.Equal(keys, []string{"agents-a", "agents-b"}) {
+		t.Errorf("PinnedConfigMaps = %v, %v", keys, err)
+	}
+}
