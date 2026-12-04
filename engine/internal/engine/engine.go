@@ -129,9 +129,9 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// Step is one pass: watch the kinds that are due, finish ended runs, start what
-// may start, send pings that are due, and tick review delivery. A failure in one
-// part is reported and never stops the others.
+// Step is one pass: watch the kinds that are due, finish ended runs, queue the
+// retries that are due, start what may start, send pings that are due, and tick
+// review delivery. A failure in one part is reported and never stops the others.
 func (e *Engine) Step(ctx context.Context) {
 	cfg := e.d.Config()
 	name, set := e.d.Agents.Current()
@@ -139,6 +139,7 @@ func (e *Engine) Step(ctx context.Context) {
 		e.watch(ctx, cfg, pinned{name, set})
 	}
 	e.collect(ctx, cfg)
+	e.retryFailed(ctx, cfg)
 	e.startReady(ctx, cfg)
 	e.flushPings(ctx, cfg)
 	if e.d.Reviews != nil {

@@ -97,3 +97,22 @@ func TestPushedBy(t *testing.T) {
 		t.Error("PushedBy matched another subject")
 	}
 }
+
+func TestFailedRunsSince(t *testing.T) {
+	s, _ := open(t)
+	for i, r := range []*core.Run{
+		{Status: core.RunFailed, EndedAt: t0.Add(-2 * time.Hour)}, // too old
+		{Status: core.RunFailed, EndedAt: t0},
+		{Status: core.RunSucceeded, EndedAt: t0},
+		{Status: core.RunFailed, EndedAt: t0.Add(time.Minute)},
+	} {
+		r.Agent, r.Kind, r.Subject, r.CreatedAt = "pr-fixer", core.KindPR, pr, t0.Add(time.Duration(i))
+		if err := s.CreateRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.FailedRunsSince(ctx, t0.Add(-time.Hour))
+	if err != nil || len(got) != 2 || got[0].ID != 4 || got[1].ID != 2 {
+		t.Errorf("FailedRunsSince = %v, %v", got, err)
+	}
+}

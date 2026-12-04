@@ -147,3 +147,10 @@ func (s *Store) PushedBy(ctx context.Context, key core.SubjectKey, sha string) (
 		key.Repo, key.Number, core.ProxyPushPath, string(core.AuditOK), sha).Scan(&n)
 	return n > 0, err
 }
+
+// FailedRunsSince are the runs that failed at or after since, newest first: what
+// the engine's retry looks at.
+func (s *Store) FailedRunsSince(ctx context.Context, since time.Time) ([]*core.Run, error) {
+	return s.queryRuns(ctx, "SELECT "+runCols+" FROM runs WHERE status = ? AND ended_at >= ? ORDER BY id DESC",
+		string(core.RunFailed), ts(since))
+}

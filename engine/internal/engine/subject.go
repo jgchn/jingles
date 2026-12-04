@@ -113,6 +113,9 @@ func (e *Engine) truth(ctx context.Context, what string, x *policy.Expr, vars ma
 
 func isOpen(cur map[string]any) bool { return cur["state"] == "open" }
 
+// watched reports whether the agent may run on the subject as it is now.
+func (e *Engine) watched(_ *agentfile.Agent, cur map[string]any) bool { return isOpen(cur) }
+
 func author(snap core.Snapshot) string {
 	s, _ := snap.CEL()["author"].(string)
 	return s

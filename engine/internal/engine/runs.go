@@ -124,7 +124,11 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	}
 	key := r.Subject
 	if r.Status == core.RunFailed {
-		e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s", r.Agent, r.ID, key, r.Error), &key)
+		n, err := e.failedInARow(ctx, r)
+		if err != nil {
+			e.d.Log.Warn("counting failed runs", "run", r.ID, "err", err)
+		}
+		e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s%s", r.Agent, r.ID, key, r.Error, retryNote(n)), &key)
 		return
 	}
 	e.d.Log.Info("finished", "run", r.ID, "agent", r.Agent, "subject", key, "end", r.EndState)
