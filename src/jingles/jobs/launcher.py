@@ -512,6 +512,7 @@ class JobLauncher:
         now = self.clock()
         draft_id = db.finish_run(conn, result, now, pr=(run.repo, run.number))
         _k8s.remove_run_cache(self.cfg, run.id)
+        _k8s.remove_worktree(self.cfg, run.repo, run.number)  # the next run clones afresh
         if result.error and not result.ok:
             self._check_crashes(conn)
         if result.cost_usd is None and result.exit_code is not None:
@@ -677,6 +678,7 @@ class JobLauncher:
                     finished.append((run, result, None))
             self._delete_orphan_sandboxes()
             self._remove_stale_caches(conn)
+            self._remove_stale_worktrees(conn)
         self._after_finish(finished)
 
     def _remove_stale_caches(self, conn: sqlite3.Connection) -> None:
@@ -686,6 +688,18 @@ class JobLauncher:
         for path in root.iterdir() if root.is_dir() else ():
             if path.name.isdigit() and int(path.name) not in running:
                 _k8s.remove_run_cache(self.cfg, int(path.name))
+
+    def _remove_stale_worktrees(self, conn: sqlite3.Connection) -> None:
+        """Worktrees with no run on them: of runs that finished while the controller was
+        down, or from before runs removed their worktree when they finished."""
+        running = db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=1000)
+        busy = {(r.repo, r.number) for r in running}
+        root = self.cfg.cluster.data_dir / "worktrees"
+        for repo_dir in root.glob("*/*") if root.is_dir() else ():
+            repo = f"{repo_dir.parent.name}/{repo_dir.name}"
+            for path in repo_dir.iterdir():
+                if path.name.isdigit() and (repo, int(path.name)) not in busy:
+                    _k8s.remove_worktree(self.cfg, repo, int(path.name))
 
     def _delete_orphan_sandboxes(self) -> None:
         # Nobody waits on sandbox or deps Jobs from before the restart.

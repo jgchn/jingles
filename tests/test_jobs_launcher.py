@@ -350,9 +350,13 @@ def test_collect_reads_result_and_stores_draft(
     (cache / "go" / "m@v1").mkdir(parents=True)
     (cache / "go" / "m@v1" / "f.go").touch(mode=0o444)
     (cache / "go" / "m@v1").chmod(0o555)  # Go writes its module cache read-only
+    worktree = cfg.cluster.worktree_dir(REPO, 1234)
+    (worktree / ".git").mkdir(parents=True)
+    (worktree / "a.go").touch(mode=0o444)
     batch.finish(db.get_run(conn, run_id).job_name)
     assert launcher.collect_finished() == [run_id]
     assert not cache.exists()  # a run's cache goes when it finishes
+    assert not worktree.exists()  # and so does its worktree: the next run clones afresh
     run = db.get_run(conn, run_id)
     assert run.status == RunStatus.SUCCEEDED and run.cost_usd == 1.5
     [draft] = db.list_drafts(conn)
@@ -514,6 +518,8 @@ def test_reconcile_after_restart(
     caches = cfg.cluster.data_dir / "cache" / "runs"
     for run_id in (alive, gone, done, 99):  # 99 finished while the controller was down
         (caches / str(run_id)).mkdir(parents=True, exist_ok=True)
+    for number in (1, 2, 3, 77):  # 77: a worktree left by a run from before the restart
+        (cfg.cluster.worktree_dir(REPO, number) / ".git").mkdir(parents=True, exist_ok=True)
 
     new = JobLauncher(
         cfg,
@@ -535,6 +541,8 @@ def test_reconcile_after_restart(
     assert batch.deleted == ["sb"]
     # Only the caches of runs still running survive a restart.
     assert sorted(p.name for p in caches.iterdir()) == [str(alive)]
+    # And only the worktrees of PRs with a run on them.
+    assert sorted(p.name for p in cfg.cluster.worktree_dir(REPO, 1).parent.iterdir()) == ["1"]
 
 
 def test_missing_cost_alerts_once_per_day(
