@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -57,4 +59,39 @@ func TestPingsCarryTheDetail(t *testing.T) {
 			t.Errorf("alert = %q", a.Text)
 		}
 	})
+}
+
+// test_ping_never_raises: a ping the sink cannot deliver is logged, and the others
+// still go out.
+func TestAPingThatFailsDoesNotStopTheOthers(t *testing.T) {
+	h := newHarness(t)
+	sink := &failingFor{n: 1}
+	h.deps.Pings = sink
+	h.e = New(h.deps)
+	h.gh.set(pr(1, mine, checks(green)))
+	h.gh.set(pr(2, mine, checks(green)))
+	h.step()
+	h.finish(1, "REJECT", "duplicate")
+	h.finish(2, "REJECT", "duplicate")
+	h.step()
+	if len(sink.sent) != 1 || sink.sent[0].Subject.Number != 2 {
+		t.Errorf("sent = %+v", sink.sent)
+	}
+	if pending, _ := h.st.PendingPings(h.ctx); len(pending) != 0 {
+		t.Errorf("pings left pending: %+v", pending)
+	}
+}
+
+// failingFor fails every ping about #n and records the rest.
+type failingFor struct {
+	n    int
+	sent []core.Alert
+}
+
+func (f *failingFor) Send(_ context.Context, a core.Alert) error {
+	if a.Subject != nil && a.Subject.Number == f.n {
+		return errors.New("the sink is down")
+	}
+	f.sent = append(f.sent, a)
+	return nil
 }

@@ -205,6 +205,10 @@ func TestDefaultsAndHelpers(t *testing.T) {
 			t.Errorf("InQuietHours(%d:00) = %v", hour, got)
 		}
 	}
+	// test_quiet_hours_disabled: an empty window never holds a ping.
+	if off := mustParse(t, []byte(minimal+"alerts: { quiet_hours: \"\" }\n")); off.InQuietHours(time.Date(2026, 12, 4, 23, 0, 0, 0, ny)) {
+		t.Error("quiet hours with no window")
+	}
 	if l, err := cfg.StringList("review.ignore_checks"); err != nil || len(l) != 1 || l[0] != "codecov/patch" {
 		t.Errorf("StringList = %v, %v", l, err)
 	}
