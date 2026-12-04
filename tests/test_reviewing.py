@@ -278,6 +278,17 @@ def test_a_mergeable_still_unknown_after_the_retries_posts_a_comment(
     assert "posting a comment: mergeable is UNKNOWN" in caplog.text
 
 
+def test_a_head_moved_during_the_retries_posts_a_comment(conn, auto_cfg, gh, caplog) -> None:
+    caplog.set_level(logging.INFO, "jingles.reviewing")
+    gh.threads[(REPO, 1234)] = []
+    pr = gh.prs[(REPO, 1234)]
+    moved = replace(pr, head_sha="f" * 40, checks=(), mergeable="MERGEABLE")
+    reads = [replace(pr, mergeable="UNKNOWN"), moved]
+    gh.get_pr = lambda repo, number: reads.pop(0) if len(reads) > 1 else reads[0]
+    assert apply(conn, auto_cfg, gh, approval()).event == "COMMENT"
+    assert "posting a comment: the head moved" in caplog.text
+
+
 def test_a_conflict_isnt_read_again(conn, auto_cfg, gh) -> None:
     gh.threads[(REPO, 1234)] = []
     _mergeable_reads(gh, "CONFLICTING", "MERGEABLE")

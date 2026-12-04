@@ -96,7 +96,8 @@ def apply_requests(
     add the reactions it asks for where allowed (_reaction_target), and let its draft post
     as an approval if every condition holds; else the draft stays a COMMENT. Only in auto
     mode, and only while the run's head is still the PR head. An UNKNOWN mergeable is read
-    again up to MERGEABLE_RETRIES times, sleep(MERGEABLE_RETRY_S) apart, before it blocks."""
+    again up to MERGEABLE_RETRIES times, sleep(MERGEABLE_RETRY_S) apart, before it blocks;
+    a head that moved meanwhile blocks the approval."""
     review = result.review
     approve = draft_id is not None and review.event == "APPROVE"
     if approve and (reason := _approval_off(cfg, run, result)):
@@ -126,6 +127,9 @@ def apply_requests(
             break
         sleep(MERGEABLE_RETRY_S)
         pr = github.get_pr(run.repo, run.number)
+        if pr.head_sha != run.head_sha:
+            _no_approval(run, "the head moved")
+            return
     if reason := _blocks_approval(conn, cfg, run, pr, threads, resolved):
         _no_approval(run, reason)
     else:
