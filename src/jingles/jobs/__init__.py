@@ -22,6 +22,9 @@ ENV_REVIEW_OUT = "REVIEW_OUT"  # the reviewer writes its review JSON here; the c
 ENV_FIX_OUT = "FIX_OUT"  # the fixer writes its replies JSON here; the controller posts them
 ENV_CI_LOGS = "JINGLES_CI_LOGS"  # dir of failed CI job logs the controller fetched for the fixer
 ENV_REVIEW_CONTEXT = "JINGLES_REVIEW_CONTEXT"  # the reviewer's review-context.json
+ENV_TRIAGE_OUT = "TRIAGE_OUT"  # the issue reviewer's decision JSON; the controller acts on it
+ENV_IMPL_OUT = "IMPL_OUT"  # the issue implementer's PR title and body
+ENV_ISSUE_CONTEXT = "JINGLES_ISSUE_CONTEXT"  # issue runs' issue-context.json
 # claude_config_dir/<runs.config_sha>, mounted read-only: agent files, CLAUDE.md, cluster prompt
 ENV_AGENT_CONFIG = "JINGLES_AGENT_CONFIG"
 ENV_WORKTREE = "JINGLES_WORKTREE"  # set by agent_run for claude; sandbox-run resolves cwd from it
@@ -39,6 +42,12 @@ BUNDLE_FILE = "fix.bundle"  # the fixer's new commits, bundled by agent_run for 
 CI_LOGS_DIR = "ci-logs"  # $JINGLES_CI_LOGS: <job>.log tails, written before a fixer run starts
 # $JINGLES_REVIEW_CONTEXT, written before a reviewer run starts (reviewing.write_review_context)
 REVIEW_CONTEXT_FILE = "review-context.json"
+TRIAGE_FILE = "triage.json"  # $TRIAGE_OUT, a types.TriagePayload
+IMPL_FILE = "impl.json"  # $IMPL_OUT, a types.ImplPayload
+# $JINGLES_ISSUE_CONTEXT, written before an issue run starts (issues.write_issue_context);
+# agent_run also reads its default_branch to check out the branch's tip.
+ISSUE_CONTEXT_FILE = "issue-context.json"
+PUBLIC_READS_FILE = "public-reads"  # jingles-gh-get's count of reads outside watched repos
 
 # Let git authenticate to GitHub with GH_TOKEN, without writing credentials to disk. The
 # helper is a shell function, not `gh auth git-credential`: git runs under CAPPED_GIT's

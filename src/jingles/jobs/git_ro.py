@@ -1,12 +1,12 @@
 """`jingles-git SUBCOMMAND [ARGS...]` (owner: jobs). DESIGN.md 4.4 and 8.
 
 The agent's only way to run git: read-only subcommands in $JINGLES_WORKTREE, plus, in
-fixer runs only, the local writes WRITE_SUBCOMMANDS (stage, commit, merge the base branch,
-restore files), authored as Config.commit_identity(). Nothing here talks to GitHub: the
-controller pushes the fixer's commits after the run. Every subcommand runs with hooks,
-external diff and textconv programs, fsmonitor, pagers, and submodule recursion turned
-off, and with options that write or read files outside the repo rejected. git refuses to
-run unless the worktree's .git/config is exactly what prepare_worktree writes (filter
+fixer and issue implementer runs only, the local writes WRITE_SUBCOMMANDS (stage, commit,
+merge the base branch, restore files), authored as Config.commit_identity(). Nothing here
+talks to GitHub: the controller pushes their commits after the run. Every subcommand runs
+with hooks, external diff and textconv programs, fsmonitor, pagers, and submodule recursion
+turned off, and with options that write or read files outside the repo rejected. git
+refuses to run unless the worktree's .git/config is exactly what prepare_worktree writes (filter
 drivers would run commands, and remote settings such as a promisor could make reads
 fetch). Sandbox and deps Jobs work on an emptyDir copy and never write the PVC worktree,
 so this check is defense in depth. Fetching is off regardless. Exits 2 on anything it
@@ -26,6 +26,7 @@ from jingles.types import RunKind
 USAGE_EXIT = 2
 READ_SUBCOMMANDS = ("diff", "log", "show", "rev-parse", "blame", "status")
 WRITE_SUBCOMMANDS = ("add", "rm", "restore", "commit", "merge")
+WRITE_KINDS = frozenset({RunKind.FIXER, RunKind.ISSUE_IMPLEMENTER})  # may commit locally
 SUBCOMMANDS = READ_SUBCOMMANDS + WRITE_SUBCOMMANDS
 FORBIDDEN = (
     "-c",
@@ -179,8 +180,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"jingles-git: ${ENV_REPO} is not set", file=sys.stderr)
         return USAGE_EXIT
     writes = args[0] in WRITE_SUBCOMMANDS
-    if writes and os.environ.get(ENV_KIND) != RunKind.FIXER:
-        print(f"jingles-git: {args[0]} is only for fixer runs", file=sys.stderr)
+    if writes and os.environ.get(ENV_KIND) not in WRITE_KINDS:
+        print(f"jingles-git: {args[0]} is only for fixer and implementer runs", file=sys.stderr)
         return USAGE_EXIT
     cfg = load_config()
     worktree = Path(os.environ[ENV_WORKTREE])

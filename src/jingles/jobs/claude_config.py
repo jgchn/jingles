@@ -30,7 +30,12 @@ from jingles.types import AlertFn, AlertKind, RunKind
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/agents"
-AGENT_KINDS = {"pr-reviewer": RunKind.REVIEWER, "pr-fixer": RunKind.FIXER}
+AGENT_KINDS = {
+    "pr-reviewer": RunKind.REVIEWER,
+    "pr-fixer": RunKind.FIXER,
+    "issue-reviewer": RunKind.ISSUE_REVIEWER,
+    "issue-implementer": RunKind.ISSUE_IMPLEMENTER,
+}
 AGENTS = tuple(AGENT_KINDS)
 CLAUDE_MD = "CLAUDE.md"
 CLUSTER_PROMPT = "cluster-prompt.md"

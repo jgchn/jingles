@@ -336,3 +336,18 @@ def test_main_fixer_without_commits_has_no_bundle(
     monkeypatch.setenv("FAKE_RESULT", "STATUS: DONE (nothing to do)")
     assert agent_run.main() == 0
     assert _result(run_env).fix_commit is None and not (run_env / BUNDLE_FILE).exists()
+
+
+def test_issue_runs_check_out_the_default_branch_tip(cfg: Config, mirror: str) -> None:
+    wt, sha = agent_run.prepare_branch_worktree(cfg, REPO, 2819, "main")
+    assert sha == _git("--git-dir", cfg.cluster.mirror_dir(REPO), "rev-parse", "refs/heads/main")
+    assert _git("-C", wt, "rev-parse", "HEAD") == sha
+    assert wt == cfg.cluster.worktree_dir(REPO, 2819)
+
+
+def test_issue_runs_are_prompted_with_the_issue(tmp_path: Path) -> None:
+    url = f"https://github.com/{REPO}/issues/2819"
+    cmd = agent_run.build_command(RunKind.ISSUE_REVIEWER, url, tmp_path / "s.json", "P")
+    assert cmd[2] == f"Handle the issue {url}" and "issue-reviewer" in cmd
+    cmd = agent_run.build_command(RunKind.ISSUE_IMPLEMENTER, url, tmp_path / "s.json", "P")
+    assert cmd[2] == f"Implement the issue {url}" and "issue-implementer" in cmd

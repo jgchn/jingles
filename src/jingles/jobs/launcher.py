@@ -24,6 +24,14 @@ Before a fixer run's Job starts, the launcher saves the PR's failed CI job logs 
 run dir; when it finishes, it reads and validates fix.json (types.parse_fix), then hands
 the run to apply_fix (fixing.apply_fix: push, replies, CI re-run) before on_finished, so
 the state machine sees what the fix came to. Agents never post or push.
+
+Issue runs (DESIGN.md 4.9) take a slot like any other run, but the queue serves PR runs
+first, then issue runs an update started, then the backfill of issues that were already
+open, which never takes more than half of limits.agent_jobs, so it can't hold up reviews.
+Before an issue run starts, issue_context writes its issue-context.json (and may find the
+run is no longer needed: it then finishes as failed without a Job); when it finishes, the
+launcher reads its triage.json or impl.json (types.parse_triage, parse_impl) and hands the
+run to apply_issue (issue_actions.apply_issue), like a fixer's.
 """
 
 import json
@@ -75,14 +83,17 @@ from jingles.jobs import (
     ENV_RUN_TOKEN,
     ENV_SANDBOX_URL,
     FIX_FILE,
+    IMPL_FILE,
     RESULT_FILE,
     REVIEW_FILE,
     TRANSCRIPT_FILE,
+    TRIAGE_FILE,
     _k8s,
     claude_config,
     llm_proxy,
 )
 from jingles.types import (
+    ISSUE_KINDS,
     LABEL_RUN_ID,
     AlertFn,
     AlertKind,
@@ -91,8 +102,11 @@ from jingles.types import (
     RunRequest,
     RunResult,
     RunStatus,
+    Trigger,
     parse_fix,
+    parse_impl,
     parse_review,
+    parse_triage,
     utcnow,
 )
 
@@ -102,6 +116,11 @@ OnFinished = Callable[[RunRecord, RunResult], None]
 _Finished = tuple[RunRecord, RunResult, int | None]  # run, result, draft id
 SyncMirror = Callable[[str], None]  # repo -> clone or fetch cluster.mirror_dir(repo)
 ApplyFix = Callable[[RunRecord, RunResult], fixing.Applied]  # fixing.apply_fix, bound
+# issues.write_issue_context, bound: writes the run's issue-context.json; False if the run
+# is no longer needed (the issue closed, say), so it finishes without a Job.
+IssueContext = Callable[[sqlite3.Connection, RunRecord, Path], bool]
+# issue_actions.apply_issue, bound: carries out a finished issue run's decision.
+ApplyIssue = Callable[[sqlite3.Connection, RunRecord, RunResult], fixing.Applied]
 
 # Read-only token for agents; the read/write jingles-github never leaves the controller.
 GITHUB_READ_SECRET = "jingles-github-read"
@@ -121,14 +140,26 @@ PROXY_PROBE = (
 )
 CRASH_ALERT_AFTER = 3  # consecutive crashed runs before a JOB_CRASHES alert
 MAX_REVIEW_BYTES = 1 << 20  # review.json or fix.json larger than this is rejected unread
-_KIND_WORD = {RunKind.REVIEWER: "review", RunKind.FIXER: "fix"}
+_KIND_WORD = {
+    RunKind.REVIEWER: "review",
+    RunKind.FIXER: "fix",
+    RunKind.ISSUE_REVIEWER: "triage",
+    RunKind.ISSUE_IMPLEMENTER: "impl",
+}
+# The agent's output file and its parser, by kind.
+_OUTPUTS = {
+    RunKind.FIXER: (FIX_FILE, parse_fix),
+    RunKind.ISSUE_REVIEWER: (TRIAGE_FILE, parse_triage),
+    RunKind.ISSUE_IMPLEMENTER: (IMPL_FILE, parse_impl),
+}
 _MAX_NAME = 63
 
 
 def job_name(kind: RunKind, repo: str, number: int, head_sha: str, run_id: int) -> str:
-    """DNS-1123 name like jingles-review-inference-sim-1234-ab12cd3-17 (max 63 chars)."""
+    """DNS-1123 name like jingles-review-inference-sim-1234-ab12cd3-17 (max 63 chars). An
+    issue run has no head yet (it checks out the default branch's tip): "tip" stands in."""
     prefix = f"jingles-{_KIND_WORD[kind]}-"
-    suffix = f"-{number}-{head_sha[:7].lower()}-{run_id}"
+    suffix = f"-{number}-{head_sha[:7].lower() or 'tip'}-{run_id}"
     # Only the repo part is shortened, so the name stays unique per run.
     name = re.sub(r"[^a-z0-9]+", "-", repo.split("/")[-1].lower()).strip("-")
     name = name[: _MAX_NAME - len(prefix) - len(suffix)].strip("-")
@@ -261,6 +292,13 @@ def build_agent_job(cfg: Config, run: RunRecord) -> V1Job:
     )
 
 
+def _rank(run: RunRecord) -> int:
+    """Queue order: PR runs, then issue runs an update started, then the backfill."""
+    if run.kind not in ISSUE_KINDS:
+        return 0
+    return 2 if run.trigger == Trigger.BACKFILL else 1
+
+
 class JobLauncher:
     def __init__(
         self,
@@ -274,12 +312,15 @@ class JobLauncher:
         github: GitHubAPI | None = None,
         sync_mirror: SyncMirror | None = None,
         apply_fix: ApplyFix | None = None,
+        issue_context: IssueContext | None = None,
+        apply_issue: ApplyIssue | None = None,
     ) -> None:
         """github delivers drafts (without it they wait for the poller's next sync) and
         fetches CI logs for fixer runs; sync_mirror refreshes a repo's mirror before its
         runs start and apply_fix carries out a finished fixer run's work (the controller
         binds jobs.mirror.sync_mirror and fixing.apply_fix with its token; tests may leave
-        them out, and a fix not applied stays pending for the next startup)."""
+        them out, and a fix not applied stays pending for the next startup). issue_context
+        and apply_issue do the same for issue runs (issues.py, issue_actions.py)."""
         self.cfg = cfg
         self.db_path = db_path
         self.batch = batch
@@ -289,6 +330,8 @@ class JobLauncher:
         self.github = github
         self.sync_mirror = sync_mirror
         self.apply_fix = apply_fix
+        self.issue_context = issue_context
+        self.apply_issue = apply_issue
         self.clock: Callable[[], datetime] = utcnow  # tests replace this
         # Guards the queue. on_finished and posting run after it is released: the
         # state machine holds its own lock while it enqueues, so holding both here would
@@ -318,6 +361,8 @@ class JobLauncher:
             conn = self._conn()
             for run in db.list_runs(conn, req.repo, req.number, [RunStatus.QUEUED]):
                 if run.kind == req.kind:
+                    if run.trigger == Trigger.BACKFILL and req.trigger != Trigger.BACKFILL:
+                        db.set_run_trigger(conn, run.id, req.trigger)  # updates go first
                     return run.id
             model, sha = self.cfg.model_for(req.kind.value), claude_config.current_sha(self.cfg)
             return db.create_run(conn, req, model, self.clock(), sha)
@@ -328,13 +373,15 @@ class JobLauncher:
         """
         with self._lock:
             conn = self._conn()
-            queued = db.list_runs(conn, statuses=[RunStatus.QUEUED], limit=1000, oldest_first=True)
+            queued = db.list_runs(conn, statuses=[RunStatus.QUEUED], limit=5000, oldest_first=True)
             if not queued or db.is_paused(conn):
                 return []
+            queued.sort(key=lambda r: (_rank(r), r.id))
             now = self.clock()
             running = db.list_runs(conn, statuses=[RunStatus.RUNNING], limit=1000)
             busy = {(r.repo, r.number) for r in running}
             free = self.cfg.limits.agent_jobs - len(running)
+            backfill_free = self.cfg.limits.agent_jobs // 2 - sum(_rank(r) == 2 for r in running)
             mirrors: dict[str, bool] = {}  # repo -> synced this tick
             started: list[int] = []
             for run in queued:
@@ -342,20 +389,42 @@ class JobLauncher:
                     break
                 if (run.repo, run.number) in busy:
                     continue
+                if _rank(run) == 2 and backfill_free <= 0:
+                    break  # only backfill is left in the queue
                 if (run := self._pin_config(conn, run)) is None:
                     continue
                 if run.repo not in mirrors:
                     mirrors[run.repo] = self._sync_mirror(run.repo)
                 if not mirrors[run.repo]:
                     continue  # this repo's runs retry on the next tick
+                if run.kind in ISSUE_KINDS and not self._issue_ready(conn, run):
+                    continue
                 name = self._create_job(run)
                 if name is None:
                     break  # quota or API trouble: retry on the next tick
                 db.mark_run_started(conn, run.id, name, now)
                 busy.add((run.repo, run.number))
                 free -= 1
+                backfill_free -= _rank(run) == 2
                 started.append(run.id)
             return started
+
+    def _issue_ready(self, conn: sqlite3.Connection, run: RunRecord) -> bool:
+        """Write an issue run's issue-context.json. False if it can't start this tick (a
+        GitHub error; it retries) or at all (it is finished as failed, without a Job)."""
+        if self.issue_context is None:
+            return True
+        run_dir = self.cfg.cluster.run_dir(run.id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            needed = self.issue_context(conn, run, run_dir)
+        except Exception as e:
+            log.warning("writing the issue context of run %s failed: %s", run.id, e)
+            return False
+        if not needed:
+            result = RunResult(run_id=run.id, ok=False, error="no longer needed")
+            db.finish_run(conn, result, self.clock())
+        return needed
 
     def _pin_config(self, conn: sqlite3.Connection, run: RunRecord) -> RunRecord | None:
         """run with an existing config version pinned, or None while there is none yet. A
@@ -388,7 +457,7 @@ class JobLauncher:
                 path.mkdir(parents=True, exist_ok=True)
         if run.kind == RunKind.FIXER:
             self._save_ci_logs(run)
-        else:
+        elif run.kind == RunKind.REVIEWER:
             run_dir = self.cfg.cluster.run_dir(run.id)
             reviewing.write_review_context(self._conn(), self.github, self.cfg.owner, run, run_dir)
         job = build_agent_job(self.cfg, run)
@@ -465,7 +534,7 @@ class JobLauncher:
             if run.kind == RunKind.REVIEWER and result.ok and gh is not None:
                 args = (conn, gh, run, result, draft_id)
                 self._review_step(run, reviewing.dismiss_stale_approvals, *args)
-            if run.fix_state == "pending" and self.apply_fix is not None:
+            if run.fix_state == "pending" and self._applier(run) is not None:
                 run, result = self._apply(conn, run, result)
             try:
                 self.on_finished(run, result)
@@ -493,12 +562,13 @@ class JobLauncher:
         return RunResult(run_id=run.id, ok=False, transcript_path=transcript_path, error=error)
 
     def _read_outputs(self, run: RunRecord, result: RunResult) -> RunResult:
-        """result with review (reviewer) or fix (fixer) set from the run dir's review.json
-        or fix.json, validated by types.parse_review against the commit the agent reviewed
-        or by types.parse_fix. Either one in result.json is ignored, and an invalid file
-        fails the run."""
-        result = replace(result, review=None, fix=None)
-        name = REVIEW_FILE if run.kind == RunKind.REVIEWER else FIX_FILE
+        """result with review (reviewer), fix (fixer), triage (issue reviewer), or impl
+        (issue implementer) set from the run dir's review.json, fix.json, triage.json, or
+        impl.json, validated by types.parse_review against the commit the agent reviewed or
+        by the kind's other parser. Any of them in result.json is ignored, and an invalid
+        file fails the run."""
+        result = replace(result, review=None, fix=None, triage=None, impl=None)
+        name, parse = _OUTPUTS.get(run.kind, (REVIEW_FILE, None))
         path = self.cfg.cluster.run_dir(run.id) / name
         if not result.ok or not path.is_file():
             return result
@@ -506,8 +576,9 @@ class JobLauncher:
             if path.stat().st_size > MAX_REVIEW_BYTES:
                 raise ValueError(f"larger than {MAX_REVIEW_BYTES} bytes")
             raw = json.loads(path.read_text())
-            if run.kind == RunKind.FIXER:
-                return replace(result, fix=parse_fix(raw))
+            if parse is not None:
+                field = {FIX_FILE: "fix", TRIAGE_FILE: "triage", IMPL_FILE: "impl"}[name]
+                return replace(result, **{field: parse(raw)})
             return replace(result, review=parse_review(raw, result.head_sha or run.head_sha))
         except (OSError, ValueError) as e:  # JSONDecodeError and UnicodeError are ValueErrors
             log.warning("run %s wrote an invalid %s: %s", run.id, name, e)
@@ -516,19 +587,28 @@ class JobLauncher:
     def _apply(
         self, conn: sqlite3.Connection, run: RunRecord, result: RunResult
     ) -> tuple[RunRecord, RunResult]:
-        """Carry out a fixer run's work and record what it came to. An unexpected error
-        leaves the fix pending, so the next startup tries again."""
+        """Carry out a fixer or issue run's work and record what it came to. An unexpected
+        error leaves it pending, so the next startup tries again."""
         try:
-            applied = self.apply_fix(run, result)
+            applied = self._applier(run)(run, result)
         except Exception as e:
-            log.exception("applying fixer run %s failed", run.id)
-            pr = f"{run.repo}#{run.number}"
-            self.alert(AlertKind.GITHUB_ERROR, f"Applying the fix for {pr} failed: {e}")
-            return run, replace(result, ok=False, error=f"applying the fix failed: {e}")
+            log.exception("applying %s run %s failed", run.kind, run.id)
+            what = "the fix" if run.kind == RunKind.FIXER else f"the {run.kind} run"
+            where = f"{run.repo}#{run.number}"
+            self.alert(AlertKind.GITHUB_ERROR, f"Applying {what} for {where} failed: {e}")
+            return run, replace(result, ok=False, error=f"applying {what} failed: {e}")
         db.settle_fix(conn, applied.result, applied.pushed_sha)
         if applied.alert:
             self.alert(AlertKind.GITHUB_ERROR, applied.alert)
         return db.get_run(conn, run.id), applied.result
+
+    def _applier(self, run: RunRecord) -> ApplyFix | None:
+        """What carries out run's finished work, or None if nothing is bound for its kind."""
+        if run.kind in ISSUE_KINDS:
+            if self.apply_issue is None:
+                return None
+            return lambda r, res: self.apply_issue(self._conn(), r, res)
+        return self.apply_fix
 
     def _deliver(self, conn: sqlite3.Connection, run: RunRecord, draft_id: int, now: datetime):
         """Put the run's draft on GitHub. On failure the poller retries it (unless GitHub

@@ -14,6 +14,7 @@ from jingles.ci_approver import CIApprover
 from jingles.config import Config
 from jingles.control import ControlIssue
 from jingles.github import GitHubAuthError, GitHubError
+from jingles.issues import IssueWatcher
 from jingles.types import AlertFn, AlertKind, GitHubAPI, Launcher, NotifyFn, PRListItem, utcnow
 
 log = logging.getLogger(__name__)
@@ -35,9 +36,11 @@ class Poller:
         notify: NotifyFn | None = None,
         assigner: Assigner | None = None,
         ci_approver: CIApprover | None = None,
+        issues: IssueWatcher | None = None,
     ) -> None:
         """notify gets the state machine's pings about my PRs (chime.pings.Pinger.ping)."""
         self._cfg = cfg
+        self._issues = issues
         self._assigner = assigner
         self._ci_approver = ci_approver
         self._notify = notify
@@ -64,7 +67,8 @@ class Poller:
         - list_issues since the last cycle; db.upsert_issue each.
         - posting.sync_drafts: follow pending reviews, retry drafts not on GitHub yet.
         - With an assigner, decide its candidates in each repo after observing it (4.7),
-          then with a CI approver its candidates (4.8).
+          then with a CI approver its candidates (4.8), then with the issue watcher the
+          repo's changed issues and open asks (4.9).
         - statemachine.sweep_dormant(), then the control issue's new commands.
         GitHubAuthError -> alert(AlertKind.GITHUB_AUTH, ...); other GitHubError ->
         alert(AlertKind.GITHUB_ERROR, ...); any other exception for a PR or repo is logged,
@@ -131,6 +135,9 @@ class Poller:
             for pr in self._ci_approver.candidates(conn, repo, now):
                 with self._guard(f"{repo}#{pr.number} CI approver", auth_stops_repo=True):
                     self._ci_approver.decide(conn, pr, now)
+        if self._issues:
+            with self._guard(f"{repo} issues", auth_stops_repo=True):
+                self._issues.poll_repo(conn, repo, now)
         self._poll_issues(conn, repo, now)
         with self._guard(f"{repo} drafts", auth_stops_repo=True):
             posting.sync_drafts(conn, self._github, repo, now)

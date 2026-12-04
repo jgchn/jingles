@@ -10,7 +10,7 @@ import json
 import secrets
 import sqlite3
 from collections.abc import Collection
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime
 from enum import Enum
 from functools import cache
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, get_type_hints
 
 from jingles.types import (
+    APPLIED_KINDS,
     AlertKind,
     Draft,
     DraftComment,
@@ -32,9 +33,11 @@ from jingles.types import (
     RunResult,
     RunStatus,
     Trigger,
+    item_url,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+_APPLIED = sorted(APPLIED_KINDS)  # fixed order for the SQL parameters
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -191,6 +194,51 @@ CREATE TABLE IF NOT EXISTS commit_emails (  -- commit author email -> GitHub log
     login TEXT NOT NULL                  -- '' when GitHub links the email to no account
 );
 
+CREATE TABLE IF NOT EXISTS watched_issues (  -- the issue agents' view of an issue (DESIGN.md 4.9)
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    state TEXT NOT NULL,                 -- open | closed
+    updated_at TEXT NOT NULL,            -- GitHub's updated_at when last looked at
+    seen_at TEXT NOT NULL,               -- comments and events up to here were handled
+    events_at TEXT NOT NULL,             -- the watcher counted reopens up to here
+    body_hash TEXT NOT NULL DEFAULT '',  -- of the title and body the last run read
+    assignees_json TEXT NOT NULL DEFAULT '[]',
+    watch_paths_json TEXT NOT NULL DEFAULT '[]',
+    closed_by_jingles INTEGER NOT NULL DEFAULT 0,
+    human_reopens INTEGER NOT NULL DEFAULT 0,
+    jingles_reopened_at TEXT,            -- tells Jingles' own reopen event from a person's
+    implemented_at TEXT,                 -- the assigned event the implementer last ran for
+    question_at TEXT,                    -- the implementer's open question, awaiting an answer
+    pr_url TEXT,                         -- the implementer's draft PR
+    first_seen_at TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+
+CREATE TABLE IF NOT EXISTS issue_asks (  -- "can I assign this to you?" (DESIGN.md 4.9)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    comment_id INTEGER NOT NULL,         -- the ask; their reaction on it is consent
+    run_id INTEGER,
+    asked_at TEXT NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'open', -- open | accepted | declined | lapsed | unassignable
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS issue_asks_by_issue ON issue_asks (repo, number, id);
+
+CREATE TABLE IF NOT EXISTS issue_actions (  -- what Jingles did on issues, for the digest
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    run_id INTEGER,
+    action TEXT NOT NULL,                -- comment | close | reopen | ask | assign | question | pr
+    summary TEXT NOT NULL,
+    url TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS issue_actions_by_time ON issue_actions (created_at);
+
 CREATE TABLE IF NOT EXISTS team_memberships (
     team TEXT PRIMARY KEY,               -- "org/slug"
     refreshed_at TEXT NOT NULL
@@ -203,6 +251,11 @@ KV_LAST_DIGEST_AT = "last_scheduled_digest_at"  # only the scheduled digest adva
 KV_TEAMS_REFRESHED_AT = "teams_refreshed_at"
 KV_COST_UNKNOWN_ALERTED_ON = "cost_unknown_alerted_on"  # local date of the last alert
 KV_CONTROL_LAST_COMMENT = "control_last_comment_id"  # last control issue comment handled
+
+
+def issues_cursor_kv_key(repo: str) -> str:
+    """kv key holding when the issue watcher last listed the repo's issues."""
+    return f"issues_cursor:{repo}"
 
 
 def ping_kv_key(event: str, repo: str, number: int) -> str:
@@ -288,7 +341,8 @@ class RunRecord:
 
     @property
     def pr_url(self) -> str:
-        return f"https://github.com/{self.repo}/pull/{self.number}"
+        """The PR's page, or the issue's for issue runs."""
+        return item_url(self.repo, self.number, self.kind)
 
 
 Signal = Literal["good", "bad", "edited"]
@@ -557,6 +611,12 @@ def set_run_config_sha(conn: sqlite3.Connection, run_id: int, config_sha: str) -
         conn.execute("UPDATE runs SET config_sha=? WHERE id=?", (config_sha, run_id))
 
 
+def set_run_trigger(conn: sqlite3.Connection, run_id: int, trigger: Trigger) -> None:
+    """Re-label a queued run, e.g. promote a backfill run a later update joined."""
+    with conn:
+        conn.execute("UPDATE runs SET trigger=? WHERE id=?", (trigger.value, run_id))
+
+
 def get_run(conn: sqlite3.Connection, run_id: int) -> RunRecord | None:
     row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     return _from_db(RunRecord, row) if row else None
@@ -627,14 +687,15 @@ def finish_run(
     With pr (repo, number) and a result.review with something to post, also saves it as
     a held draft in the same transaction (see create_draft) and returns the draft id; the
     caller releases it once the run's requests are carried out (release_held_draft). A
-    successful fixer run gets fix_state pending until settle_fix records what was applied.
+    successful fixer or issue run gets fix_state pending until settle_fix records what was
+    applied.
     """
     status = RunStatus.SUCCEEDED if result.ok else RunStatus.FAILED
     with conn:
         conn.execute(
             "UPDATE runs SET status=?, outcome=?, result_line=?, detail=?, cost_usd=?,"
             " transcript_path=?, error=?, finished_at=?, head_sha=COALESCE(?, head_sha),"
-            " fix_state=CASE WHEN kind=? AND ? THEN 'pending' END WHERE id=?",
+            " fix_state=CASE WHEN kind IN (?,?,?) AND ? THEN 'pending' END WHERE id=?",
             (
                 status.value,
                 _to_db(result.outcome),
@@ -645,7 +706,7 @@ def finish_run(
                 result.error,
                 _iso(now),
                 result.head_sha,
-                RunKind.FIXER.value,
+                *(k.value for k in _APPLIED),
                 result.ok,
                 result.run_id,
             ),
@@ -676,7 +737,7 @@ def settle_fix(conn: sqlite3.Connection, result: RunResult, pushed_sha: str | No
 
 
 def list_pending_fixes(conn: sqlite3.Connection) -> list[RunRecord]:
-    """Finished fixer runs whose work a crash left unapplied, oldest first."""
+    """Finished fixer and issue runs whose work a crash left unapplied, oldest first."""
     rows = conn.execute("SELECT * FROM runs WHERE fix_state='pending' ORDER BY id")
     return [_from_db(RunRecord, r) for r in rows]
 
@@ -1221,3 +1282,176 @@ def list_teams(conn: sqlite3.Connection) -> list[str]:
 def teams_refreshed_at(conn: sqlite3.Connection) -> datetime | None:
     """When replace_teams last ran (even with an empty list); None if never."""
     return get_kv_time(conn, KV_TEAMS_REFRESHED_AT)
+
+
+# --- watched issues (DESIGN.md 4.9) ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WatchedIssue:
+    """One row of watched_issues."""
+
+    repo: str
+    number: int
+    state: str
+    updated_at: datetime
+    seen_at: datetime
+    first_seen_at: datetime
+    events_at: datetime | None = None  # None: from seen_at
+    body_hash: str = ""
+    assignees_json: str = "[]"
+    watch_paths_json: str = "[]"
+    closed_by_jingles: bool = False
+    human_reopens: int = 0
+    jingles_reopened_at: datetime | None = None
+    implemented_at: datetime | None = None
+    question_at: datetime | None = None
+    pr_url: str | None = None
+
+    @property
+    def assignees(self) -> list[str]:
+        return json.loads(self.assignees_json)
+
+    @property
+    def watch_paths(self) -> list[str]:
+        return json.loads(self.watch_paths_json)
+
+
+_ISSUE_COLUMNS = tuple(f.name for f in fields(WatchedIssue))
+
+
+def get_watched_issue(conn: sqlite3.Connection, repo: str, number: int) -> WatchedIssue | None:
+    row = conn.execute(
+        "SELECT * FROM watched_issues WHERE repo=? AND number=?", (repo, number)
+    ).fetchone()
+    return _from_db(WatchedIssue, row) if row else None
+
+
+def upsert_watched_issue(conn: sqlite3.Connection, issue: WatchedIssue) -> None:
+    if issue.events_at is None:
+        issue = replace(issue, events_at=issue.seen_at)
+    values = [_to_db(v) for v in asdict(issue).values()]
+    marks = ",".join("?" * len(_ISSUE_COLUMNS))
+    with conn:
+        conn.execute(
+            f"INSERT OR REPLACE INTO watched_issues ({','.join(_ISSUE_COLUMNS)}) VALUES ({marks})",
+            values,
+        )
+
+
+def update_watched_issue(conn: sqlite3.Connection, repo: str, number: int, /, **changes: Any):
+    """Update some WatchedIssue fields, e.g. update_watched_issue(conn, r, n, state="closed")."""
+    bad = set(changes) - (set(_ISSUE_COLUMNS) - {"repo", "number"})
+    if bad:
+        raise ValueError(f"cannot update watched_issues columns {sorted(bad)}")
+    sets = ",".join(f"{k}=?" for k in changes)
+    args = [_to_db(v) for v in changes.values()] + [repo, number]
+    with conn:
+        cur = conn.execute(f"UPDATE watched_issues SET {sets} WHERE repo=? AND number=?", args)
+    if cur.rowcount != 1:
+        raise KeyError(f"no watched issue {repo}#{number}")
+
+
+AskOutcome = Literal["open", "accepted", "declined", "lapsed", "unassignable"]
+
+
+@dataclass(frozen=True)
+class IssueAsk:
+    """One row of issue_asks: Jingles asked login to take the issue."""
+
+    id: int
+    repo: str
+    number: int
+    login: str
+    comment_id: int
+    asked_at: datetime
+    outcome: AskOutcome = "open"
+    run_id: int | None = None
+    decided_at: datetime | None = None
+
+
+def add_issue_ask(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    login: str,
+    comment_id: int,
+    run_id: int | None,
+    now: datetime,
+) -> int:
+    """Record an ask; one already recorded for comment_id (an apply retried) is kept."""
+    row = conn.execute("SELECT id FROM issue_asks WHERE comment_id=?", (comment_id,)).fetchone()
+    if row:
+        return row[0]
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO issue_asks (repo, number, login, comment_id, run_id, asked_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (repo, number, login, comment_id, run_id, _iso(now)),
+        )
+    return cur.lastrowid
+
+
+def list_issue_asks(
+    conn: sqlite3.Connection,
+    repo: str | None = None,
+    number: int | None = None,
+    outcome: AskOutcome | None = None,
+) -> list[IssueAsk]:
+    """Asks, oldest first, filtered by repo, issue, and outcome."""
+    where, args = ["1=1"], []
+    for column, value in (("repo", repo), ("number", number), ("outcome", outcome)):
+        if value is not None:
+            where.append(f"{column}=?")
+            args.append(value)
+    sql = f"SELECT * FROM issue_asks WHERE {' AND '.join(where)} ORDER BY id"
+    return [_from_db(IssueAsk, r) for r in conn.execute(sql, args)]
+
+
+def settle_issue_ask(
+    conn: sqlite3.Connection, ask_id: int, outcome: AskOutcome, now: datetime
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE issue_asks SET outcome=?, decided_at=? WHERE id=?", (outcome, _iso(now), ask_id)
+        )
+
+
+@dataclass(frozen=True)
+class IssueAction:
+    """One row of issue_actions: something Jingles did on an issue, for the digest."""
+
+    id: int
+    repo: str
+    number: int
+    action: str
+    summary: str
+    url: str
+    created_at: datetime
+    run_id: int | None = None
+
+
+def add_issue_action(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    run_id: int | None,
+    action: str,
+    summary: str,
+    url: str,
+    now: datetime,
+) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO issue_actions (repo, number, run_id, action, summary, url, created_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (repo, number, run_id, action, summary, url, _iso(now)),
+        )
+
+
+def list_issue_actions(conn: sqlite3.Connection, since: datetime) -> list[IssueAction]:
+    """Actions at or after since, oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM issue_actions WHERE created_at >= ? ORDER BY id", (_iso(since),)
+    )
+    return [_from_db(IssueAction, r) for r in rows]

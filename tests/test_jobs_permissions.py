@@ -7,7 +7,7 @@ import pytest
 
 from conftest import REPO
 from jingles.config import Config
-from jingles.jobs import FIX_FILE, REVIEW_FILE, agent_run
+from jingles.jobs import FIX_FILE, IMPL_FILE, REVIEW_FILE, TRIAGE_FILE, agent_run
 from jingles.jobs.permissions import allowed_tools, permissions
 from jingles.types import RunKind
 
@@ -93,3 +93,16 @@ def test_rendered_settings_never_bypass(cfg: Config, kind: RunKind) -> None:
 @pytest.mark.parametrize("kind", list(RunKind))
 def test_allowed_tools_are_the_allow_rules_tools(kind: RunKind) -> None:
     assert allowed_tools(kind) == {"Read", "Grep", "Glob", "Bash", "Edit", "Write"}
+
+
+def test_issue_agents_write_only_their_own_files() -> None:
+    triage = permissions(RunKind.ISSUE_REVIEWER, WORKTREE, RUN_DIR, DATA, SECRETS)
+    impl = permissions(RunKind.ISSUE_IMPLEMENTER, WORKTREE, RUN_DIR, DATA, SECRETS)
+    assert [r for r in triage["allow"] if r.startswith("Edit")] == [
+        f"Edit(//data/runs/5/{TRIAGE_FILE})"
+    ]
+    assert [r for r in impl["allow"] if r.startswith("Edit")] == [
+        f"Edit(//data/worktrees/{REPO}/7/**)",
+        f"Edit(//data/runs/5/{IMPL_FILE})",
+    ]
+    assert triage["deny"] == impl["deny"] == PERMS["deny"]  # .git included

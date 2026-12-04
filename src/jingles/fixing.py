@@ -211,6 +211,41 @@ def _push(cfg: Config, token: str, run: RunRecord, commit: str, snap: PRSnapshot
     return commit
 
 
+def push_new_branch(
+    cfg: Config, token: str, run: RunRecord, commit: str, base_ref: str, branch: str
+) -> str:
+    """For the issue implementer (DESIGN.md 4.9): check the run's bundle as _push does, then
+    push commit to branch, which must not exist yet, so nothing on GitHub is ever moved or
+    overwritten. run.head_sha is the base branch tip the run checked out. Returns commit."""
+    bundle = cfg.cluster.run_dir(run.id) / BUNDLE_FILE
+    if not bundle.is_file():
+        raise FixError(f"{BUNDLE_FILE} is missing")
+    if bundle.stat().st_size > MAX_BUNDLE_BYTES:
+        raise FixError(f"{BUNDLE_FILE} is larger than {MAX_BUNDLE_BYTES} bytes")
+    mirror = cfg.cluster.mirror_dir(run.repo)
+    ref = f"refs/jingles/impl/{run.id}"
+    try:
+        _git(mirror, "-c", "fetch.fsckObjects=true", "fetch", "-q", str(bundle), f"+HEAD:{ref}")
+        if _git(mirror, "rev-parse", "--verify", f"{ref}^{{commit}}") != commit:
+            raise FixError(f"{BUNDLE_FILE} does not end at {commit[:7]}")
+        try:
+            _git(mirror, "merge-base", "--is-ancestor", run.head_sha, ref)
+        except FixError:
+            raise FixError(f"{commit[:7]} does not descend from {run.head_sha[:7]}") from None
+        _check_messages(mirror, ref, run.head_sha, base_ref)
+        # --force-with-lease=<ref>: (empty expected value) refuses if the branch exists.
+        url = PUSH_URL.format(repo=run.repo)
+        lease = f"--force-with-lease=refs/heads/{branch}:"
+        _git(mirror, "push", "-q", lease, url, f"{ref}:refs/heads/{branch}", token=token)
+    finally:
+        try:
+            _git(mirror, "update-ref", "-d", ref)
+        except FixError:
+            log.warning("could not delete %s in %s", ref, mirror)
+    log.info("pushed %s to %s:%s for run %s", commit[:7], run.repo, branch, run.id)
+    return commit
+
+
 def _check_messages(mirror: Path, ref: str, head_sha: str, base_ref: str) -> None:
     """Refuse the push if a commit ref adds over the PR head and its base branch (what
     prcheck reads: base..head) breaks commit_policy."""
