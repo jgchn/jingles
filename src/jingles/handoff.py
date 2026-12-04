@@ -92,6 +92,10 @@ def hand_off(
             continue
         requested.append(login)
     db.set_kv(conn, key, snap.head_sha)
+    # Undrafting would read as a STATE_CHANGE next poll (a re-review of this head), and
+    # this hand-off replaces the ready ping.
+    db.update_pr(conn, rec.repo, rec.number, is_draft=False)
+    db.set_kv(conn, db.ping_kv_key("ready", rec.repo, rec.number), snap.head_sha)
     who = ", ".join(f"@{r}" for r in requested) or "nobody (no candidate GitHub would request)"
     summary = f"Marked the draft PR ready for review and requested {who}."
     db.add_issue_action(conn, rec.repo, number, None, "ready", summary, snap.url, now)

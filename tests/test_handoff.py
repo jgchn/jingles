@@ -1,10 +1,10 @@
 """Tests for jingles.handoff: a READY self-review hands the implementer's draft to people."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 
-from conftest import NOW, OWNER, REPO, FakeGitHub, Mirror, add_pr, make_pr
+from conftest import NOW, OWNER, REPO, FakeGitHub, FakeLauncher, Mirror, add_pr, make_pr
 from jingles import assigner, db, handoff, statemachine
 from jingles.config import Config
 from jingles.github import GitHubError
@@ -136,6 +136,23 @@ def test_it_waits_for_a_ready_self_review_of_the_head_with_green_ci(
         cfg = cfg.model_copy(update={"issues": cfg.issues.model_copy(update={"hand_off": False})})
     assert handoff.hand_off(conn, cfg, hub, rec, snap, None, NOW) is None
     assert hub.readied == [] and hub.review_requests == []
+
+
+def test_the_undraft_after_a_hand_off_is_not_a_new_review_or_a_ready_ping(
+    conn, cfg: Config, hub: Hub, candidates: list[str]
+) -> None:
+    rec, snap = _pr(conn)
+    snap = replace(snap, requested_reviewers=())
+    launcher = FakeLauncher()
+    statemachine.observe(conn, cfg, snap, [], launcher, NOW)
+    _review(conn)
+    pings: list[str] = []
+    assert handoff.hand_off(conn, cfg, hub, rec, snap, pings.append, NOW) == ["namasl"]
+    undrafted = replace(snap, is_draft=False)
+    rec = statemachine.observe(conn, cfg, undrafted, [], launcher, NOW, pings.append)
+    assert launcher.requests == []
+    statemachine._ping_ready(conn, cfg, rec, pings.append)
+    assert len(pings) == 1 and "Ready for review" in pings[0]
 
 
 def test_the_ready_ping_is_left_to_the_hand_off(conn, cfg: Config) -> None:
