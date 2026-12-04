@@ -129,4 +129,23 @@ CREATE TABLE kv (
 	updated_at INTEGER NOT NULL
 );
 `,
+	// 2: feedback from my edits to agent reviews (DESIGN 6.3): agent comments I
+	// deleted or edited before submitting a pending review, for that agent's next runs.
+	`
+CREATE TABLE review_feedback (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	agent      TEXT    NOT NULL,
+	run_id     INTEGER NOT NULL REFERENCES runs (id),
+	draft_id   INTEGER NOT NULL REFERENCES review_drafts (id),
+	repo       TEXT    NOT NULL,
+	number     INTEGER NOT NULL,
+	path       TEXT    NOT NULL DEFAULT '',
+	line       INTEGER NOT NULL DEFAULT 0,
+	finding    TEXT    NOT NULL, -- the agent's comment, without its marker
+	signal     TEXT    NOT NULL, -- bad (I deleted it) or edited
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX review_feedback_agent ON review_feedback (agent, created_at);
+CREATE INDEX review_drafts_review ON review_drafts (review_id) WHERE review_id != 0;
+`,
 }
