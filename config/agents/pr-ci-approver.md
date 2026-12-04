@@ -1,3 +1,29 @@
+---
+kind: agent
+name: pr-ci-approver
+description: "Lets outside contributors' held CI run: hard rules in code first, then the model on what they leave open. Ends with a CI_APPROVER line."
+runtime: script
+run: ci_approver.py
+checkout: read                      # the head's diff and files on the read-only mirror
+watch:
+  subject: pr
+  every: 1m
+triggers:
+  # A head whose pull_request runs wait for a maintainer, newly or after a push.
+  held: >
+    new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
+    (old.ci.state != "awaiting_approval" || new.head != old.head || old.draft || old.state != "open")
+first_sight: >
+  new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
+  new.head != last_head
+result_line: CI_APPROVER
+ends:
+  APPROVED: {}
+  LOOKS_SAFE: { ping: ci_looks_safe }
+  NEEDS_LOOK: { ping: ci_needs_look }
+  APPROVE_FAILED: { ping: ci_approve_failed }
+  NOT_CANDIDATE: {}
+---
 # When a PR's CI can run
 
 GitHub holds the CI of outside contributors' pull requests until a maintainer approves it. You decide whether this PR's code is safe to run in CI. This is not a review of the PR: a bad idea, a bug, or messy code is fine to run. The only question is whether the code, if its author were hostile, could do something on the CI runners beyond building and testing itself.
