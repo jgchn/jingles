@@ -366,12 +366,21 @@ def test_ci_approver_is_off_by_default_and_on_enables_it(deploy: Path) -> None:
     assert _run(deploy).returncode == 0
     config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
     assert config["ci_approver"]["enabled"] is True
+    assert config["ci_approver"]["mode"] == "suggest"
+
+
+def test_ci_approver_auto_enables_it_in_auto_mode(deploy: Path) -> None:
+    _set(deploy, CI_APPROVER="auto")
+    assert _run(deploy).returncode == 0
+    config = yaml.safe_load((deploy / "generated/config.yaml").read_text())
+    assert config["ci_approver"]["enabled"] is True
+    assert config["ci_approver"]["mode"] == "auto"
 
 
 def test_bad_ci_approver_value_fails(deploy: Path) -> None:
     _set(deploy, CI_APPROVER="yes")
     proc = _run(deploy)
-    assert proc.returncode != 0 and "CI_APPROVER must be on or off" in proc.stderr
+    assert proc.returncode != 0 and "CI_APPROVER must be on, auto, or off" in proc.stderr
 
 
 def test_bad_fixer_value_fails(deploy: Path) -> None:
