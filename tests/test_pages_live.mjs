@@ -8,7 +8,9 @@ import { test } from "node:test";
 
 import {
   Budget,
+  budgets,
   ciRollup,
+  cleanToken,
   ciStarted,
   clockClass,
   compile,
@@ -17,12 +19,16 @@ import {
   fromRest,
   hasMarker,
   href,
+  loadToken,
   matches,
   move,
   renderRow,
+  requestHeaders,
   rowModel,
+  saveToken,
   searchUrl,
   SORTS,
+  TOKEN_KEY,
   verdict,
 } from "../scripts/pages_live.mjs";
 
@@ -393,4 +399,61 @@ test("a budget waits for its reset once spent", () => {
   assert.ok(b.canSpend(4, NOW + 600_000));
   b.update(new Headers({}));
   assert.equal(b.remaining, 3);
+});
+
+test("a pasted token is trimmed and must look like a GitHub token", () => {
+  const pat = `github_pat_${"A1b2".repeat(10)}`;
+  assert.equal(cleanToken(`  ${pat}\n`), pat);
+  assert.equal(cleanToken("ghp_" + "x".repeat(36)), "ghp_" + "x".repeat(36));
+  assert.equal(cleanToken("short"), null);
+  assert.equal(cleanToken(`${pat}\r\nX-Injected: 1`), null); // never a second header
+  assert.equal(cleanToken(undefined), null);
+});
+
+class MemoryStorage {
+  constructor() {
+    this.items = new Map();
+  }
+  getItem(k) {
+    return this.items.has(k) ? this.items.get(k) : null;
+  }
+  setItem(k, v) {
+    this.items.set(k, v);
+  }
+  removeItem(k) {
+    this.items.delete(k);
+  }
+}
+
+test("the token round-trips through storage and blocked storage is no token", () => {
+  const storage = new MemoryStorage();
+  const pat = "ghp_" + "y".repeat(36);
+  assert.equal(loadToken(storage), null);
+  assert.ok(saveToken(storage, pat));
+  assert.equal(storage.getItem(TOKEN_KEY), pat);
+  assert.equal(loadToken(storage), pat);
+  assert.ok(saveToken(storage, null));
+  assert.equal(loadToken(storage), null);
+  storage.setItem(TOKEN_KEY, "not a token");
+  assert.equal(loadToken(storage), null);
+  const blocked = {
+    getItem() {
+      throw new Error("SecurityError");
+    },
+    setItem() {
+      throw new Error("SecurityError");
+    },
+  };
+  assert.equal(loadToken(blocked), null);
+  assert.equal(saveToken(blocked, pat), false);
+  assert.equal(loadToken(null), null);
+});
+
+test("requests carry the token only when there is one, with its budgets", () => {
+  assert.deepEqual(requestHeaders(null), { Accept: "application/vnd.github+json" });
+  assert.equal(requestHeaders("ghp_abc").Authorization, "Bearer ghp_abc");
+  const anon = budgets(null);
+  const mine = budgets("ghp_abc");
+  assert.deepEqual([anon.search.remaining, anon.core.remaining], [10, 60]);
+  assert.deepEqual([mine.search.remaining, mine.core.remaining], [30, 5000]);
 });

@@ -163,7 +163,7 @@ These were not testable off-cluster; check each on first deploy:
 
 ## 8. GitHub Pages (the public PR board)
 
-`.github/workflows/pages.yml` builds the board every 30 minutes, on any push to `main` that changes the board, and from **Actions**, **Pages**, **Run workflow**, with `scripts/build_pages.py`, from public data only. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. Configure it with repository variables (**Settings**, **Secrets and variables**, **Actions**, **Variables**), so a fork gets its own board at `<owner>.github.io/<repo>` without editing the workflow:
+`.github/workflows/pages.yml` builds the board with `scripts/build_pages.py`, from public data only: every few minutes, started by `.github/workflows/pages-ticker.yml` (DESIGN.md 6.1), on any push to `main` that changes the board, and from **Actions**, **Pages**, **Run workflow**. The ticker starts itself every 2 hours if it isn't running; to start it right away, use **Actions**, **Pages ticker**, **Run workflow**. Enable it once: in this repo's **Settings**, **Pages**, set **Source** to **GitHub Actions**. Nothing on the cluster is involved. Configure it with repository variables (**Settings**, **Secrets and variables**, **Actions**, **Variables**), so a fork gets its own board at `<owner>.github.io/<repo>` without editing the workflow:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -171,6 +171,9 @@ These were not testable off-cluster; check each on first deploy:
 | `JINGLES_REPOS` | the three `inference-sim` repos | Watched repos, `org/name`, comma-separated |
 | `JINGLES_TEAMS` | none | Your teams, `org/slug`, comma-separated, so team review requests count toward your turnaround (team membership isn't public) |
 | `JINGLES_TIMEZONE` | `America/New_York` | Time zone for the "Updated" time |
+| `JINGLES_REFRESH_MINUTES` | `5` | Minutes between board rebuilds while the ticker runs |
+
+Viewers get live updates through GitHub's API without a token, which allows 60 requests an hour per IP. **Use a token** on the board saves your own token in your browser for 5,000 an hour. Create a fine-grained token with **Repository access: Public repositories** and no permissions. The page only accepts text shaped like a GitHub token, and **Remove token** deletes it.
 
 In a fork, also enable workflows once on the **Actions** tab, since GitHub keeps them off in new forks. Coming from an older deploy, `oc delete route/jingles service/jingles-controller secret/jingles-oauth-proxy` removes what the overlay no longer manages.
 

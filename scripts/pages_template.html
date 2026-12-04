@@ -58,6 +58,11 @@
   .theme-toggle { font-size: 13px; font-weight: 500; color: var(--fg); background: var(--surface);
     border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
   .theme-toggle:hover { border-color: var(--accent); }
+  .token-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-basis: 100%; justify-content: flex-end; }
+  .token-form[hidden] { display: none; }
+  .token-form input { font-size: 13px; background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; flex: 1 1 260px; min-width: 0; }
+  .token-form input:focus { outline: none; border-color: var(--accent); }
+  .token-form .hint { color: var(--muted); font-size: 12.5px; }
 
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
   .k { font-size: 12px; color: var(--muted); font-weight: 500; }
@@ -190,7 +195,13 @@
     <div class="head-right">
       <span class="live" id="live" role="status" hidden><span class="dot"></span><span class="live-text"></span></span>
       <div class="updated">Updated <strong>$updated</strong></div>
+      <button type="button" id="token-toggle" class="theme-toggle" aria-controls="token-form" aria-expanded="false" hidden>Use a token</button>
       <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false">Dark mode</button>
+      <form id="token-form" class="token-form" novalidate hidden>
+        <span class="hint">Saved in this browser only.</span>
+        <input id="token-input" type="password" autocomplete="off" spellcheck="false" aria-label="GitHub token, fine-grained, public repositories read-only" placeholder="Fine-grained token, public read-only">
+        <button type="submit" class="theme-toggle">Save</button>
+      </form>
     </div>
   </header>
 
