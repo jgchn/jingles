@@ -43,7 +43,7 @@ Write everything as one JSON object to `$REVIEW_OUT` with the Write tool: `commi
 - **Inline comments** for every finding on a changed line, prefixed **Blocking**, **Should fix**, or **Nit (optional)**. Give the problem in one or two sentences plus a fix, using a ```` ```suggestion ```` block for direct replacements. Skip nits when blocking issues exist; on follow-up rounds, raise nits only on lines changed since the last review.
 - **No repeats:** count unfixed findings as still open instead of re-posting them. You can't reply in threads, so answer author replies briefly in the body.
 - **Fixed is silent:** never write "X is fixed". Put the thread's first comment id in `resolve` instead.
-- **Writing nothing is valid:** with no new findings and no author reply to answer, don't write `$REVIEW_OUT` at all (or write only `resolve` and `react`). Never write a review that is only a verdict.
+- **Writing nothing is valid:** with no new findings and no author reply to answer, don't write `$REVIEW_OUT` at all (or write only `resolve` and `react`). Never write a review that is only a verdict, unless the verdict changed since your last review: then write a one-line body with the new verdict (and `event: "APPROVE"` for READY).
 - **Body** (keep it brief; findings outside the diff go here). Lead with what the author must do, for example "1 blocking issue; the 3 nits are optional":
   ```
   **Verdict:** <Continue | Ready to merge | Recommend rejecting> (one-sentence reason)
