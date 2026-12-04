@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -491,6 +492,10 @@ func TestIssueSnapshot(t *testing.T) {
 		t.Errorf("IssueSnapshot = %+v", is)
 	}
 
+	if is.BodyHash != bodyHash("") || len(is.Asks) != 0 {
+		t.Errorf("body hash %q, asks %v: want the empty body's hash and no asks", is.BodyHash, is.Asks)
+	}
+
 	snap, err := c.Snapshot(context.Background(), core.KindIssue, key, SnapshotOptions{})
 	if err != nil || snap.Kind() != core.KindIssue || snap.Key() != key {
 		t.Errorf("Snapshot = %v, %v", snap, err)
@@ -501,6 +506,52 @@ func TestIssueSnapshot(t *testing.T) {
 	c = newClient(t, newFake(t, routes))
 	if _, err := c.IssueSnapshot(context.Background(), key); err == nil {
 		t.Error("a PR made an issue snapshot")
+	}
+}
+
+// The body hash shows edits, and each agent's newest marked comment that mentions
+// someone but me is its ask, with GitHub's reaction counts.
+func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
+	key := core.SubjectKey{Repo: repo, Number: 6}
+	ask := func(id int, body string, h int, plus, minus float64) map[string]any {
+		return map[string]any{"id": id, "user": usr(owner), "body": body, "created_at": at(h),
+			"reactions": map[string]any{"url": "u", "total_count": plus + minus, "+1": plus, "-1": minus, "heart": 0}}
+	}
+	issue := map[string]any{"node_id": "I_6", "title": "T", "body": "first", "user": usr("frank"),
+		"state": "open", "created_at": at(0), "updated_at": at(9)}
+	routes := map[string]any{
+		base + "/issues/6": issue,
+		base + "/issues/6/comments": []any{
+			ask(1, "Could I assign this to you, @erin?\n\n<!-- issue-reviewer run=1 call=1 -->", 1, 0, 1),
+			ask(2, "Could I assign this to you, @Gus? cc @"+owner+"\n\n<!-- issue-reviewer run=2 call=1 -->", 2, 1, 0),
+			ask(3, "Over to @"+owner+".\n\n<!-- issue-reviewer run=3 call=1 -->", 3, 0, 0), // only me: no ask
+			ask(4, "@gus said yes, `@notme`, a@b.c", 4, 0, 0),                              // unmarked: a person's
+			ask(5, "Question for @erin.\n\n<!-- issue-implementer run=7 call=1 -->", 5, 0, 0),
+		},
+	}
+	is, err := newClient(t, newFake(t, routes)).IssueSnapshot(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]core.Ask{
+		"issue-reviewer":    {CommentID: 2, Mentions: []string{"Gus"}, CreatedAt: hours(2), Reactions: map[string]int{"+1": 1}},
+		"issue-implementer": {CommentID: 5, Mentions: []string{"erin"}, CreatedAt: hours(5), Reactions: map[string]int{}},
+	}
+	if !reflect.DeepEqual(is.Asks, want) {
+		t.Errorf("asks = %+v, want %+v", is.Asks, want)
+	}
+	cel := is.CEL()["asks"].(map[string]any)["issue-reviewer"].(map[string]any)
+	if r := cel["reactions"].(map[string]any); r["+1"] != int64(1) || r["-1"] != int64(0) || r["eyes"] != int64(0) {
+		t.Errorf("CEL reactions = %v, want every content counted", r)
+	}
+
+	issue["body"] = "edited"
+	edited, err := newClient(t, newFake(t, routes)).IssueSnapshot(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is.BodyHash == "" || edited.BodyHash == is.BodyHash || edited.CEL()["body_hash"] != edited.BodyHash {
+		t.Errorf("body hashes %q then %q: an edit must change it", is.BodyHash, edited.BodyHash)
 	}
 }
 

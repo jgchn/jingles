@@ -192,7 +192,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		return save()
 	}
 
-	vars := watchVars(cfg, old, cur, st, now)
+	vars := e.watchVars(ctx, cfg, old, cur, st)
 	var fired []string
 	if old == nil {
 		if !a.FirstSight.IsZero() && e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
@@ -258,8 +258,9 @@ func dropHold(st *store.AgentSubject) {
 }
 
 // held re-checks a hold: a new head restarts it, an open hold.until with no run
-// active on the subject releases it into a run, and a hold with no activity for
-// stale_after goes dormant. While it waits, hold.ack acknowledges comments.
+// active on the subject releases it into a run, and a hold on a head with no
+// activity for stale_after goes dormant. While it waits, hold.ack acknowledges
+// comments.
 func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) error {
 	now := e.now()
 	if a.Hold == nil { // the agent file changed under the hold
@@ -277,7 +278,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	if st.Snapshot != nil {
 		old = st.Snapshot.CEL()
 	}
-	vars := watchVars(cfg, old, snap.CEL(), st, now)
+	vars := e.watchVars(ctx, cfg, old, snap.CEL(), st)
 	open := e.truth(ctx, a.Name+" hold.until", &a.Hold.Until, vars)
 	switch {
 	case busy:
@@ -293,7 +294,10 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	if stale <= 0 {
 		stale = DefaultStaleAfter
 	}
-	if !busy && now.Sub(marks.ActiveAt) >= stale {
+	// Dormancy keeps a hold on a head's CI from polling forever. A hold on a
+	// subject without a head waits on time or people, such as an ask's timeout,
+	// so its until: must bound it, and dormancy would cut it short.
+	if !busy && snap.Head() != "" && now.Sub(marks.ActiveAt) >= stale {
 		st.Dormant = true
 		dropHold(st)
 	}
