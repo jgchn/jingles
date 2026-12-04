@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	cel.dev/cel-go v0.32.0
+	github.com/vektah/gqlparser/v2 v2.5.27
 	go.yaml.in/yaml/v3 v3.0.4
 	modernc.org/sqlite v1.64.0
 )
