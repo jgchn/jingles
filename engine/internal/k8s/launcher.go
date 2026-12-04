@@ -36,8 +36,6 @@ const (
 	TokenDir  = "/var/run/jingles"
 	TokenFile = TokenDir + "/" + tokenKey
 	AgentHome = "/home/jingles" // emptyDir; the runner installs the claude config here
-	ShmDir    = "/dev/shm"      // memory-backed, for files that must never touch a disk
-	shmSize   = "16Mi"
 	scratch   = "/tmp"
 	tokenKey  = "token"
 )
@@ -61,9 +59,8 @@ const (
 )
 
 // It listens on 127.0.0.1 only, which the kubelet cannot reach, so the probe runs
-// in the pod.
-var llmProxyProbe = []string{"python3", "-I", "-c",
-	"import socket; socket.create_connection(('127.0.0.1', 4000), 2).close()"}
+// in the pod: the proxy dials itself.
+var llmProxyProbe = []string{"jingles-llm-proxy", "--check"}
 
 var llmProxyResources = corev1.ResourceRequirements{
 	Requests: corev1.ResourceList{"cpu": resource.MustParse("50m"), "memory": resource.MustParse("64Mi")},
@@ -333,10 +330,6 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	if err != nil {
 		return nil, fmt.Errorf("cluster.agent_resources: %w", err)
 	}
-	shm, err := Quantity(shmSize)
-	if err != nil {
-		return nil, err
-	}
 
 	runDir := RunDir(c.DataDir, run.ID)
 	env := map[string]string{
@@ -358,7 +351,8 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		env[EnvMirror] = m
 	}
 
-	var command []string
+	// Both runtimes start under jingles-agent-run, which always writes the result file.
+	command := []string{"jingles-agent-run"}
 	var readOnlyRoot bool
 	agentsMode := int32(0o444)
 	volumes := []corev1.Volume{DataVolume(c.PVC), EmptyDir("home", "", nil)}
@@ -370,7 +364,6 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	}
 	switch spec.Runtime {
 	case core.RuntimeClaude:
-		command = []string{"jingles-agent-run"}
 		env["GOPROXY"] = "off" // no module downloads from the agent; sandboxes build
 		if spec.Checkout != core.CheckoutNone {
 			wt := WorktreeDir(c.DataDir, run.Subject)
@@ -380,17 +373,12 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		if spec.Sandbox {
 			env[core.EnvSandboxURL] = c.ControllerInternalURL
 		}
-		// The runner's token files: memory-backed, so they never touch a disk.
-		volumes = append(volumes, EmptyDir("shm", corev1.StorageMediumMemory, shm))
-		mounts = append(mounts, corev1.VolumeMount{Name: "shm", MountPath: ShmDir})
 	case core.RuntimeScript:
 		if !scriptNameRE.MatchString(spec.Script) || strings.HasPrefix(spec.Script, ".") {
 			return nil, fmt.Errorf("run %d: script %q is not a file of the agents ConfigMap", run.ID, spec.Script)
 		}
-		// The code file runs as is, through its #! line, in whatever language the
-		// image provides.
-		command = []string{AgentsDir + "/" + spec.Script}
-		agentsMode = 0o555
+		// jingles-agent-run starts the code file through its #! line, in whatever
+		// language the image provides.
 		readOnlyRoot = true
 		env["ANTHROPIC_BASE_URL"] = LLMURL
 		env["TMPDIR"] = scratch

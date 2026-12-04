@@ -197,8 +197,8 @@ func TestClaudeJobSpec(t *testing.T) {
 	if cm := vols["config"].ConfigMap; cm == nil || cm.Name != "jingles-config" {
 		t.Errorf("config volume = %+v", vols["config"])
 	}
-	if shm := vols["shm"].EmptyDir; shm == nil || shm.Medium != corev1.StorageMediumMemory || shm.SizeLimit.String() != "16Mi" {
-		t.Errorf("shm = %+v", vols["shm"])
+	if _, ok := vols["shm"]; ok {
+		t.Error("the token is read from its Secret mount; no shm copy")
 	}
 	tokenMounted(t, pod, c)
 	byPath := map[string]corev1.VolumeMount{}
@@ -211,7 +211,7 @@ func TestClaudeJobSpec(t *testing.T) {
 	if m := byPath[ConfigDir]; m.Name != "config" || !m.ReadOnly || m.SubPath != "" {
 		t.Errorf("config mount = %+v (a subPath would stop reloads)", m)
 	}
-	if byPath[ShmDir].Name != "shm" || byPath[AgentHome].Name != "home" {
+	if byPath[AgentHome].Name != "home" {
 		t.Errorf("mounts = %v", byPath)
 	}
 }
@@ -297,7 +297,7 @@ func TestLiteLLMKeyIsOnlyInTheSidecar(t *testing.T) {
 			t.Errorf("sidecar = %+v", p)
 		}
 		probe := p.StartupProbe.Exec.Command
-		if probe[0] != "python3" || probe[1] != "-I" || !strings.Contains(probe[len(probe)-1], "4000") {
+		if fmt.Sprint(probe) != "[jingles-llm-proxy --check]" {
 			t.Errorf("probe = %v", probe)
 		}
 		if p.Resources.Limits.Memory().String() != "256Mi" || p.Resources.Limits.Cpu().String() != "500m" {
@@ -319,7 +319,7 @@ func TestScriptJobSpec(t *testing.T) {
 	spec := scriptSpec()
 	job, pod := build(t, testConfig(t, dataDir), spec)
 	c := pod.Containers[0]
-	if c.Image != spec.Image || len(c.Command) != 1 || c.Command[0] != AgentsDir+"/assigner.py" {
+	if c.Image != spec.Image || len(c.Command) != 1 || c.Command[0] != "jingles-agent-run" {
 		t.Errorf("container = %+v", c)
 	}
 	if job.Labels[LabelRole] != "agent" || job.Labels[LabelRuntime] != "script" || job.Spec.Template.Labels[LabelApp] != "jingles" {
@@ -342,7 +342,7 @@ func TestScriptJobSpec(t *testing.T) {
 	if env[core.EnvProxyURL].Value == "" || env["ANTHROPIC_BASE_URL"].Value != LLMURL || env[core.EnvRunContext].Value == "" {
 		t.Errorf("env = %v", env)
 	}
-	if cm := volumesOf(pod)["agents"].ConfigMap; cm.Name != "jingles-agents-5f7c9b" || *cm.DefaultMode != 0o555 {
+	if cm := volumesOf(pod)["agents"].ConfigMap; cm.Name != "jingles-agents-5f7c9b" || *cm.DefaultMode != 0o444 {
 		t.Errorf("agents volume = %+v", cm)
 	}
 	noGitHubToken(t, pod)
