@@ -199,6 +199,24 @@ def test_prepare_worktree_clones_from_a_read_only_mirror(cfg: Config, mirror: st
             p.chmod(p.stat().st_mode | stat.S_IWUSR)
 
 
+def test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with(
+    cfg: Config, mirror: str
+) -> None:
+    """Right after the fixer's push, refs/pull/N/head is still the commit before it."""
+    path = cfg.cluster.mirror_dir(REPO)
+    tree = _git("--git-dir", path, "rev-parse", f"{mirror}^{{tree}}")
+    ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    pushed = _git(*ident, "--git-dir", path, "commit-tree", "-p", mirror, "-m", "fix", tree)
+    other = _git(*ident, "--git-dir", path, "commit-tree", "-m", "unrelated", tree)
+    wt, sha = agent_run.prepare_worktree(cfg, REPO, 7, pushed)
+    assert sha == pushed and _git("-C", wt, "rev-parse", "HEAD") == pushed
+    # A head that moved on past the request, or one not descended from refs/pull, loses.
+    _git("--git-dir", path, "update-ref", "refs/pull/7/head", pushed)
+    assert agent_run.prepare_worktree(cfg, REPO, 7, mirror)[1] == pushed
+    assert agent_run.prepare_worktree(cfg, REPO, 7, other)[1] == pushed
+    assert agent_run.prepare_worktree(cfg, REPO, 7, "f" * 40)[1] == pushed
+
+
 def test_worktree_symlinks_are_plain_files(cfg: Config, tmp_path: Path) -> None:
     src = tmp_path / "src"
     _git("init", "-q", "-b", "main", src)

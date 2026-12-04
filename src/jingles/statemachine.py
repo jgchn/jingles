@@ -212,6 +212,8 @@ def on_run_finished(
     Reviewer: CONTINUE -> FIXING (my PR, fixer enabled) or WAITING; WAITING_ON_CI -> WAITING
     (observe wakes the reviewer once CI finishes); READY/REJECT/CLOSED -> DONE.
     Fixer: CONTINUE -> REVIEWING (enqueue FOLLOW_UP reviewer); DONE -> DONE; BLOCKED -> BLOCKED.
+    A fixer run that pushed (run.pushed_sha) makes that commit the PR's head, unless the
+    poller already saw the head move, and the follow-up run is requested for it.
     Fixer runs increment round_count; past fixer.max_rounds -> BLOCKED.
     Failed run (result.ok False): state unchanged. If the PR is dirty, clear it and
     enqueue a FOLLOW_UP run of the right kind.
@@ -236,6 +238,12 @@ def _on_run_finished(
             db.update_pr(conn, pr.repo, pr.number, dirty=False)
         return
 
+    if run.pushed_sha and pr.head_sha == run.head_sha:
+        # The poller sees the fixer's push a cycle later (and GitHub's refs/pull a moment
+        # later), so the follow-up targets the pushed commit, not the stale stored head;
+        # storing it also keeps the poller from taking the push for new commits. A head
+        # the poller already saw move is at least as new, so it stays.
+        pr = replace(pr, head_sha=run.pushed_sha)
     rounds = pr.round_count + (run.kind == RunKind.FIXER)
     state, follow_up = _next_state(cfg, pr, run.kind, result, rounds)
     if follow_up is None and pr.dirty and state != PRState.BLOCKED:
@@ -243,7 +251,9 @@ def _on_run_finished(
         state = PRState.FIXING if follow_up == RunKind.FIXER else PRState.REVIEWING
     if follow_up:
         launcher.enqueue(_request(cfg, pr, follow_up, Trigger.FOLLOW_UP))
-    db.update_pr(conn, pr.repo, pr.number, state=state, round_count=rounds, dirty=False)
+    db.update_pr(
+        conn, pr.repo, pr.number, state=state, round_count=rounds, dirty=False, head_sha=pr.head_sha
+    )
     if notify is None or not cfg.is_mine(pr.author) or not result.ok:
         return
     if state == PRState.BLOCKED and pr.state != PRState.BLOCKED:

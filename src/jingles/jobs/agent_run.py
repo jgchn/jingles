@@ -41,6 +41,7 @@ from jingles.jobs import (
     ENV_CI_LOGS,
     ENV_FIX_OUT,
     ENV_GH_TOKEN_FILE,
+    ENV_HEAD_SHA,
     ENV_KIND,
     ENV_MODEL,
     ENV_NUMBER,
@@ -178,13 +179,21 @@ def _git(*args: str | Path) -> str:
     return out.stdout.strip()
 
 
-def prepare_worktree(cfg: Config, repo: str, number: int) -> tuple[Path, str]:
+def prepare_worktree(
+    cfg: Config, repo: str, number: int, requested: str | None = None
+) -> tuple[Path, str]:
     """Check out the PR head from the read-only cluster.mirror_dir(repo) (the controller
     fetched it) into a fresh clone at cluster.worktree_dir(repo, number); returns the
-    worktree and the commit checked out. Never writes the mirror."""
+    worktree and the commit checked out. Never writes the mirror.
+
+    The head is refs/pull/<number>/head, or requested (the run's head_sha) when that
+    descends from it: GitHub moves refs/pull a moment after a push, so a reviewer started
+    right after the fixer's push would otherwise get the commit before it."""
     mirror = cfg.cluster.mirror_dir(repo)
     worktree = cfg.cluster.worktree_dir(repo, number)
     sha = _git("--git-dir", mirror, "rev-parse", "--verify", f"refs/pull/{number}/head^{{commit}}")
+    if requested and requested != sha and _descends(mirror, requested, sha):
+        sha = requested
     # Start over each run: sandboxed PR code may have changed the old clone, .git included.
     # Only the contents go; the directory itself may be a mount point.
     worktree.mkdir(parents=True, exist_ok=True)
@@ -200,6 +209,15 @@ def prepare_worktree(cfg: Config, repo: str, number: int) -> tuple[Path, str]:
     _git("clone", "-q", "-c", "core.symlinks=false", "--no-checkout", mirror, worktree)
     _git("-C", worktree, "checkout", "-q", "--detach", sha)
     return worktree, sha
+
+
+def _descends(mirror: Path, commit: str, ancestor: str) -> bool:
+    """Whether commit is in the mirror and descends from ancestor."""
+    try:
+        _git("--git-dir", mirror, "merge-base", "--is-ancestor", ancestor, commit)
+    except RuntimeError:  # not a descendant, or not in the mirror
+        return False
+    return True
 
 
 def bundle_fix(worktree: Path, start: str, bundle: Path) -> str | None:
@@ -293,7 +311,7 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
     repo, number = env[ENV_REPO], int(env[ENV_NUMBER])
     config = Path(env[ENV_AGENT_CONFIG])
     token_files = write_token_files(secrets_dir, dict(env))
-    worktree, head_sha = prepare_worktree(cfg, repo, number)
+    worktree, head_sha = prepare_worktree(cfg, repo, number, env.get(ENV_HEAD_SHA))
     settings = render_settings(cfg, kind, model, worktree, run_dir, secrets_dir)
     settings_path = _install_claude_config(config, settings)
     paths = {

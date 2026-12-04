@@ -9,6 +9,8 @@ wrappers (sandbox-run, jingles-gh-get) read.
 ENV_RUN_ID = "JINGLES_RUN_ID"
 ENV_REPO = "JINGLES_REPO"  # owner/name
 ENV_NUMBER = "JINGLES_PR_NUMBER"
+# runs.head_sha: the head the run was requested for, e.g. the commit the fixer just pushed
+ENV_HEAD_SHA = "JINGLES_HEAD_SHA"
 ENV_KIND = "JINGLES_KIND"  # types.RunKind value
 ENV_MODEL = "JINGLES_MODEL"  # runs.model, already alias-translated
 ENV_POSTING = "JINGLES_POSTING"  # manual | auto
