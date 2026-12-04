@@ -12,7 +12,7 @@ In rules, "//" starts an absolute path; Read rules also cover Grep and Glob.
 
 from pathlib import Path
 
-from jingles.jobs import FIX_FILE, REVIEW_FILE
+from jingles.jobs import FIX_FILE, IMPL_FILE, REVIEW_FILE, TRIAGE_FILE
 from jingles.types import RunKind
 
 PERMISSION_MODE = "dontAsk"
@@ -63,10 +63,14 @@ def _abs(path: Path) -> str:
 
 def _writable(kind: RunKind, worktree: Path, run_dir: Path) -> list[str]:
     """Edit rules (Claude Code checks Write against Edit rules too; a Write(path) rule never
-    matches): the reviewer's $REVIEW_OUT, or the fixer's worktree and $FIX_OUT."""
+    matches): the reviewer's $REVIEW_OUT or the issue reviewer's $TRIAGE_OUT, or the
+    worktree plus the fixer's $FIX_OUT or the issue implementer's $IMPL_OUT."""
     if kind == RunKind.REVIEWER:
         return [f"Edit({_abs(run_dir / REVIEW_FILE)})"]
-    return [f"Edit({_abs(worktree)}/**)", f"Edit({_abs(run_dir / FIX_FILE)})"]
+    if kind == RunKind.ISSUE_REVIEWER:
+        return [f"Edit({_abs(run_dir / TRIAGE_FILE)})"]
+    out = FIX_FILE if kind == RunKind.FIXER else IMPL_FILE
+    return [f"Edit({_abs(worktree)}/**)", f"Edit({_abs(run_dir / out)})"]
 
 
 def permissions(

@@ -34,7 +34,17 @@ ENV_SLACK_APP_TOKEN = "SLACK_APP_TOKEN"  # Secret jingles-slack, app mode
 ENV_SLACK_WEBHOOK_URL = "SLACK_WEBHOOK_URL"  # Secret jingles-slack, webhook mode
 SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"  # Workflow Builder: .../triggers/...
 
-Role = Literal["reviewer", "fixer", "summary", "digest", "feedback", "assigner", "ci_approver"]
+Role = Literal[
+    "reviewer",
+    "fixer",
+    "summary",
+    "digest",
+    "feedback",
+    "assigner",
+    "ci_approver",
+    "issue_reviewer",
+    "issue_implementer",
+]
 Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
@@ -74,6 +84,8 @@ class ModelRoles(_Model):
     feedback: str = "claude-opus-5-5"
     assigner: str = "claude-opus-5-5"
     ci_approver: str = "claude-opus-5-5"
+    issue_reviewer: str = "claude-opus-5-5"
+    issue_implementer: str = "claude-opus-5-5"
 
 
 class ModelsConfig(_Model):
@@ -160,6 +172,27 @@ class CIApproverConfig(_Model):
     ]
     # Files CI never executes: a PR changing only these is approved without the model.
     inert_paths: list[str] = ["**/*.md"]
+
+
+class IssuesRepoConfig(_Model):
+    """Per-repo overrides of the issue agents (DESIGN.md 4.9)."""
+
+    skip_labels: list[str] = []  # issues with one of these labels are never triaged
+
+
+class IssuesConfig(_Model):
+    """The issue reviewer and issue implementer (DESIGN.md 4.9). My criteria live in
+    config/agents/issue-reviewer.md and issue-implementer.md."""
+
+    enabled: bool = False  # watch every open issue and run the issue reviewer on it
+    implementer: bool = False  # assigning me to an issue starts the issue implementer
+    backfill: bool = True  # triage the issues already open, behind every other run
+    ask_timeout: Duration = timedelta(days=3)  # an unanswered ask brings the reviewer back
+    public_reads: int = Field(30, ge=0)  # jingles-gh-get calls per run outside watched repos
+    repos: dict[str, IssuesRepoConfig] = {}
+
+    def skip_labels(self, repo: str) -> list[str]:
+        return self.repos[repo].skip_labels if repo in self.repos else []
 
 
 class LimitsConfig(_Model):
@@ -300,6 +333,7 @@ class Config(_Model):
     fixer: FixerConfig = FixerConfig()
     assigner: AssignerConfig = AssignerConfig()
     ci_approver: CIApproverConfig = CIApproverConfig()
+    issues: IssuesConfig = IssuesConfig()
     limits: LimitsConfig = LimitsConfig()
     digest: DigestConfig = DigestConfig()
     weekly: WeeklyConfig = WeeklyConfig()

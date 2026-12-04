@@ -4,7 +4,9 @@ A status line (paused or running, active and queued runs, today's spend), then
 sections: Needs your review (review_requested_ever, not mine, open; a PR the assigner
 requested me on says so, with its reason, DESIGN.md 4.7), Your PRs (mine,
 open), New PRs since the window start (created_at >= since, neither of the above), New
-issues (db.list_issues_created_since), Gone quiet (DORMANT), and Drafts waiting on
+issues (db.list_issues_created_since), What Jingles did on issues (db.list_issue_actions:
+the issue agents' closes, comments, asks, assignments, and draft PRs, DESIGN.md 4.9,
+newest first, at most MAX_ISSUE_ACTIONS), Gone quiet (DORMANT), and Drafts waiting on
 GitHub (live drafts, linked to their PRs; "waiting" when my own pending review is in the
 way). Snoozed PRs are left out. Agent review text comes from the PR's latest finished run;
 a review held for CI says why, with the CI approver's word when CI waits for approval (4.8).
@@ -43,6 +45,7 @@ from jingles.types import (
 log = logging.getLogger(__name__)
 
 SECTION_CHAR_LIMIT = 2900  # Slack caps section text at 3000 chars
+MAX_ISSUE_ACTIONS = 40  # lines of "What Jingles did on issues"; the rest are counted
 DRAFT_TEXT = {
     DraftStatus.ON_GITHUB: "Pending review, ready to submit.",
     DraftStatus.WAITING: "Waiting: you have your own pending review.",
@@ -116,6 +119,7 @@ def build_digest(
         ("Your PRs", [ctx.mine_line(p) for p in _oldest_first(mine)]),
         (f"New PRs {when}", [ctx.new_pr_line(p) for p in _oldest_first(new)]),
         (f"New issues {when}", [ctx.issue_line(i) for i in issues]),
+        (f"What Jingles did on issues {when}", ctx.issue_action_lines(since)),
         ("Gone quiet", [ctx.quiet_line(p) for p in _oldest_first(quiet)]),
         ("Drafts waiting on GitHub", [ctx.draft_line(d) for d in _waiting_drafts(conn)]),
     ]
@@ -241,6 +245,18 @@ class _Ctx:
     def issue_line(self, issue: IssueSnapshot) -> str:
         link = self.link(issue.url, f"{_short(issue.repo)}#{issue.number}")
         return _bullet(link, _esc(self.summary(issue)), _esc(f"@{issue.author}"))
+
+    def issue_action_lines(self, since: datetime) -> list[str]:
+        """The issue agents' closes, comments, asks, assignments, questions, and draft PRs,
+        newest first; past MAX_ISSUE_ACTIONS (a backfill day), a count of the rest."""
+        actions = [a for a in db.list_issue_actions(self.conn, since) if a.created_at < self.now]
+        lines = [
+            _bullet(self.link(a.url, f"{_short(a.repo)}#{a.number}"), _esc(a.summary))
+            for a in reversed(actions[-MAX_ISSUE_ACTIONS:])
+        ]
+        if len(actions) > MAX_ISSUE_ACTIONS:
+            lines.append(_bullet(f"and {len(actions) - MAX_ISSUE_ACTIONS} more."))
+        return lines
 
     def quiet_line(self, pr: PRRecord) -> str:
         days = max(1, (self.now - pr.last_activity_at).days)

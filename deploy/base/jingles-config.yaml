@@ -23,6 +23,8 @@ models:
     feedback: claude-opus-5-5
     assigner: claude-opus-5-5
     ci_approver: claude-opus-5-5
+    issue_reviewer: claude-opus-5-5
+    issue_implementer: claude-opus-5-5
 llm:
   base_url: https://litellm.example.internal
   litellm_aliases: {}            # e.g. { claude-opus-5-5: <proxy model name> }
@@ -81,6 +83,14 @@ ci_approver:                     # approves outside contributors' held CI (DESIG
     - "**/pyproject.toml"
   inert_paths:                   # files CI never runs: changing only these is approved
     - "**/*.md"
+
+issues:                          # the issue reviewer and implementer (DESIGN.md 4.9)
+  enabled: true                  # triage every open issue: close, comment, route
+  implementer: true              # assigning me to an issue implements it as a draft PR
+  backfill: true                 # triage the issues already open, behind every other run
+  ask_timeout: 3d                # an unanswered "can I assign you?" brings the reviewer back
+  public_reads: 30               # jingles-gh-get calls per run outside the watched repos
+  repos: {}                      # per repo: { owner/name: { skip_labels: [...] } }
 
 limits:
   agent_jobs: 8

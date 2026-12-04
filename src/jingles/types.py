@@ -41,6 +41,14 @@ class PRState(StrEnum):
 class RunKind(StrEnum):
     REVIEWER = "reviewer"
     FIXER = "fixer"
+    ISSUE_REVIEWER = "issue_reviewer"  # judges and routes one issue (DESIGN.md 4.9)
+    ISSUE_IMPLEMENTER = "issue_implementer"  # implements an issue assigned to me
+
+
+# Issue runs: (repo, number) is an issue, which never shares a number with a PR.
+ISSUE_KINDS = frozenset({RunKind.ISSUE_REVIEWER, RunKind.ISSUE_IMPLEMENTER})
+# Runs whose finished work the controller still has to carry out (runs.fix_state).
+APPLIED_KINDS = frozenset({RunKind.FIXER, *ISSUE_KINDS})
 
 
 class RunStatus(StrEnum):
@@ -78,6 +86,13 @@ class Trigger(StrEnum):
     CI_FINISHED = "ci_finished"  # CI passed on a head whose review was held for it
     FOLLOW_UP = "follow_up"  # reviewer -> fixer -> reviewer loop, or a dirty re-run
     MANUAL = "manual"  # /pr command or a /rereview comment on the control issue
+    # Issues (DESIGN.md 4.9)
+    NEW_ISSUE = "new_issue"
+    BACKFILL = "backfill"  # an issue open before Jingles watched it; runs behind other work
+    ISSUE_EDITED = "issue_edited"  # title or body changed
+    ASSIGNED = "assigned"  # I was assigned: the implementer runs
+    ASK_DECLINED = "ask_declined"  # the person Jingles asked reacted with a thumbs-down
+    ASK_LAPSED = "ask_lapsed"  # the person Jingles asked didn't answer in issues.ask_timeout
 
 
 class Outcome(StrEnum):
@@ -87,6 +102,9 @@ class Outcome(StrEnum):
     CLOSED = "CLOSED"
     DONE = "DONE"
     BLOCKED = "BLOCKED"
+    ACTED = "ACTED"  # issue reviewer: it wrote a decision to $TRIAGE_OUT
+    NOTHING = "NOTHING"  # issue reviewer: nothing to do
+    NEEDS_INPUT = "NEEDS_INPUT"  # issue implementer: a question only a person can answer
 
 
 class AlertKind(StrEnum):
@@ -103,14 +121,28 @@ class AlertKind(StrEnum):
 
 
 # The final line keyword and the outcomes each agent may emit.
-RESULT_KEYWORD: dict[RunKind, str] = {RunKind.REVIEWER: "VERDICT", RunKind.FIXER: "STATUS"}
+RESULT_KEYWORD: dict[RunKind, str] = {
+    RunKind.REVIEWER: "VERDICT",
+    RunKind.FIXER: "STATUS",
+    RunKind.ISSUE_REVIEWER: "VERDICT",
+    RunKind.ISSUE_IMPLEMENTER: "STATUS",
+}
 ALLOWED_OUTCOMES: dict[RunKind, frozenset[Outcome]] = {
     RunKind.REVIEWER: frozenset({Outcome.CONTINUE, Outcome.READY, Outcome.REJECT, Outcome.CLOSED}),
     RunKind.FIXER: frozenset({Outcome.CONTINUE, Outcome.DONE, Outcome.BLOCKED}),
+    RunKind.ISSUE_REVIEWER: frozenset({Outcome.ACTED, Outcome.NOTHING}),
+    RunKind.ISSUE_IMPLEMENTER: frozenset({Outcome.DONE, Outcome.NEEDS_INPUT, Outcome.BLOCKED}),
 }
 
-AGENT_MARKERS = ("<!-- pr-reviewer", "<!-- pr-fixer")
-_MARKER_RE = re.compile(r"\s*<!-- pr-(?:reviewer|fixer)\b[^>]*-->\s*")
+AGENT_MARKERS = (
+    "<!-- pr-reviewer",
+    "<!-- pr-fixer",
+    "<!-- issue-reviewer",
+    "<!-- issue-implementer",
+)
+_MARKER_RE = re.compile(
+    r"\s*<!-- (?:pr-(?:reviewer|fixer)|issue-(?:reviewer|implementer))\b[^>]*-->\s*"
+)
 _RESULT_RE = re.compile(r"^(VERDICT|STATUS):\s*([A-Z_]+)\b\s*(?:\((.*)\))?")
 
 
@@ -297,6 +329,77 @@ class Discussion:
     author: str
     assignees: tuple[str, ...] = ()
     participants: tuple[str, ...] = ()  # commenters, and reviewers on a PR
+
+
+@dataclass(frozen=True)
+class IssueListItem:
+    """One row of a repo's issue list (no PRs): enough to decide what to fetch in full."""
+
+    repo: str
+    number: int
+    state: Literal["open", "closed"]
+    updated_at: datetime
+    locked: bool = False
+    labels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class IssueThreadComment:
+    """One comment on a watched issue. is_agent: one of Jingles' own (a marker, by me)."""
+
+    id: int
+    author: str
+    body: str
+    created_at: datetime
+    is_bot: bool = False
+    is_agent: bool = False
+
+
+@dataclass(frozen=True)
+class IssueEvent:
+    """One timeline event of a watched issue: assigned, unassigned, closed, reopened, or
+    cross-referenced (source_* set, for a PR or issue whose text mentions this one)."""
+
+    event: str
+    actor: str
+    created_at: datetime
+    assignee: str = ""  # assigned and unassigned
+    source_repo: str = ""  # cross-referenced
+    source_number: int = 0
+    source_is_pr: bool = False
+    source_state: str = ""  # open | closed | merged
+
+
+@dataclass(frozen=True)
+class IssueDetail:
+    """A watched issue with its comments and timeline, as the issue watcher reads it."""
+
+    repo: str
+    number: int
+    title: str
+    body: str
+    author: str
+    url: str
+    state: Literal["open", "closed"]
+    created_at: datetime
+    updated_at: datetime
+    author_is_bot: bool = False
+    locked: bool = False
+    assignees: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()
+    comments: tuple[IssueThreadComment, ...] = ()  # oldest first
+    events: tuple[IssueEvent, ...] = ()  # oldest first
+
+    @property
+    def open_prs(self) -> tuple[tuple[str, int], ...]:
+        """Open PRs whose text references the issue (they may be working on it)."""
+        return tuple(
+            dict.fromkeys(
+                (e.source_repo, e.source_number)
+                for e in self.events
+                if e.event == "cross-referenced" and e.source_is_pr and e.source_state == "open"
+            )
+        )
 
 
 # --- Runs and drafts -------------------------------------------------------------
@@ -493,6 +596,141 @@ def parse_fix(raw: Any) -> FixPayload:
     return FixPayload(tuple(parsed), comment, rerun)
 
 
+CloseReason = Literal["completed", "not_planned", "duplicate"]
+CLOSE_REASONS = ("completed", "not_planned", "duplicate")
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_ISSUE_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]{0,9}")
+MAX_WATCH_PATHS = 20
+MAX_ASSIGNEES = 10
+
+
+@dataclass(frozen=True)
+class TriagePayload:
+    """What the issue reviewer writes to $TRIAGE_OUT (DESIGN.md 4.9): at most one comment
+    and the requests the controller checks before carrying them out (issue_actions.py).
+    Build one from untrusted agent output with parse_triage."""
+
+    comment: str = ""
+    close: CloseReason | None = None
+    duplicate_of: str = ""  # "owner/repo#N" or "#N", for a duplicate close
+    reopen: bool = False
+    ask: str = ""  # the login the comment asks to take the issue
+    assign: tuple[str, ...] = ()
+    consent_comment_id: int | None = None  # their yes, when assigning anyone but me
+    watch_paths: tuple[str, ...] = ()
+    summary: str = ""  # one line for my digest
+
+    @property
+    def acts(self) -> bool:
+        return bool(self.comment or self.close or self.reopen or self.ask or self.assign)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        close = {"reason": self.close, "duplicate_of": self.duplicate_of}
+        d["close"] = close if self.close else None
+        del d["duplicate_of"]
+        return {**d, "assign": list(self.assign), "watch_paths": list(self.watch_paths)}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "TriagePayload":
+        return parse_triage(d)
+
+
+def parse_triage(raw: Any) -> TriagePayload:
+    """Validate the issue reviewer's $TRIAGE_OUT JSON. Unknown fields are dropped; raises
+    ValueError on wrong types, a bad login or close reason, a close or reopen without a
+    comment, both or with an ask or assignment, an ask the comment doesn't mention, or no
+    summary for a decision that acts."""
+    if not isinstance(raw, dict):
+        raise ValueError("triage must be a JSON object")
+
+    def text(key: str, limit: int = MAX_COMMENT_CHARS) -> str:
+        value = raw.get(key) or ""
+        if not isinstance(value, str) or len(value) > limit:
+            raise ValueError(f"triage {key} must be a string of at most {limit} characters")
+        return value.strip()
+
+    def login(value: Any) -> str:
+        if not isinstance(value, str) or not _LOGIN.fullmatch(value.removeprefix("@")):
+            raise ValueError(f"bad GitHub login {value!r}")
+        return value.removeprefix("@")
+
+    comment, summary = text("comment"), text("summary", 500)
+    close, duplicate_of = None, ""
+    if (c := raw.get("close")) is not None:
+        if not isinstance(c, dict) or c.get("reason") not in CLOSE_REASONS:
+            raise ValueError(f"triage close needs a reason in {CLOSE_REASONS}: {c!r}")
+        close = c["reason"]
+        duplicate_of = c.get("duplicate_of") or ""
+        if close == "duplicate" and not (
+            isinstance(duplicate_of, str) and _ISSUE_REF.fullmatch(duplicate_of)
+        ):
+            raise ValueError(f"a duplicate close needs duplicate_of owner/repo#N: {c!r}")
+        duplicate_of = duplicate_of if close == "duplicate" else ""
+    reopen = raw.get("reopen") or False
+    if type(reopen) is not bool:
+        raise ValueError("triage reopen must be true or false")
+    ask = login(raw["ask"]) if raw.get("ask") else ""
+    assign = raw.get("assign") or []
+    if not isinstance(assign, list) or len(assign) > MAX_ASSIGNEES:
+        raise ValueError(f"triage assign must be a list of at most {MAX_ASSIGNEES} logins")
+    assign = tuple(dict.fromkeys(login(a) for a in assign))
+    consent = raw.get("consent_comment_id")
+    if consent is not None and (type(consent) is not int or consent <= 0):
+        raise ValueError(f"triage consent_comment_id must be a positive integer: {consent!r}")
+    paths = raw.get("watch_paths") or []
+    if not isinstance(paths, list) or len(paths) > MAX_WATCH_PATHS:
+        raise ValueError(f"triage watch_paths must be a list of at most {MAX_WATCH_PATHS} paths")
+    for path in paths:
+        if not isinstance(path, str) or not path or ".." in path.split("/") or path.startswith("/"):
+            raise ValueError(f"bad watch path {path!r}")
+    if (close or reopen) and not comment:
+        raise ValueError("a close or reopen needs a comment saying why")
+    if close and reopen:
+        raise ValueError("triage can't both close and reopen")
+    if close and (ask or assign):
+        raise ValueError("a closed issue is not asked about or assigned")
+    if ask and not re.search(rf"@{re.escape(ask)}\b", comment, re.IGNORECASE):
+        raise ValueError(f"the ask's comment must mention @{ask}")
+    payload = TriagePayload(
+        comment, close, duplicate_of, reopen, ask, assign, consent, tuple(paths), summary
+    )
+    if payload.acts and not summary:
+        raise ValueError("triage needs a summary when it acts")
+    return payload
+
+
+@dataclass(frozen=True)
+class ImplPayload:
+    """What the issue implementer writes to $IMPL_OUT: the draft PR's title and body. Its
+    commits travel as a git bundle, like the fixer's. Build one with parse_impl."""
+
+    title: str
+    body: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ImplPayload":
+        return parse_impl(d)
+
+
+MAX_TITLE_CHARS = 256
+
+
+def parse_impl(raw: Any) -> ImplPayload:
+    """Validate the implementer's $IMPL_OUT JSON: a one-line title, a body that fits."""
+    if not isinstance(raw, dict):
+        raise ValueError("impl must be a JSON object")
+    title, body = raw.get("title"), raw.get("body") or ""
+    if not isinstance(title, str) or not title.strip() or "\n" in title.strip():
+        raise ValueError("impl title must be a non-empty single line")
+    if len(title) > MAX_TITLE_CHARS or not isinstance(body, str) or len(body) > MAX_COMMENT_CHARS:
+        raise ValueError("impl title or body is too long, or body is not a string")
+    return ImplPayload(title.strip(), body.strip())
+
+
 @dataclass(frozen=True)
 class Draft:
     """A saved review on its way to GitHub (DESIGN.md 4.6). Mirrors the drafts table."""
@@ -561,7 +799,13 @@ class RunRequest:
 
     @property
     def pr_url(self) -> str:
-        return f"https://github.com/{self.repo}/pull/{self.number}"
+        """The PR's page, or the issue's for issue runs."""
+        return item_url(self.repo, self.number, self.kind)
+
+
+def item_url(repo: str, number: int, kind: RunKind) -> str:
+    """A run's PR or (issue runs) issue page."""
+    return f"https://github.com/{repo}/{'issues' if kind in ISSUE_KINDS else 'pull'}/{number}"
 
 
 @dataclass(frozen=True)
@@ -587,11 +831,17 @@ class RunResult:
     # commits are in the run's fix.bundle); fix is set by the launcher from fix.json.
     fix_commit: str | None = None
     fix: FixPayload | None = None
+    # Issue runs, set by the launcher from triage.json or impl.json; the implementer's
+    # commits are in fix_commit and the bundle, as the fixer's.
+    triage: TriagePayload | None = None
+    impl: ImplPayload | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["review"] = self.review.to_dict() if self.review else None
         d["fix"] = self.fix.to_dict() if self.fix else None
+        d["triage"] = self.triage.to_dict() if self.triage else None
+        d["impl"] = self.impl.to_dict() if self.impl else None
         return d
 
     @classmethod
@@ -610,6 +860,8 @@ class RunResult:
             head_sha=d.get("head_sha"),
             fix_commit=d.get("fix_commit"),
             fix=FixPayload.from_dict(d["fix"]) if d.get("fix") else None,
+            triage=TriagePayload.from_dict(d["triage"]) if d.get("triage") else None,
+            impl=ImplPayload.from_dict(d["impl"]) if d.get("impl") else None,
         )
 
 
@@ -773,4 +1025,53 @@ class GitHubAPI(Protocol):
 
     def approve_workflow_run(self, repo: str, run_id: int) -> None:
         """Let an Actions run that waits for a maintainer's approval start."""
+        ...
+
+    # Issues (DESIGN.md 4.9)
+
+    def list_issue_items(self, repo: str, since: datetime | None) -> list[IssueListItem]:
+        """Issues (not PRs) updated at or after since, any state; every open one if None."""
+        ...
+
+    def get_issue(self, repo: str, number: int) -> IssueDetail:
+        """The issue with its comments and timeline."""
+        ...
+
+    def comment_reactions(self, repo: str, comment_id: int) -> list[tuple[str, str]]:
+        """(login, content) of each reaction on an issue comment."""
+        ...
+
+    def create_issue_comment(self, repo: str, number: int, body: str) -> IssueComment:
+        """Comment on an issue or PR; returns the comment."""
+        ...
+
+    def set_issue_state(
+        self, repo: str, number: int, state: Literal["open", "closed"], reason: str | None = None
+    ) -> None:
+        """Close (reason completed or not_planned) or reopen an issue."""
+        ...
+
+    def add_assignees(self, repo: str, number: int, logins: Sequence[str]) -> tuple[str, ...]:
+        """Assign logins; returns the issue's assignees after, which leave out anyone
+        GitHub can't assign."""
+        ...
+
+    def default_branch(self, repo: str) -> str: ...
+
+    def has_commits_by(self, repo: str, login: str) -> bool:
+        """Whether login authored any commit on the repo's default branch."""
+        ...
+
+    def branch_sha(self, repo: str, branch: str) -> str | None:
+        """The branch's head commit, or None if there is no such branch."""
+        ...
+
+    def pull_for_branch(self, repo: str, branch: str) -> str | None:
+        """The html_url of an open PR from the repo's own branch, else None."""
+        ...
+
+    def create_pull(
+        self, repo: str, head: str, base: str, title: str, body: str, draft: bool = True
+    ) -> str:
+        """Open a PR from branch head into base; returns its html_url."""
         ...

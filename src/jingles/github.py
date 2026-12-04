@@ -7,7 +7,7 @@ limit (DESIGN.md 3.1). Pagination follows Link headers. All datetimes returned a
 
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -19,7 +19,11 @@ from jingles.types import (
     DraftComment,
     HeldRun,
     IssueComment,
+    IssueDetail,
+    IssueEvent,
+    IssueListItem,
     IssueSnapshot,
+    IssueThreadComment,
     Mergeable,
     PRActivity,
     PRListItem,
@@ -523,6 +527,117 @@ class GitHubClient:
         url = self._url(f"/repos/{repo}/actions/runs/{run_id}/approve")
         _raise_for_status(self._send("POST", url))
 
+    # --- issues (DESIGN.md 4.9) -------------------------------------------------------
+
+    def list_issue_items(self, repo: str, since: datetime | None) -> list[IssueListItem]:
+        """GET /repos/{repo}/issues: every open issue, or with since any updated since."""
+        params: dict[str, Any] = {"state": "open", "per_page": 100}
+        if since is not None:
+            params = {**params, "state": "all", "since": _ts(since)}
+        return [
+            IssueListItem(
+                repo,
+                i["number"],
+                i["state"],
+                _dt(i["updated_at"]),
+                locked=bool(i.get("locked")),
+                labels=tuple(lbl["name"] for lbl in i.get("labels") or () if lbl.get("name")),
+            )
+            for i in self._paginate(f"/repos/{repo}/issues", params)
+            if "pull_request" not in i
+        ]
+
+    def get_issue(self, repo: str, number: int) -> IssueDetail:
+        """The issue, its comments, and its timeline (assignments, closes, reopens, and
+        cross-references), all pages."""
+        issue, _ = self._get(f"/repos/{repo}/issues/{number}")
+        comments = self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100})
+        timeline = self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100})
+        return IssueDetail(
+            repo=repo,
+            number=number,
+            title=issue["title"],
+            body=issue.get("body") or "",
+            author=_author(issue),
+            url=issue["html_url"],
+            state=issue["state"],
+            created_at=_dt(issue["created_at"]),
+            updated_at=_dt(issue["updated_at"]),
+            author_is_bot=_is_bot(issue.get("user")),
+            locked=bool(issue.get("locked")),
+            assignees=tuple(_login(u) for u in issue.get("assignees") or ()),
+            labels=tuple(lbl["name"] for lbl in issue.get("labels") or () if lbl.get("name")),
+            comments=tuple(
+                IssueThreadComment(
+                    id=c["id"],
+                    author=_author(c),
+                    body=c.get("body") or "",
+                    created_at=_dt(c["created_at"]),
+                    is_bot=_is_bot(c.get("user")),
+                    is_agent=is_agent_comment(c.get("body"), _author(c), self._owner),
+                )
+                for c in comments
+            ),
+            events=tuple(e for e in map(_issue_event, timeline) if e is not None),
+        )
+
+    def comment_reactions(self, repo: str, comment_id: int) -> list[tuple[str, str]]:
+        path = f"/repos/{repo}/issues/comments/{comment_id}/reactions"
+        return [(_author(r), r["content"]) for r in self._paginate(path, {"per_page": 100})]
+
+    def create_issue_comment(self, repo: str, number: int, body: str) -> IssueComment:
+        url = self._url(f"/repos/{repo}/issues/{number}/comments")
+        resp = self._send("POST", url, json={"body": body})
+        _raise_for_status(resp)
+        c = resp.json()
+        return IssueComment(c["id"], _author(c), c.get("body") or "", c["html_url"])
+
+    def set_issue_state(
+        self, repo: str, number: int, state: Literal["open", "closed"], reason: str | None = None
+    ) -> None:
+        payload: dict[str, Any] = {"state": state}
+        if reason:
+            payload["state_reason"] = reason
+        resp = self._send("PATCH", self._url(f"/repos/{repo}/issues/{number}"), json=payload)
+        _raise_for_status(resp)
+
+    def add_assignees(self, repo: str, number: int, logins: Sequence[str]) -> tuple[str, ...]:
+        url = self._url(f"/repos/{repo}/issues/{number}/assignees")
+        resp = self._send("POST", url, json={"assignees": list(logins)})
+        _raise_for_status(resp)
+        return tuple(_login(u) for u in resp.json().get("assignees") or ())
+
+    def default_branch(self, repo: str) -> str:
+        info, _ = self._get(f"/repos/{repo}")
+        return info["default_branch"]
+
+    def has_commits_by(self, repo: str, login: str) -> bool:
+        commits, _ = self._get(f"/repos/{repo}/commits", {"author": login, "per_page": 1})
+        return bool(commits)
+
+    def branch_sha(self, repo: str, branch: str) -> str | None:
+        try:
+            ref, _ = self._get(f"/repos/{repo}/git/ref/heads/{branch}")
+        except GitHubError as e:
+            if e.status == 404:
+                return None
+            raise
+        return ref["object"]["sha"]
+
+    def pull_for_branch(self, repo: str, branch: str) -> str | None:
+        owner = repo.split("/")[0]
+        params = {"head": f"{owner}:{branch}", "state": "open", "per_page": 1}
+        pulls, _ = self._get(f"/repos/{repo}/pulls", params)
+        return pulls[0]["html_url"] if pulls else None
+
+    def create_pull(
+        self, repo: str, head: str, base: str, title: str, body: str, draft: bool = True
+    ) -> str:
+        payload = {"title": title, "head": head, "base": base, "body": body, "draft": draft}
+        resp = self._send("POST", self._url(f"/repos/{repo}/pulls"), json=payload)
+        _raise_for_status(resp)
+        return resp.json()["html_url"]
+
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
@@ -625,6 +740,40 @@ def _raise_for_status(resp: httpx.Response) -> None:
 
 def _dt(value: str) -> datetime:
     return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _ts(when: datetime) -> str:
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_bot(user: dict[str, Any] | None) -> bool:
+    return bool(user) and (user.get("type") == "Bot" or user["login"].endswith("[bot]"))
+
+
+_ISSUE_EVENTS = frozenset({"assigned", "unassigned", "closed", "reopened", "cross-referenced"})
+
+
+def _issue_event(e: dict[str, Any]) -> IssueEvent | None:
+    """A timeline entry the issue watcher acts on, or None for every other kind."""
+    kind = e.get("event")
+    if kind not in _ISSUE_EVENTS or not e.get("created_at"):
+        return None
+    event = IssueEvent(kind, _login(e.get("actor")), _dt(e["created_at"]))
+    if kind in ("assigned", "unassigned"):
+        return replace(event, assignee=_login(e.get("assignee")))
+    if kind == "cross-referenced":
+        source = (e.get("source") or {}).get("issue") or {}
+        if not source:
+            return None
+        state = "merged" if (source.get("pull_request") or {}).get("merged_at") else source["state"]
+        return replace(
+            event,
+            source_repo=(source.get("repository") or {}).get("full_name", ""),
+            source_number=source["number"],
+            source_is_pr="pull_request" in source,
+            source_state=state,
+        )
+    return event
 
 
 def _login(user: dict[str, Any] | None) -> str:

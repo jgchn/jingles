@@ -188,3 +188,25 @@ def test_plain_sender_gets_plain_digest(conn, cfg, now):
 def test_plain_empty_digest(conn, cfg, now):
     text = build_digest(conn, cfg, FakeLLM(cfg), now, plain=True).text
     assert text == f"Good morning! Repo update for Wed Dec 2\n{STATUS}\n\nNothing new today."
+
+
+def test_lists_what_jingles_did_on_issues(conn, cfg, now):
+    url = f"https://github.com/{REPO}/issues/2819"
+    db.add_issue_action(
+        conn, REPO, 2819, None, "close", "Closed: fixed by <#2791>.", url, now - timedelta(hours=1)
+    )
+    db.add_issue_action(conn, REPO, 2820, None, "ask", "Too old.", url, now - timedelta(days=9))
+    text = _text(build_digest(conn, cfg, FakeLLM(cfg), now))
+    assert "What Jingles did on issues" in text
+    assert f"<{url}|inference-sim#2819>" in text and "Closed: fixed by &lt;#2791&gt;." in text
+    assert "Too old." not in text
+
+
+def test_a_backfill_day_of_issue_actions_is_counted_past_the_cap(conn, cfg, now):
+    url = f"https://github.com/{REPO}/issues/1"
+    for i in range(45):
+        db.add_issue_action(
+            conn, REPO, i, None, "comment", f"Note {i}.", url, now - timedelta(minutes=50 - i)
+        )
+    text = _text(build_digest(conn, cfg, FakeLLM(cfg), now))
+    assert "Note 44." in text and "Note 4." not in text and "and 5 more." in text

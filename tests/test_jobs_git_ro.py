@@ -231,19 +231,23 @@ def test_blame_revs_file_rejected(repo: Path) -> None:
 # --- fixer writes (v2) ---------------------------------------------------------------
 
 
-def test_writes_are_only_for_fixer_runs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("kind", ["reviewer", "issue_reviewer"])
+def test_writes_are_only_for_fixer_and_implementer_runs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
     (repo / "a.go").write_text("package a // x\n")
-    monkeypatch.setenv("JINGLES_KIND", "reviewer")
+    monkeypatch.setenv("JINGLES_KIND", kind)
     assert git_ro.main(["add", "a.go"]) == git_ro.USAGE_EXIT
     monkeypatch.delenv("JINGLES_KIND")
     assert git_ro.main(["commit", "-am", "x"]) == git_ro.USAGE_EXIT
     assert _git(repo, "status", "--porcelain") == "M a.go"
 
 
+@pytest.mark.parametrize("kind", ["fixer", "issue_implementer"])
 def test_fixer_commits_as_the_configured_identity(
-    repo: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, marker: Path
+    repo: Path, cfg: Config, monkeypatch: pytest.MonkeyPatch, marker: Path, kind: str
 ) -> None:
-    monkeypatch.setenv("JINGLES_KIND", "fixer")
+    monkeypatch.setenv("JINGLES_KIND", kind)
     _plant(repo / ".git" / "hooks" / "pre-commit", marker)
     (repo / "a.go").write_text("package a // fixed\n")
     assert git_ro.main(["add", "a.go"]) == 0

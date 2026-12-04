@@ -1,12 +1,14 @@
 """In-Job entrypoint `jingles-agent-run` (owner: jobs). DESIGN.md 3.3 and 4.6.
 
-Reads the run from env (jingles.jobs), prepares the PR worktree from the read-only mirror,
+Reads the run from env (jingles.jobs), prepares the PR worktree from the read-only mirror
+(or, for an issue run, the default branch's tip, named in its issue-context.json),
 installs the run's pinned agent config ($JINGLES_AGENT_CONFIG: agent files and CLAUDE.md
 into ~/.claude, cluster-prompt.md appended to the system prompt), renders settings.json,
-runs `claude -p ... --agent pr-reviewer|pr-fixer --output-format stream-json --verbose`
+runs `claude -p ... --agent <agent> --output-format stream-json --verbose`
 with the transcript written only to transcript.jsonl in the run dir (never to pod logs),
-and always writes result.json there, even on failure. After a fixer run whose commits
-moved HEAD past the PR head, it bundles them into fix.bundle for the controller to push.
+and always writes result.json there, even on failure. After a fixer or issue implementer
+run whose commits moved HEAD past what it checked out, it bundles them into fix.bundle for
+the controller to push.
 Has no Kubernetes credentials, no database access, and only the read-only GitHub token.
 claude's env holds no token: the read token and the sandbox run token go to 0400 files
 in a private tmpfs dir that only jingles-gh-get and sandbox-run read (settings.json denies
@@ -42,6 +44,8 @@ from jingles.jobs import (
     ENV_FIX_OUT,
     ENV_GH_TOKEN_FILE,
     ENV_HEAD_SHA,
+    ENV_IMPL_OUT,
+    ENV_ISSUE_CONTEXT,
     ENV_KIND,
     ENV_MODEL,
     ENV_NUMBER,
@@ -51,18 +55,22 @@ from jingles.jobs import (
     ENV_RUN_ID,
     ENV_RUN_TOKEN,
     ENV_RUN_TOKEN_FILE,
+    ENV_TRIAGE_OUT,
     ENV_WORKTREE,
     FIX_FILE,
+    IMPL_FILE,
+    ISSUE_CONTEXT_FILE,
     RESULT_FILE,
     REVIEW_CONTEXT_FILE,
     REVIEW_FILE,
     TRANSCRIPT_FILE,
+    TRIAGE_FILE,
 )
 from jingles.jobs.claude_config import AGENTS, CLAUDE_MD, CLUSTER_PROMPT
 from jingles.jobs.llm_proxy import HOST as PROXY_HOST
 from jingles.jobs.llm_proxy import PORT as PROXY_PORT
 from jingles.jobs.permissions import PERMISSION_MODE, permissions
-from jingles.types import RunKind, RunResult, parse_result_line
+from jingles.types import ISSUE_KINDS, RunKind, RunResult, item_url, parse_result_line
 
 log = logging.getLogger(__name__)
 
@@ -82,8 +90,20 @@ CLAUDE_FLAGS = (
     "user",
     "--strict-mcp-config",
 )
-AGENT_NAME = {RunKind.REVIEWER: "pr-reviewer", RunKind.FIXER: "pr-fixer"}
-PROMPT = {RunKind.REVIEWER: "Review {url}", RunKind.FIXER: "Address the feedback on {url}"}
+AGENT_NAME = {
+    RunKind.REVIEWER: "pr-reviewer",
+    RunKind.FIXER: "pr-fixer",
+    RunKind.ISSUE_REVIEWER: "issue-reviewer",
+    RunKind.ISSUE_IMPLEMENTER: "issue-implementer",
+}
+PROMPT = {
+    RunKind.REVIEWER: "Review {url}",
+    RunKind.FIXER: "Address the feedback on {url}",
+    RunKind.ISSUE_REVIEWER: "Handle the issue {url}",
+    RunKind.ISSUE_IMPLEMENTER: "Implement the issue {url}",
+}
+# Commits the run makes are bundled for the controller to push (fixing.py, issue_actions.py).
+COMMITTING = frozenset({RunKind.FIXER, RunKind.ISSUE_IMPLEMENTER})
 # Leave time to write result.json before activeDeadlineSeconds kills the pod.
 DEADLINE_MARGIN_S = 60
 TIMEOUT_EXIT = 124
@@ -192,10 +212,15 @@ def prepare_worktree(
     descends from it: GitHub moves refs/pull a moment after a push, so a reviewer started
     right after the fixer's push would otherwise get the commit before it."""
     mirror = cfg.cluster.mirror_dir(repo)
-    worktree = cfg.cluster.worktree_dir(repo, number)
     sha = _git("--git-dir", mirror, "rev-parse", "--verify", f"refs/pull/{number}/head^{{commit}}")
     if requested and requested != sha and _descends(mirror, requested, sha):
         sha = requested
+    return _fresh_clone(cfg, repo, number, sha)
+
+
+def _fresh_clone(cfg: Config, repo: str, number: int, sha: str) -> tuple[Path, str]:
+    mirror = cfg.cluster.mirror_dir(repo)
+    worktree = cfg.cluster.worktree_dir(repo, number)
     # Start over each run: sandboxed PR code may have changed the old clone, .git included.
     # Only the contents go; the directory itself may be a mount point.
     worktree.mkdir(parents=True, exist_ok=True)
@@ -211,6 +236,23 @@ def prepare_worktree(
     _git("clone", "-q", "-c", "core.symlinks=false", "--no-checkout", mirror, worktree)
     _git("-C", worktree, "checkout", "-q", "--detach", sha)
     return worktree, sha
+
+
+def prepare_branch_worktree(cfg: Config, repo: str, number: int, branch: str) -> tuple[Path, str]:
+    """For an issue run: check out the tip of branch (the default branch) from the mirror
+    into a fresh clone at cluster.worktree_dir(repo, number), the issue's own worktree, as
+    prepare_worktree does for a PR head. Returns the worktree and the commit."""
+    mirror = cfg.cluster.mirror_dir(repo)
+    sha = _git("--git-dir", mirror, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+    return _fresh_clone(cfg, repo, number, sha)
+
+
+def _issue_branch(run_dir: Path) -> str:
+    """The default branch the controller put in the run's issue-context.json."""
+    branch = json.loads((run_dir / ISSUE_CONTEXT_FILE).read_text())["default_branch"]
+    if not isinstance(branch, str) or not branch or branch.startswith("-") or ".." in branch:
+        raise ValueError(f"bad default branch {branch!r} in {ISSUE_CONTEXT_FILE}")
+    return branch
 
 
 def _descends(mirror: Path, commit: str, ancestor: str) -> bool:
@@ -313,7 +355,11 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
     repo, number = env[ENV_REPO], int(env[ENV_NUMBER])
     config = Path(env[ENV_AGENT_CONFIG])
     token_files = write_token_files(secrets_dir, dict(env))
-    worktree, head_sha = prepare_worktree(cfg, repo, number, env.get(ENV_HEAD_SHA))
+    if kind in ISSUE_KINDS:
+        branch = _issue_branch(run_dir)
+        worktree, head_sha = prepare_branch_worktree(cfg, repo, number, branch)
+    else:
+        worktree, head_sha = prepare_worktree(cfg, repo, number, env.get(ENV_HEAD_SHA))
     settings = render_settings(cfg, kind, model, worktree, run_dir, secrets_dir)
     settings_path = _install_claude_config(config, settings)
     paths = {
@@ -322,9 +368,12 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
         ENV_FIX_OUT: str(run_dir / FIX_FILE),
         ENV_CI_LOGS: str(run_dir / CI_LOGS_DIR),
         ENV_REVIEW_CONTEXT: str(run_dir / REVIEW_CONTEXT_FILE),
+        ENV_TRIAGE_OUT: str(run_dir / TRIAGE_FILE),
+        ENV_IMPL_OUT: str(run_dir / IMPL_FILE),
+        ENV_ISSUE_CONTEXT: str(run_dir / ISSUE_CONTEXT_FILE),
     }
     prompt = render_prompt(config, paths)
-    cmd = build_command(kind, f"https://github.com/{repo}/pull/{number}", settings_path, prompt)
+    cmd = build_command(kind, item_url(repo, number, kind), settings_path, prompt)
     child_env = {**claude_env(cfg, model, dict(env)), **token_files, **paths}
     timeout = max(cfg.limits.agent_timeout.total_seconds() - DEADLINE_MARGIN_S, 1)
     transcript = run_dir / TRANSCRIPT_FILE
@@ -332,7 +381,7 @@ def _execute(cfg: Config, run_id: int, run_dir: Path, secrets_dir: Path) -> RunR
         exit_code = _run_claude(cmd, child_env, worktree, out, timeout)
     result = parse_transcript(kind, run_id, transcript, exit_code)
     fix_commit = None
-    if kind == RunKind.FIXER and result.ok:
+    if kind in COMMITTING and result.ok:
         fix_commit = bundle_fix(worktree, head_sha, run_dir / BUNDLE_FILE)
     return replace(result, head_sha=head_sha, fix_commit=fix_commit)
 

@@ -7,7 +7,9 @@ statemachine.on_run_finished; mirrors synced with jobs.mirror; fixer runs' commi
 replies applied with fixing.apply_fix), Alerter, Pinger (my PRs' ready, rejected, and
 blocked pings, held in quiet hours), Poller (with the control issue, read with the
 read-only token by its own GitHubClient, with assigner.enabled the Assigner, and with
-ci_approver.enabled the CIApprover, which /approveci on the control issue also reaches),
+ci_approver.enabled the CIApprover, which /approveci on the control issue also reaches,
+and with issues.enabled the IssueWatcher; issue runs' context and decisions go through
+issues.write_issue_context and issue_actions.apply_issue),
 digest Scheduler, the Slack sender (slack.mode: a WebhookSender, or ChimeApp over Socket
 Mode, whose slack_bolt is imported only in app mode), /healthz on cluster.health_port for
 the kubelet probes, and the sandbox API on cluster.sandbox_api_port (agent pods only).
@@ -30,7 +32,7 @@ from fastapi.responses import PlainTextResponse
 from kubernetes import client
 from kubernetes import config as kube_config
 
-from jingles import config, db, fixing, posting, statemachine
+from jingles import config, db, fixing, issue_actions, issues, posting, statemachine
 from jingles.assigner import Assigner
 from jingles.chime.alerts import Alerter
 from jingles.chime.digest import deliver_digest
@@ -122,6 +124,12 @@ def main() -> int:
         github=github,
         sync_mirror=lambda repo: mirror.sync_mirror(cfg, repo, token),
         apply_fix=lambda run, result: fixing.apply_fix(cfg, github, token, run, result),
+        issue_context=lambda conn, run, run_dir: issues.write_issue_context(
+            conn, cfg, github, run, run_dir, utcnow()
+        ),
+        apply_issue=lambda conn, run, result: issue_actions.apply_issue(
+            conn, cfg, github, token, launcher, run, result, pinger.ping
+        ),
     )
     launcher.reconcile()
     conn = db.connect(db_path)
@@ -145,8 +153,9 @@ def main() -> int:
         send_digest_now=lambda: send_digest(utcnow(), scheduled=False),
         approve_ci=ci_approver.approve_command if ci_approver else None,
     )
+    watcher = issues.IssueWatcher(cfg, github, launcher, alert) if cfg.issues.enabled else None
     poller = Poller(
-        cfg, db_path, github, launcher, alert, control, pinger.ping, assigner, ci_approver
+        cfg, db_path, github, launcher, alert, control, pinger.ping, assigner, ci_approver, watcher
     )
     scheduler = Scheduler(cfg, lambda now: send_digest(now, scheduled=True))
 
