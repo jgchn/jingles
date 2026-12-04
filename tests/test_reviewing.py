@@ -2,6 +2,7 @@
 resolving threads, reactions, approving, and dismissing stale approvals."""
 
 import json
+import logging
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -71,9 +72,10 @@ def finished_run(conn, payload: ReviewPayload | None, outcome=Outcome.READY, pos
     return db.get_run(conn, run_id), result, draft_id
 
 
-def apply(conn, cfg, gh, payload, outcome=Outcome.READY, posting="auto"):
+def apply(conn, cfg, gh, payload, outcome=Outcome.READY, posting="auto", sleeps=None):
     run, result, draft_id = finished_run(conn, payload, outcome, posting)
-    reviewing.apply_requests(conn, cfg, gh, run, result, draft_id)
+    sleep = (sleeps if sleeps is not None else []).append
+    reviewing.apply_requests(conn, cfg, gh, run, result, draft_id, sleep=sleep)
     if draft_id:
         db.release_held_draft(conn, draft_id)  # as the launcher does next
     return db.get_draft(conn, draft_id) if draft_id else None
@@ -246,6 +248,42 @@ def test_anything_short_of_ready_posts_a_comment(
     gh.add_pr(replace(gh.prs[(REPO, 1234)], **pr))
     draft = apply(conn, _setting(auto_cfg, **cfg_change), gh, approval(), outcome, posting_mode)
     assert draft.event == "COMMENT", why
+
+
+def _mergeable_reads(gh: FakeGitHub, *values: str) -> None:
+    """get_pr answers with these mergeable values in turn, then the last one for good."""
+    pr, reads = gh.prs[(REPO, 1234)], list(values)
+    gh.get_pr = lambda repo, number: replace(
+        pr, mergeable=reads.pop(0) if len(reads) > 1 else reads[0]
+    )
+
+
+def test_an_unknown_mergeable_is_read_again_before_approving(conn, auto_cfg, gh) -> None:
+    gh.threads[(REPO, 1234)] = []
+    _mergeable_reads(gh, "UNKNOWN", "UNKNOWN", "MERGEABLE")
+    sleeps: list[float] = []
+    assert apply(conn, auto_cfg, gh, approval(), sleeps=sleeps).event == "APPROVE"
+    assert sleeps == [reviewing.MERGEABLE_RETRY_S] * 2
+
+
+def test_a_mergeable_still_unknown_after_the_retries_posts_a_comment(
+    conn, auto_cfg, gh, caplog
+) -> None:
+    caplog.set_level(logging.INFO, "jingles.reviewing")
+    gh.threads[(REPO, 1234)] = []
+    _mergeable_reads(gh, "UNKNOWN")
+    sleeps: list[float] = []
+    assert apply(conn, auto_cfg, gh, approval(), sleeps=sleeps).event == "COMMENT"
+    assert len(sleeps) == reviewing.MERGEABLE_RETRIES
+    assert "posting a comment: mergeable is UNKNOWN" in caplog.text
+
+
+def test_a_conflict_isnt_read_again(conn, auto_cfg, gh) -> None:
+    gh.threads[(REPO, 1234)] = []
+    _mergeable_reads(gh, "CONFLICTING", "MERGEABLE")
+    sleeps: list[float] = []
+    assert apply(conn, auto_cfg, gh, approval(), sleeps=sleeps).event == "COMMENT"
+    assert sleeps == []
 
 
 def test_an_ignored_check_doesnt_block_the_approval(conn, auto_cfg, gh) -> None:
