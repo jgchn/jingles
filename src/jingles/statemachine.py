@@ -9,7 +9,9 @@ threads can't overwrite each other's update of the same PR row.
 A review of new code waits for green CI (4.3): instead of a run, the PR gets
 review_held_since, and each poll starts the reviewer once every check that counts passed
 on the head (or none showed up within NO_CHECKS_WAIT). Red CI and conflicts are the
-author's to act on, so nothing is posted meanwhile; a new push restarts the hold.
+author's to act on, so nothing is posted meanwhile; a new push restarts the hold. Runs
+GitHub holds for a maintainer's approval keep the hold until they are approved and pass
+(the CI approver, DESIGN.md 4.8): a held head has no checks, but it isn't a head without CI.
 
 It also decides the pings about my PRs (DESIGN.md 5.1), sent through notify: ready to
 merge (the latest review of the current head says READY, CI is green, and there is no
@@ -456,7 +458,10 @@ def _release_hold(
 
 def _ci_passed(cfg: Config, snap: PRSnapshot, held_since: datetime, now: datetime) -> bool:
     """The green-CI gate (4.3): every check that counts passed on the head, or it has gone
-    NO_CHECKS_WAIT without any checks since the hold began."""
+    NO_CHECKS_WAIT without any checks since the hold began. Never while runs on the head
+    wait for a maintainer's approval."""
+    if snap.held_runs:
+        return False
     if not snap.checks:
         return now - held_since >= NO_CHECKS_WAIT
     return checks_state(snap.checks, cfg.review.ignore_checks) in (None, "success")

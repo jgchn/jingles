@@ -11,6 +11,7 @@ from jingles import db, statemachine
 from jingles.config import Config
 from jingles.types import (
     CheckRun,
+    HeldRun,
     Outcome,
     PRActivity,
     PRSnapshot,
@@ -725,6 +726,19 @@ def test_a_head_without_checks_is_reviewed_after_five_minutes(conn, cfg, fake_la
     observe(conn, cfg, fake_launcher, snap, T2 + timedelta(minutes=4))
     assert len(fake_launcher.requests) == 1
     observe(conn, cfg, fake_launcher, snap, T2 + statemachine.NO_CHECKS_WAIT)
+    assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
+
+
+def test_runs_awaiting_approval_hold_the_review_until_they_pass(conn, cfg, fake_launcher) -> None:
+    """A held head has no checks, but it isn't a head without CI: the 5-minute rule for
+    repos without CI must not review it before its CI ran."""
+    _waiting(conn, cfg, fake_launcher)
+    snap = make_pr(head_sha=B, checks=(), held_runs=(HeldRun(9, "CI", ".github/workflows/ci.yml"),))
+    rec = observe(conn, cfg, fake_launcher, snap, T2)
+    assert rec.checks_state == "awaiting_approval"
+    observe(conn, cfg, fake_launcher, snap, T2 + timedelta(days=1))
+    assert len(fake_launcher.requests) == 1 and held(conn) == T2
+    observe(conn, cfg, fake_launcher, make_pr(head_sha=B, checks=GREEN), T2 + timedelta(days=1))
     assert kinds(fake_launcher)[1:] == [(RunKind.REVIEWER, Trigger.CI_FINISHED)]
 
 

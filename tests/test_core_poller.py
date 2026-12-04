@@ -11,6 +11,7 @@ from jingles.github import GitHubAuthError, GitHubError
 from jingles.types import (
     AlertKind,
     CheckRun,
+    HeldRun,
     PRActivity,
     PRState,
     RunKind,
@@ -97,6 +98,19 @@ def test_held_review_is_polled_until_ci_passes_and_ptal_gets_eyes(
     p.poll_once()
     assert [r.trigger for r in fake_launcher.requests] == [Trigger.CI_FINISHED]
     assert len(fake_github.reactions) == 1
+
+
+def test_held_runs_are_not_refetched_without_the_ci_approver(
+    clock, make_poller, fake_github
+) -> None:
+    held = (HeldRun(9, "CI", ".github/workflows/ci.yml"),)
+    fake_github.add_pr(make_pr(requested_reviewers=(), checks=(), held_runs=held))
+    p = make_poller()
+    p.poll_once()
+    assert get_calls(fake_github) == [f"get_pr {REPO}#1234"]
+    clock[0] = NOW + timedelta(minutes=1)
+    p.poll_once()
+    assert get_calls(fake_github) == []
 
 
 def test_pr_missing_from_open_list_is_refetched_and_done(

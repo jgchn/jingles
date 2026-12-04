@@ -1,7 +1,9 @@
 """Shared fixtures (owner: integrator). Owners add tests in their own test files."""
 
+import os
 import shutil
 import sqlite3
+import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -37,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 12, 2, 13, 0, tzinfo=UTC)
 OWNER = "jgchn"
 REPO = "inference-sim/inference-sim"
+ALICE = "alice@example.com"  # commit email of the default PR author
 
 
 @pytest.fixture
@@ -177,6 +180,10 @@ class FakeGitHub:
     dismissed: list[tuple[int, str]] = field(default_factory=list)  # (review id, message)
     reactions: list[tuple[str, int, str]] = field(default_factory=list)  # (kind, id, content)
     reaction_error: GitHubError | None = None
+    # The CI approver's reads and its one write: approving a held run starts it.
+    account_created: dict[str, datetime] = field(default_factory=dict)  # default: 2 years ago
+    approved_runs: list[tuple[str, int]] = field(default_factory=list)  # (repo, run id)
+    approve_error: GitHubError | None = None
 
     def add_pr(self, pr: PRSnapshot) -> PRSnapshot:
         self.prs[(pr.repo, pr.number)] = pr
@@ -326,6 +333,62 @@ class FakeGitHub:
     def reviewed_prs(self, repo: str, login: str) -> set[int]:
         self.calls.append(f"reviewed_prs {repo}")
         return set(self.reviewed.get(repo, set()))
+
+    def user_created_at(self, login: str) -> datetime:
+        return self.account_created.get(login, NOW - timedelta(days=730))
+
+    def approve_workflow_run(self, repo: str, run_id: int) -> None:
+        """Approve a held run: it leaves its PR's held_runs, as if it started."""
+        if self.approve_error:
+            raise self.approve_error
+        self.approved_runs.append((repo, run_id))
+        for key, pr in self.prs.items():
+            if key[0] == repo and any(r.id == run_id for r in pr.held_runs):
+                held = tuple(r for r in pr.held_runs if r.id != run_id)
+                self.prs[key] = replace(pr, held_runs=held)
+
+
+class Mirror:
+    """A non-bare repo at the mirror path: main, plus PR heads as refs/pull/<n>/head."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args: str, email: str = ALICE) -> str:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": email.split("@")[0],
+            "GIT_AUTHOR_EMAIL": email,
+            "GIT_COMMITTER_NAME": "ci",
+            "GIT_COMMITTER_EMAIL": "ci@example.com",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+        cmd = ["git", "-C", str(self.path), "-c", "commit.gpgsign=false", *args]
+        return subprocess.run(
+            cmd, check=True, capture_output=True, text=True, env=env
+        ).stdout.strip()
+
+    def commit(self, files: dict[str, str | None], message: str, email: str = ALICE) -> str:
+        for name, text in files.items():
+            path = self.path / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message, email=email)
+        return self.git("rev-parse", "HEAD")
+
+    def pull(self, number: int, files: dict[str, str | None], message: str = "Change") -> str:
+        """Commit files on a branch off main as alice, publish it as PR number's head."""
+        self.git("checkout", "-q", "-b", f"pr-{number}", "main")
+        sha = self.commit(files, message)
+        self.git("update-ref", f"refs/pull/{number}/head", sha)
+        self.git("checkout", "-q", "main")
+        return sha
 
 
 @dataclass

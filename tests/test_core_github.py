@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from jingles.github import API_URL, GitHubAuthError, GitHubClient, GitHubError
-from jingles.types import DraftComment, ReviewRequestEvent
+from jingles.types import DraftComment, HeldRun, ReviewRequestEvent
 
 REPO = "inference-sim/inference-sim"
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -235,6 +235,35 @@ _STALE_CHECKS = [
 _CI_RUNS = [_workflow_run(20, 1, 200), _workflow_run(10, 1, 100)]
 
 
+def test_get_pr_reads_pull_request_runs_awaiting_approval() -> None:
+    """Held runs are completed with conclusion action_required and have no check runs;
+    only the head's pull_request runs count, not comment-triggered ones."""
+    held = {**_workflow_run(30, 2, 300), "name": "CI", "path": ".github/workflows/ci.yml"}
+    held["status"], held["conclusion"] = "completed", "action_required"
+    comment = {**held, "id": 31, "workflow_id": 3, "event": "pull_request_review_comment"}
+    gh, _ = client(_checks_handler([], [held, comment]))
+    snap = gh.get_pr(REPO, 7)
+    assert snap.held_runs == (HeldRun(30, "CI", ".github/workflows/ci.yml"),)
+    assert snap.checks_state == "awaiting_approval"
+
+
+def test_get_pr_without_actions_read_has_no_held_runs() -> None:
+    gh, _ = client(_checks_handler([], None))
+    assert gh.get_pr(REPO, 7).held_runs == ()
+
+
+def test_approve_workflow_run_posts_to_the_run() -> None:
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path))
+        return httpx.Response(201)
+
+    gh, _ = client(handler)
+    gh.approve_workflow_run(REPO, 30)
+    assert seen == [("POST", f"/repos/{REPO}/actions/runs/30/approve")]
+
+
 def test_get_pr_ignores_superseded_runs_and_earlier_attempts() -> None:
     gh, _ = client(_checks_handler(_STALE_CHECKS, _CI_RUNS))
     snap = gh.get_pr(REPO, 7)
@@ -349,7 +378,7 @@ def test_dismiss_review_and_reactions_use_rest() -> None:
 
 def _thread(id: str, resolved: bool, comment_id: int, author: str = "jgchn") -> dict:
     review = {"author": {"login": author}, "body": "b"}
-    first = {"databaseId": comment_id, "pullRequestReview": review}
+    first = {"databaseId": comment_id, "body": f"c{comment_id}", "pullRequestReview": review}
     return {"id": id, "isResolved": resolved, "path": "a.go", "comments": {"nodes": [first]}}
 
 
@@ -379,9 +408,9 @@ def test_review_threads_pages_through_graphql_and_resolves() -> None:
 
     gh, _ = client(handler)
     threads = gh.review_threads(REPO, 7)
-    assert [(t.id, t.is_resolved, t.comment_id, t.review_author) for t in threads] == [
-        ("T1", False, 1, "jgchn"),
-        ("T2", True, 2, "bob"),
+    assert [(t.id, t.is_resolved, t.comment_id, t.review_author, t.body) for t in threads] == [
+        ("T1", False, 1, "jgchn", "c1"),
+        ("T2", True, 2, "bob", "c2"),
     ]
     assert [v["cursor"] for v in sent] == [None, "c1"]
     assert sent[0]["owner"] == REPO.split("/")[0] and sent[0]["number"] == 7

@@ -172,8 +172,11 @@ def sync_drafts(conn: sqlite3.Connection, github: GitHubAPI, repo: str, now: dat
 
 
 def reconcile_posting(conn: sqlite3.Connection, github: GitHubAPI, now: datetime) -> None:
-    """At startup, settle drafts a crash left in POSTING: auto ones by looking for their
-    marker, manual ones by releasing them (the retry adopts a pending review it made)."""
+    """At startup, release drafts a crash left HELD (db.release_held_drafts), and settle
+    those it left in POSTING: auto ones by looking for their marker, manual ones by
+    releasing them (the retry adopts a pending review it made)."""
+    if held := db.release_held_drafts(conn):
+        log.info("released %d held drafts", held)
     for draft in db.list_drafts(conn, DraftStatus.POSTING):
         run = db.get_run(conn, draft.run_id)
         if run and run.posting == "auto":
