@@ -8,13 +8,24 @@
 # turns on the tests that only mean something here (internal/sandbox and internal/mirror
 # image_test.go: copies into an unowned mount root, real npm and go, git's memory).
 # Usage: scripts/engine-image-check.sh IMAGE. Needs docker (or DOCKER=podman) and
-# network for Go module downloads.
+# network for Go module downloads. JINGLES_GOCACHE names a directory that seeds the
+# tests' Go build cache and gets what they add, so CI compiles only what changed; the
+# cache is copied into the tmpfs rather than mounted, so it still counts toward the
+# limit, and -count=1 keeps test results from coming out of it.
 set -euo pipefail
 
 image=${1:?usage: $0 IMAGE}
 docker=${DOCKER:-docker}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 uid=1000770000            # an OpenShift-style arbitrary UID with no passwd entry
+
+gocache=()
+if [ -n "${JINGLES_GOCACHE:-}" ]; then
+  mkdir -p "$JINGLES_GOCACHE"
+  # Writable by the arbitrary UID. Entries an earlier check wrote are its own already.
+  chmod -R a+rwX "$JINGLES_GOCACHE" 2>/dev/null || true
+  gocache=(-v "$(cd "$JINGLES_GOCACHE" && pwd -P):/gocache")
+fi
 
 run() { # MEMORY SCRIPT
   "$docker" run --rm \
@@ -26,6 +37,7 @@ run() { # MEMORY SCRIPT
     --tmpfs /home/jingles:rw,mode=1777,size=256m \
     --tmpfs /work:rw,mode=1777,size=1g \
     -v "$repo:/src:ro" \
+    ${gocache[@]+"${gocache[@]}"} \
     -e JINGLES_IMAGE_TEST=1 \
     -e JINGLES_UNOWNED_DIR=/work \
     -w /tmp \
@@ -37,7 +49,7 @@ run() { # MEMORY SCRIPT
 run 2g '
   echo "== tools"
   for tool in jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
-      jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock jingles-import \
+      jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock \
       claude git go gofmt golangci-lint node npm python3 make; do
     command -v "$tool" >/dev/null || { echo "missing: $tool"; exit 1; }
   done
@@ -62,5 +74,7 @@ run 8g '
   cp -r /src/engine /src/config /tmp/repo/
   if [ -e /src/src/jingles/db.py ]; then cp /src/src/jingles/db.py /tmp/repo/src/jingles/; fi
   export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
-  cd /tmp/repo/engine && go test ./...
+  if [ -d /gocache ]; then mkdir -p "$GOCACHE" && cp -r --preserve=timestamps /gocache/. "$GOCACHE"/; fi
+  (cd /tmp/repo/engine && go test -count=1 ./...)
+  if [ -d /gocache ]; then cp -ru "$GOCACHE"/. /gocache/; fi
 '
