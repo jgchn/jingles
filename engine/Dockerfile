@@ -69,7 +69,7 @@ RUN pip install --require-hashes -r /tmp/pip/requirements-repos.txt && rm -rf /t
 
 COPY --from=go /out/bin/ /usr/local/bin/
 RUN command -v jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
-        jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock jingles-import \
+        jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock \
     && ! python3 -c "import jingles" 2>/dev/null
 
 # Non-root user; any UID in group 0 can write HOME (run pods mount an emptyDir over it).

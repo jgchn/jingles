@@ -1,7 +1,6 @@
 # The Go controller: one process running the engine loop, api-proxy (8082, agent pods'
 # only way to GitHub), the sandbox API (8081), and /healthz (8080, no data) for the
-# kubelet. It alone holds the GitHub tokens. Same name and selector as the Python
-# Deployment it replaces at cutover.
+# kubelet. It alone holds the GitHub tokens.
 # One replica with Recreate: SQLite on the PVC and one active run per subject assume a
 # single writer, and an old pod stops before a new one starts.
 apiVersion: apps/v1

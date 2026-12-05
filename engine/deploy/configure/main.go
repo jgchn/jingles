@@ -1,6 +1,5 @@
 // Command configure renders engine/deploy/jingles.env into the kustomize overlays
-// under engine/deploy/generated/: the deploy, its verify Jobs, and the cutover
-// import. It runs client-side only: it never contacts the cluster, applies
+// under engine/deploy/generated/: the deploy and its verify Jobs. It runs client-side only: it never contacts the cluster, applies
 // nothing, and never prints a secret. Run it from engine/ (make engine-deploy-config).
 package main
 
@@ -31,7 +30,7 @@ func main() {
 	}
 	o := options{}
 	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else deploy/jingles.env)")
-	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, cutover/, and settings.yaml")
+	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, and settings.yaml")
 	flag.StringVar(&o.agents, "agents", "../config/agents", "the agent files, with grants/ in it")
 	flag.StringVar(&o.out, "out", "deploy/generated", "where the overlays go; emptied first")
 	flag.Parse()
