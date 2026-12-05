@@ -2,6 +2,12 @@ go 1.27
 
 use (
 	./adapterkit
+	./adapters/github
+	./adapters/jingles
+	./adapters/schedule
+	./adapters/slack
 	./engine
+	./engine/adaptertests
+	./engine/deploy/configure
 	./runtime
 )

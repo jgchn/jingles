@@ -21,7 +21,7 @@ jobs:
       - run: make test-agents
       - run: make lint
 
-  # Every Go module: adapterkit/ and the engine (engine/).
+  # Every Go module (the Makefile's GO_MODULES), and the boundaries between them.
   go:
     runs-on: ubuntu-latest
     steps:
@@ -31,7 +31,10 @@ jobs:
           go-version: "1.27.2"
           cache-dependency-path: |
             adapterkit/go.sum
+            adapters/*/go.sum
             engine/go.sum
+            engine/adaptertests/go.sum
+            engine/deploy/configure/go.sum
       - run: make go-fmt-check
       - run: make go-vet
       - run: make go-test

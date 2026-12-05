@@ -1,0 +1,236 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/adapters/github/client"
+)
+
+// Client is the GitHub reads a Source makes; *github.Client is one.
+type Client interface {
+	ListPRs(ctx context.Context, repo string) (*ghclient.Listing, error)
+	ListIssues(ctx context.Context, repo string) (*ghclient.Listing, error)
+	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*ghclient.Listing, error)
+	Snapshot(ctx context.Context, kind core.SubjectKind, ref ghclient.Ref, opts ghclient.SnapshotOptions) (core.Snapshot, error)
+	// Recheck makes the next listing report ref as changed again.
+	Recheck(kind core.SubjectKind, ref ghclient.Ref)
+}
+
+// Source is a GitHub connection's adapter.Source and adapter.Viewer.
+type Source struct {
+	client Client
+	origin string
+	set    Settings
+	clock  core.Clock
+
+	mu       sync.Mutex
+	teamErrs []error // team list refreshes that failed, reported by the next Poll
+}
+
+var (
+	_ adapter.Source = (*Source)(nil)
+	_ adapter.Viewer = (*Source)(nil)
+)
+
+// NewSource is connection c's Source reading through client; clock nil means the
+// system clock.
+func NewSource(client Client, c adapter.Connection, clock core.Clock) (*Source, error) {
+	set, err := SettingsOf(c)
+	if err != nil {
+		return nil, err
+	}
+	if clock == nil {
+		clock = core.SystemClock{}
+	}
+	return &Source{client: client, origin: c.Name, set: set, clock: clock}, nil
+}
+
+func (s *Source) teamsFailed(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.teamErrs = append(s.teamErrs, &adapter.Alert{Kind: "github", Err: err})
+}
+
+// Kinds is the pr and issue schemas.
+func (s *Source) Kinds() []adapter.KindSchema { return []adapter.KindSchema{PR, Issue} }
+
+// Poll lists each repo the watching agents' grants reach, and snapshots what
+// changed, what w.Refresh names, and the open PRs whose state moves without
+// updated_at. A repo that fails is reported and spares the others.
+func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
+	s.mu.Lock()
+	errs := s.teamErrs
+	s.teamErrs = nil
+	s.mu.Unlock()
+	agents := slices.Sorted(maps.Keys(w.Agents))
+	var out []adapter.Change
+	for _, repo := range s.repos(w, agents) {
+		refs, err := s.toSnapshot(ctx, w, repo)
+		if err != nil {
+			errs = append(errs, alert(fmt.Sprintf("Listing %s's %ss", repo, w.Kind), err))
+			continue
+		}
+		var reached []string
+		for _, a := range agents {
+			if slices.Contains(s.grantRepos(w.Agents[a]), repo) {
+				reached = append(reached, a)
+			}
+		}
+		if w.Listed != nil {
+			w.Listed(repo, reached)
+		}
+		for _, ref := range refs {
+			key := ghclient.Key(s.origin, w.Kind, ref.Repo, ref.Number)
+			snap, err := s.client.Snapshot(ctx, w.Kind, ref, ghclient.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
+			if err != nil {
+				// The listing counted the change as seen; look again next cycle.
+				s.client.Recheck(w.Kind, ref)
+				errs = append(errs, alert("Snapshotting "+key.String(), err))
+				continue
+			}
+			out = append(out, adapter.Change{Key: key, Old: w.Last[key], New: keepMergeable(snap, w.Last[key]), Agents: reached})
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// View leaves the agent's ignore_checks (a list of check names, as plain JSON
+// data) out of a PR's CI.
+func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot {
+	pr, ok := snap.(*ghclient.PR)
+	ignore, _ := policy.StringList(options, "ignore_checks")
+	if !ok || len(ignore) == 0 {
+		return snap
+	}
+	cp := *pr
+	cp.CI = ghclient.ComputeCI(pr.CI.Checks, pr.CI.HeldRuns, ignore)
+	return &cp
+}
+
+// grantRepos are the repos a grant reaches: its own, else the connection's.
+func (s *Source) grantRepos(g adapter.Grant) []string {
+	if len(g.Repos) > 0 {
+		return g.Repos
+	}
+	return s.set.Repos
+}
+
+// repos are the repos any watching agent's grant reaches, in agent order.
+func (s *Source) repos(w adapter.Watch, agents []string) []string {
+	var repos []string
+	for _, a := range agents {
+		for _, r := range s.grantRepos(w.Agents[a]) {
+			if !slices.Contains(repos, r) {
+				repos = append(repos, r)
+			}
+		}
+	}
+	return repos
+}
+
+// toSnapshot is what to snapshot in repo this cycle: what the listing says changed,
+// plus open subjects whose state moves without updated_at: those w.Refresh names,
+// those whose CI is still in flight, and mine, whose base can move into a
+// conflict (as today's poller fetches my PRs every cycle).
+func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]ghclient.Ref, error) {
+	var listing *ghclient.Listing
+	var err error
+	if w.Kind == core.KindPR {
+		listing, err = s.client.ListPRs(ctx, repo)
+	} else {
+		listing, err = s.client.ListIssues(ctx, repo)
+	}
+	if err != nil {
+		return nil, err
+	}
+	keys, err := s.alsoSnapshot(ctx, w, repo, listing)
+	if err != nil {
+		// The listings counted their changes as seen; look again next cycle.
+		for _, k := range keys {
+			s.client.Recheck(w.Kind, k)
+		}
+		return nil, err
+	}
+	return keys, nil
+}
+
+// alsoSnapshot adds to what the listing says changed the subjects toSnapshot
+// looks at without a change. On an error it returns what it gathered so far.
+func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string, listing *ghclient.Listing) ([]ghclient.Ref, error) {
+	keys := slices.Clone(listing.Changed)
+	add := func(k ghclient.Ref) {
+		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	// Recently closed subjects, for agents that watch them: what changed among
+	// them is snapshotted too.
+	if w.ClosedWithin > 0 {
+		closed, err := s.client.ListClosed(ctx, w.Kind, repo, s.clock.Now().Add(-w.ClosedWithin))
+		if err != nil {
+			return keys, err
+		}
+		for _, k := range closed.Changed {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	for _, k := range w.Refresh {
+		if ref := ghclient.RefOf(k); k.Origin == s.origin && k.Kind == w.Kind && ref.Repo == repo {
+			if slices.Contains(listing.Open, ref) {
+				add(ref)
+			} else {
+				// Not open now: the next listing reports it, closed or gone.
+				s.client.Recheck(w.Kind, ref)
+			}
+		}
+	}
+	// Sorted as the store lists them, so the order does not depend on the map.
+	for _, k := range slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) }) {
+		if pr, ok := w.Last[k].(*ghclient.PR); ok && pr.Repo == repo {
+			moving := pr.CI.State == ghclient.CIPending || pr.CI.State == ghclient.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
+			if moving || strings.EqualFold(pr.Author, s.set.Owner) {
+				add(pr.Ref())
+			}
+		}
+	}
+	return keys, nil
+}
+
+// keepMergeable keeps a PR's last known mergeable while GitHub recomputes it
+// (UNKNOWN) on the same head, as today: a conflict that flickers through UNKNOWN
+// is one conflict, not two. A new head starts unknown.
+func keepMergeable(snap, prev core.Snapshot) core.Snapshot {
+	pr, ok := snap.(*ghclient.PR)
+	if !ok || pr.Mergeable != "UNKNOWN" {
+		return snap
+	}
+	old, ok := prev.(*ghclient.PR)
+	if !ok || old.HeadSHA != pr.HeadSHA || old.Mergeable == "UNKNOWN" || old.Mergeable == "" {
+		return snap
+	}
+	cp := *pr
+	cp.Mergeable = old.Mergeable
+	return &cp
+}
+
+// alert is a failed read as the core alerts it: github_auth when a token lacks a
+// permission, which a person must fix, apart from passing failures.
+func alert(what string, err error) error {
+	kind := "github"
+	if ghclient.IsForbidden(err) {
+		kind = "github_auth"
+	}
+	return &adapter.Alert{Kind: kind, Err: fmt.Errorf("%s failed: %w", what, err)}
+}

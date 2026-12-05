@@ -15,7 +15,7 @@ import (
 // fake is the adapter the engine's own tests run on: a Source of items and
 // nothing else (no Workspace, end actions, or baseline), so they exercise the
 // generic rules without any real adapter. The GitHub scenarios run through the
-// GitHub adapter in adapter/github/enginetest.
+// GitHub adapter in engine/adaptertests/enginetest.
 const fake = "fake"
 
 // fakeInfo is the fake adapter, which the harness opens with its own source.

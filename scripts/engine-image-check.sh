@@ -6,7 +6,7 @@
 # script agents, under the controller's limit; then the image-only tests, under a sandbox
 # pod's limit, since tmpfs counts toward it and Go's caches live there. Those are the
 # packages whose tests JINGLES_IMAGE_TEST turns on, the ones that only mean something here
-# (internal/sandbox and internal/adapter/github/mirror image_test.go: copies into an
+# (engine's internal/sandbox and adapters/github's mirror image_test.go: copies into an
 # unowned mount root, real npm and go, git's memory); ci.yml runs the whole suite. A
 # package that gates a test on JINGLES_IMAGE_TEST joins the list below.
 # Usage: scripts/engine-image-check.sh IMAGE. Needs docker (or DOCKER=podman) and
@@ -73,9 +73,10 @@ run 8g '
   # A copy this UID owns: git refuses to work in a checkout another user owns, which
   # the cluster never asks of it.
   mkdir -p /tmp/repo
-  cp -r /src/adapterkit /src/engine /src/config /tmp/repo/
+  cp -r /src/adapterkit /src/adapters /src/engine /src/config /tmp/repo/
   export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
   if [ -d /gocache ]; then mkdir -p "$GOCACHE" && cp -r --preserve=timestamps /gocache/. "$GOCACHE"/; fi
-  (cd /tmp/repo/engine && go test -count=1 ./internal/sandbox/... ./internal/adapter/github/mirror/...)
+  (cd /tmp/repo/engine && go test -count=1 ./internal/sandbox/...)
+  (cd /tmp/repo/adapters/github && go test -count=1 ./mirror/...)
   if [ -d /gocache ]; then cp -ru "$GOCACHE"/. /gocache/; fi
 '

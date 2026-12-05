@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check \
+.PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check go-deps-check \
 	engine-deploy-config engine-image engine-image-check runtime-image runtime-image-check
 
 venv: $(STAMP)
@@ -29,24 +29,34 @@ fmt: venv
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
 
-# Every Go module: adapterkit/, what the engine and adapters share, the engine in
-# engine/, and the adapter runtime's supervisor in runtime/. Each is checked against its
-# own go.mod (GOWORK=off), as its image builds it; the root go.work is for editors.
-GO_MODULES := adapterkit engine runtime
+# Every Go module: adapterkit/, what the engine and adapters share; each adapter in
+# adapters/; the engine in engine/, with its tests that run adapters (engine/adaptertests)
+# and the renderer, which checks config.yaml with every adapter (engine/deploy/configure);
+# and the adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
+# (GOWORK=off), as its image builds it; the root go.work is for editors.
+GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
+	engine engine/adaptertests engine/deploy/configure runtime
 
-go-test:
+# go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an
+# adapter imports only adapterkit, and the engine's binaries link no adapter.
+go-test: go-deps-check
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go test ./...); done
 
 go-vet:
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go vet ./...); done
 
+go-deps-check:
+	scripts/go-deps-check.sh
+
 go-fmt-check:
 	@out="$$(gofmt -l $(GO_MODULES))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
-# applies nothing). engine/deploy/README.md says what to apply when.
+# applies nothing). engine/deploy/README.md says what to apply when. The renderer is its
+# own module, which links every adapter to check config.yaml, so the engine links none.
 engine-deploy-config:
-	cd engine && go run ./deploy/configure
+	cd engine/deploy/configure && GOWORK=off go build -o ../../configure .
+	cd engine && ./configure
 
 # Build the Go engine's image for this machine, and check it as the cluster runs pods.
 # DOCKER=podman to use podman. CI builds and checks it for linux/amd64 (image.yml).
