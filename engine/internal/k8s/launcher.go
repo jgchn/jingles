@@ -24,6 +24,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
@@ -100,8 +101,9 @@ func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	}
 	if spec.Checkout != core.CheckoutNone {
 		// The engine syncs the mirror before launching; without it the pod has no code.
-		if _, err := os.Stat(filepath.Join(mirror.Dir(dataDir, spec.Run.Subject.Repo), "HEAD")); err != nil {
-			return fmt.Errorf("run %d: mirror of %s is missing: %w", spec.Run.ID, spec.Run.Subject.Repo, err)
+		repo := github.RefOf(spec.Run.Subject).Repo
+		if _, err := os.Stat(filepath.Join(mirror.Dir(dataDir, repo), "HEAD")); err != nil {
+			return fmt.Errorf("run %d: mirror of %s is missing: %w", spec.Run.ID, repo, err)
 		}
 	}
 
@@ -309,9 +311,10 @@ const maxName = 63
 
 var nonAlnumRE = regexp.MustCompile(`[^a-z0-9]+`)
 
-// JobName is a DNS-1123 name like jingles-pr-reviewer-inference-sim-1234-ab12cd3-17
-// (at most 63 characters). A subject without a head (an issue) has "tip". Only the
-// agent and repo part is shortened, so the name stays unique per run.
+// JobName is a DNS-1123 name like jingles-pr-reviewer-blis-1234-ab12cd3-17 (at
+// most 63 characters): the agent, the last part of the subject's id, its version,
+// and the run. A subject without a version (an issue) has "tip". Only the agent
+// and subject part is shortened, so the name stays unique per run.
 func JobName(run core.Run) string {
 	head := strings.ToLower(run.Version)
 	if len(head) > 7 {
@@ -320,9 +323,9 @@ func JobName(run core.Run) string {
 	if head == "" || nonAlnumRE.MatchString(head) {
 		head = "tip"
 	}
-	suffix := fmt.Sprintf("-%d-%s-%d", run.Subject.Number, head, run.ID)
-	_, repo, _ := strings.Cut(run.Subject.Repo, "/")
-	middle := strings.Trim(nonAlnumRE.ReplaceAllString(strings.ToLower(run.Agent+"-"+repo), "-"), "-")
+	suffix := fmt.Sprintf("-%s-%d", head, run.ID)
+	id := run.Subject.ID[strings.LastIndexByte(run.Subject.ID, '/')+1:]
+	middle := strings.Trim(nonAlnumRE.ReplaceAllString(strings.ToLower(run.Agent+"-"+id), "-"), "-")
 	const prefix = "jingles-"
 	if room := maxName - len(prefix) - len(suffix); len(middle) > room {
 		middle = strings.TrimRight(middle[:max(room, 0)], "-")
@@ -375,7 +378,7 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	}
 	paths := map[string]bool{runDir: false} // PVC path to read-only
 	if spec.Checkout != core.CheckoutNone {
-		m := mirror.Dir(c.DataDir, run.Subject.Repo)
+		m := mirror.Dir(c.DataDir, github.RefOf(run.Subject).Repo)
 		paths[m] = true
 		env[EnvMirror] = m
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Every claude CLI flag lives here (verified against Claude Code 2.1.x).
@@ -100,10 +101,11 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		r.AgentsDir = DefaultAgentsDir
 	}
 	if r.WorktreeDir == "" {
-		r.WorktreeDir = WorktreeDir(cfg.Cluster.DataDir, r.Context.Subject.Repo, r.Context.Subject.Number)
+		ref := github.RefOf(r.Context.Subject)
+		r.WorktreeDir = WorktreeDir(cfg.Cluster.DataDir, ref.Repo, ref.Number)
 	}
 	if r.Mirror == "" {
-		r.Mirror = MirrorDir(cfg.Cluster.DataDir, r.Context.Subject.Repo)
+		r.Mirror = MirrorDir(cfg.Cluster.DataDir, github.RefOf(r.Context.Subject).Repo)
 	}
 	if r.Home == "" {
 		r.Home = "/tmp"
@@ -208,8 +210,8 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 	if a.Checkout != core.CheckoutNone {
 		wt := Worktree{
 			Mirror: r.Mirror,
-			Dir:    r.WorktreeDir, Kind: r.Context.Kind, Number: r.Context.Subject.Number,
-			Requested: r.Context.HeadSHA,
+			Dir:    r.WorktreeDir, Kind: r.Context.Kind, Number: github.RefOf(r.Context.Subject).Number,
+			Requested: r.Context.Version,
 		}
 		var name, email string
 		if a.Checkout == core.CheckoutWrite {
@@ -241,13 +243,13 @@ func ChildEnv(base []string, set map[string]string) []string {
 	return out
 }
 
-// SubjectURL is the subject's page on GitHub.
-func SubjectURL(kind core.SubjectKind, s core.SubjectKey) string {
-	page := "pull"
-	if kind == core.KindIssue {
-		page = "issues"
+// SubjectURL is where a person looks at the run's subject, or its key when it
+// has no page.
+func SubjectURL(c core.RunContext) string {
+	if c.URL != "" {
+		return c.URL
 	}
-	return fmt.Sprintf("https://github.com/%s/%s/%d", s.Repo, page, s.Number)
+	return c.Subject.String()
 }
 
 // PromptValues are the $NAMEs cluster-prompt.md may use. env holds the paths the
@@ -257,10 +259,10 @@ func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[s
 	v := map[string]string{
 		"JINGLES_AGENT":        a.Name,
 		"JINGLES_SUBJECT":      c.Subject.String(),
-		"JINGLES_SUBJECT_URL":  SubjectURL(c.Kind, c.Subject),
+		"JINGLES_SUBJECT_URL":  SubjectURL(c),
 		"JINGLES_KIND":         string(c.Kind),
 		"JINGLES_TRIGGER":      c.Trigger,
-		"JINGLES_HEAD_SHA":     c.HeadSHA,
+		"JINGLES_VERSION":      c.Version,
 		"JINGLES_LAST_VERSION": c.LastVersion,
 		"JINGLES_POSTING":      c.Posting,
 		"JINGLES_GRANT":        c.Grant,
@@ -311,7 +313,7 @@ func (r *AgentRun) runClaude(ctx context.Context, set *agentfile.Set, a *agentfi
 		return core.RunResult{}, err
 	}
 	prompt := RenderPrompt(set.Files[agentfile.ClusterPrompt], r.PromptValues(a, env))
-	task := fmt.Sprintf("Handle %s (trigger: %s)", SubjectURL(r.Context.Kind, r.Context.Subject), r.Context.Trigger)
+	task := fmt.Sprintf("Handle %s (trigger: %s)", SubjectURL(r.Context), r.Context.Trigger)
 	argv := ClaudeArgv(r.Claude, a, task, settingsPath, prompt)
 
 	// The transcript holds subject content, so it goes only to the run dir, never

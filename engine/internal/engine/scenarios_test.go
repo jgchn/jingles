@@ -17,7 +17,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
-var codecovRed = core.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
+var codecovRed = github.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
 
 func managed(posting string) func(*string, map[string]string) {
 	return func(cfg *string, _ map[string]string) {
@@ -212,7 +212,7 @@ func TestScenarios(t *testing.T) {
 				h.wantRuns(2, "reviewer/first_request/running/a")
 				h.finish(2, "CONTINUE", "")
 				// GitHub dropped me from the pending reviewers; requested_ever stays.
-				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *core.PR) { p.RequestedNow = false }))
+				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *github.PR) { p.RequestedNow = false }))
 				h.step()
 				h.wantRuns(2, "reviewer/first_request/succeeded/a")
 				// A re-request does not wait for CI.
@@ -508,7 +508,7 @@ func TestScenarios(t *testing.T) {
 				h.st.PutSubject(h.ctx, pr(1, mine, checks(green)), t0)
 				h.st.PutSubject(h.ctx, pr(3, checks(green)), t0)
 				mk := func(n int, s core.RunStatus) *core.Run {
-					r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key(n), Trigger: "first_sight",
+					r := &core.Run{Agent: "pr-reviewer", Subject: key(n), Trigger: "first_sight",
 						Version: shaA, Status: s, AgentsConfigMap: "agents-1", CreatedAt: t0, StartedAt: t0}
 					if err := h.st.CreateRun(h.ctx, r); err != nil {
 						t.Fatal(err)
@@ -551,7 +551,7 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.finish(1, "READY", "")
 				// A draft toggle reviews the same head again: no second ping.
-				h.gh.set(pr(1, mine, checks(green), func(p *core.PR) { p.Draft = true }))
+				h.gh.set(pr(1, mine, checks(green), func(p *github.PR) { p.Draft = true }))
 				h.step()
 				h.finish(1, "READY", "")
 				if got := h.pings.kinds(); !slices.Equal(got, []string{"ready"}) {
@@ -772,7 +772,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(2, checks(green)))
 				h.step()
 				h.wantRuns(2, "reviewer/first_sight/running/a")
-				if !slices.Contains(h.gh.rechecks, key(1)) || !slices.Contains(h.alerts.kinds(), "github") {
+				if !slices.Contains(h.gh.rechecks, github.RefOf(key(1))) || !slices.Contains(h.alerts.kinds(), "github") {
 					t.Errorf("rechecks %v, alerts %q", h.gh.rechecks, h.alerts.kinds())
 				}
 				delete(h.gh.snapErr, 1)
@@ -787,7 +787,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.setIssue(issue(5))
 				h.step()
 				h.wantRuns(5)
-				if !slices.Contains(h.gh.rechecks, key(5)) {
+				if !slices.Contains(h.gh.rechecks, github.RefOf(key(5))) {
 					t.Errorf("rechecks = %v", h.gh.rechecks)
 				}
 				h.gh.closedErr = nil
@@ -807,8 +807,8 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "DONE", "")
 				h.gh.set(pr(1, mine, checks(green), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "CONFLICTING" {
-					t.Errorf("mergeable = %q, want the last known value", s.(*core.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "CONFLICTING" {
+					t.Errorf("mergeable = %q, want the last known value", s.(*github.PR).Mergeable)
 				}
 				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
 				h.step()
@@ -816,8 +816,8 @@ func TestScenarios(t *testing.T) {
 				// A new head starts unknown.
 				h.gh.set(pr(1, mine, head(shaB), checks(pending), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "UNKNOWN" {
-					t.Errorf("mergeable on a new head = %q", s.(*core.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "UNKNOWN" {
+					t.Errorf("mergeable on a new head = %q", s.(*github.PR).Mergeable)
 				}
 			},
 		},
@@ -878,7 +878,7 @@ func TestScenarios(t *testing.T) {
 					t.Fatal(err)
 				}
 				json.Unmarshal(b, &rc)
-				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.HeadSHA != shaA || rc.Posting != "auto" ||
+				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.Version != shaA || rc.Posting != "auto" ||
 					!strings.Contains(rc.Grant, "pr.review (at most 1 per run)") || len(rc.Earlier) != 1 || rc.Earlier[0].RunID != first.ID {
 					t.Errorf("run context = %+v", rc)
 				}

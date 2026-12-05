@@ -86,17 +86,18 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 			}
 		}
 		opts := github.SnapshotOptions{IncludeTeams: cfg.Review.IncludeTeamRequests}
-		for _, key := range keys {
-			snap, err := e.d.GitHub.Snapshot(ctx, kind, key, opts)
+		for _, ref := range keys {
+			key := github.Key(agentfile.ConnGitHub, kind, ref.Repo, ref.Number)
+			snap, err := e.d.GitHub.Snapshot(ctx, kind, ref, opts)
 			if err != nil {
 				// The listing counted the change as seen; look again next cycle.
-				e.d.GitHub.Recheck(kind, key)
+				e.d.GitHub.Recheck(kind, ref)
 				e.githubAlert(ctx, "Snapshotting "+key.String(), err)
 				continue
 			}
 			snap = e.keepMergeable(ctx, snap)
 			if err := e.d.Store.PutSubject(ctx, snap, e.now()); err != nil {
-				e.d.GitHub.Recheck(kind, key)
+				e.d.GitHub.Recheck(kind, ref)
 				e.d.Log.Error("storing a snapshot", "subject", key, "err", err)
 				continue
 			}
@@ -105,7 +106,7 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 					continue
 				}
 				if err := e.evaluate(ctx, cfg, p, a, snap); err != nil {
-					e.d.GitHub.Recheck(kind, key)
+					e.d.GitHub.Recheck(kind, ref)
 					if !errors.Is(err, errGate) {
 						e.d.Log.Error("evaluating", "agent", a.Name, "subject", key, "err", err)
 					}
@@ -119,7 +120,7 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 // plus open subjects whose state moves without updated_at: those an agent holds a
 // run for, those whose CI is still in flight, and mine, whose base can move into a
 // conflict (as today's poller fetches my PRs every cycle).
-func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent) ([]core.SubjectKey, error) {
+func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent) ([]github.Ref, error) {
 	var listing *github.Listing
 	var err error
 	if kind == core.KindPR {
@@ -143,9 +144,9 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 
 // alsoSnapshot adds to what the listing says changed the subjects toSnapshot
 // looks at without a change. On an error it returns what it gathered so far.
-func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent, listing *github.Listing) ([]core.SubjectKey, error) {
+func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent, listing *github.Listing) ([]github.Ref, error) {
 	keys := slices.Clone(listing.Changed)
-	add := func(k core.SubjectKey) {
+	add := func(k github.Ref) {
 		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
@@ -169,18 +170,20 @@ func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core
 			return keys, err
 		}
 		for _, k := range held {
-			add(k)
+			if ref := github.RefOf(k); k.Kind == kind && ref.Repo == repo {
+				add(ref)
+			}
 		}
 	}
-	stored, err := e.d.Store.RepoSnapshots(ctx, repo, kind)
+	stored, err := e.d.Store.OpenSnapshots(ctx, agentfile.ConnGitHub, kind)
 	if err != nil {
 		return keys, err
 	}
 	for _, s := range stored {
-		if pr, ok := s.(*core.PR); ok {
-			moving := pr.CI.State == core.CIPending || pr.CI.State == core.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
+		if pr, ok := s.(*github.PR); ok && pr.Repo == repo {
+			moving := pr.CI.State == github.CIPending || pr.CI.State == github.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
 			if moving || cfg.IsMine(pr.Author) {
-				add(s.Key())
+				add(pr.Ref())
 			}
 		}
 	}
@@ -191,12 +194,12 @@ func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core
 // (UNKNOWN) on the same head, as today: a conflict that flickers through UNKNOWN
 // is one conflict, not two. A new head starts unknown.
 func (e *Engine) keepMergeable(ctx context.Context, snap core.Snapshot) core.Snapshot {
-	pr, ok := snap.(*core.PR)
+	pr, ok := snap.(*github.PR)
 	if !ok || pr.Mergeable != "UNKNOWN" {
 		return snap
 	}
 	prev, err := e.d.Store.GetSubject(ctx, pr.Key())
-	old, ok := prev.(*core.PR)
+	old, ok := prev.(*github.PR)
 	if err != nil || !ok || old.HeadSHA != pr.HeadSHA || old.Mergeable == "UNKNOWN" || old.Mergeable == "" {
 		return snap
 	}
@@ -233,7 +236,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
-		if inGrant && snap.Kind() == core.KindPR {
+		if inGrant && snap.Key().Kind == core.KindPR {
 			st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
 		}
 	}
@@ -274,7 +277,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		// PR that comes into scope) gets the first sight it never had inside it,
 		// unless a transition trigger already says why it entered.
 		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
-			if snap.Kind() == core.KindPR && st.LastVersion == "" {
+			if snap.Key().Kind == core.KindPR && st.LastVersion == "" {
 				st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
 				vars = e.watchVars(ctx, cfg, old, cur, st)
 			}
@@ -395,7 +398,7 @@ func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur map[str
 	if prev, _ := old["version"].(string); head == "" || head == prev {
 		return false, nil
 	}
-	ours, err := e.d.Store.PushedBy(ctx, key, head)
+	ours, err := e.d.Store.Produced(ctx, key, head)
 	return !ours, err
 }
 
@@ -412,7 +415,7 @@ func (e *Engine) busy(ctx context.Context, key core.SubjectKey) (bool, error) {
 // first sight (a restart with an empty database, or the cutover) it stands in for
 // last_version, so a head the agent already reviewed is not reviewed again.
 func (e *Engine) lastMarkedHead(ctx context.Context, agent string, key core.SubjectKey) string {
-	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
+	reviews, err := e.d.GitHub.MarkedReviews(ctx, github.RefOf(key))
 	if err != nil {
 		e.d.Log.Warn("reading marked reviews at first sight", "subject", key, "err", err)
 		return ""
@@ -452,7 +455,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if !timeField(snap.CEL(), "activity_at").After(since) {
 		return // nothing new from a person: no read needed
 	}
-	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", key.Repo, key.Number,
+	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", github.RefOf(key).Repo, github.RefOf(key).Number,
 		url.QueryEscape(since.UTC().Format(time.RFC3339)))
 	resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
 	if err != nil || resp.Status != http.StatusOK {
@@ -472,7 +475,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 		}
 		body, _ := json.Marshal(map[string]string{"content": a.Hold.Ack.Reaction})
 		resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPost, Body: body,
-			Path: fmt.Sprintf("/repos/%s/issues/comments/%d/reactions", key.Repo, c.ID)})
+			Path: fmt.Sprintf("/repos/%s/issues/comments/%d/reactions", github.RefOf(key).Repo, c.ID)})
 		if err != nil || resp.Status/100 != 2 {
 			e.d.Log.Warn("hold.ack reaction", "subject", key, "comment", c.ID, "err", err)
 			continue

@@ -23,6 +23,9 @@ import (
 
 const (
 	DefaultBaseURL = "https://api.github.com"
+	// DefaultOrigin is the connection a deploy had before connections, which
+	// existing subject keys name.
+	DefaultOrigin = "github"
 	// DefaultMaxWait: a longer rate-limit wait fails the call; the next cycle retries.
 	DefaultMaxWait = 15 * time.Minute
 
@@ -55,7 +58,10 @@ func TokensFromEnv() Tokens {
 
 // Options configure a Client. Only Owner is required.
 type Options struct {
-	Owner   string // my login: whose marked comments are Jingles' and whose requests count
+	Owner string // my login: whose marked comments are Jingles' and whose requests count
+	// Origin is the connection the client reads for, which its snapshots' keys
+	// name; default DefaultOrigin.
+	Origin  string
 	Tokens  Tokens
 	BaseURL string       // default DefaultBaseURL; tests point it at httptest
 	HTTP    *http.Client // default one with a 30s timeout
@@ -78,6 +84,7 @@ type Options struct {
 // for concurrent use.
 type Client struct {
 	owner     string
+	origin    string
 	tokens    Tokens
 	base      string
 	http      *http.Client
@@ -106,6 +113,7 @@ func New(o Options) (*Client, error) {
 	}
 	c := &Client{
 		owner:     o.Owner,
+		origin:    o.Origin,
 		tokens:    o.Tokens,
 		base:      strings.TrimRight(o.BaseURL, "/"),
 		clock:     o.Clock,
@@ -119,6 +127,9 @@ func New(o Options) (*Client, error) {
 	}
 	if c.base == "" {
 		c.base = DefaultBaseURL
+	}
+	if c.origin == "" {
+		c.origin = DefaultOrigin
 	}
 	if !strings.HasPrefix(c.base, "http://") && !strings.HasPrefix(c.base, "https://") {
 		return nil, fmt.Errorf("github: base URL %q is not http(s)", o.BaseURL)

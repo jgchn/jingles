@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // withScripts adds the shipped script agents to the harness's agent files.
@@ -74,7 +75,7 @@ func TestAPingThatFailsDoesNotStopTheOthers(t *testing.T) {
 	h.finish(1, "REJECT", "duplicate")
 	h.finish(2, "REJECT", "duplicate")
 	h.step()
-	if len(sink.sent) != 1 || sink.sent[0].Subject.Number != 2 {
+	if len(sink.sent) != 1 || github.RefOf(*sink.sent[0].Subject).Number != 2 {
 		t.Errorf("sent = %+v", sink.sent)
 	}
 	if pending, _ := h.st.PendingPings(h.ctx); len(pending) != 0 {
@@ -89,7 +90,7 @@ type failingFor struct {
 }
 
 func (f *failingFor) Send(_ context.Context, a core.Alert) error {
-	if a.Subject != nil && a.Subject.Number == f.n {
+	if a.Subject != nil && github.RefOf(*a.Subject).Number == f.n {
 		return errors.New("the sink is down")
 	}
 	f.sent = append(f.sent, a)

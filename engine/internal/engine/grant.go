@@ -72,8 +72,8 @@ func RenderGrant(cfg *config.Config, agent string) string {
 // SnapshotSource is the live snapshot reads api-proxy falls back to;
 // *github.Client is one.
 type SnapshotSource interface {
-	Snapshot(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error)
-	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error)
+	Snapshot(ctx context.Context, kind core.SubjectKind, ref github.Ref, opts github.SnapshotOptions) (core.Snapshot, error)
+	CI(ctx context.Context, ref github.Ref, ignoreChecks []string) (github.CI, error)
 }
 
 // Snapshots implements proxy.Snapshots: the subject as the watch last stored it,
@@ -89,17 +89,17 @@ var _ proxy.Snapshots = (*Snapshots)(nil)
 
 func (s *Snapshots) Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error) {
 	snap, err := s.Store.GetSubject(ctx, key)
-	if err == nil && snap.Kind() == kind {
+	if err == nil && snap.Key().Kind == kind {
 		return snap, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	return s.GitHub.Snapshot(ctx, kind, key, github.SnapshotOptions{IncludeTeams: s.Config().Review.IncludeTeamRequests})
+	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: s.Config().Review.IncludeTeamRequests})
 }
 
-func (s *Snapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error) {
-	return s.GitHub.CI(ctx, key, ignoreChecks)
+func (s *Snapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error) {
+	return s.GitHub.CI(ctx, github.RefOf(key), ignoreChecks)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

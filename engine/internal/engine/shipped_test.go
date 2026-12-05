@@ -5,17 +5,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Scenarios for what the shipped agent files declare beyond the PR loop: the
 // reviewer's last_end rule, the issue agents, and paused: in config.
 
-type issueOpt func(*core.Issue)
+type issueOpt func(*github.Issue)
 
 // issue is frank's open issue #n, unowned, with no comments of Jingles'.
-func issue(n int, opts ...issueOpt) *core.Issue {
-	is := &core.Issue{Repo: repo, Number: n, Title: "Crash on start", Author: "frank", State: "open",
+func issue(n int, opts ...issueOpt) *github.Issue {
+	is := &github.Issue{Origin: "github", Repo: repo, Number: n, Title: "Crash on start", Author: "frank", State: "open",
 		BodyHash: "body-1", CreatedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour)}
 	for _, o := range opts {
 		o(is)
@@ -23,20 +23,20 @@ func issue(n int, opts ...issueOpt) *core.Issue {
 	return is
 }
 
-func assigned(logins ...string) issueOpt { return func(is *core.Issue) { is.Assignees = logins } }
-func body(hash string) issueOpt          { return func(is *core.Issue) { is.BodyHash = hash } }
-func closed(is *core.Issue)              { is.State = "closed" }
+func assigned(logins ...string) issueOpt { return func(is *github.Issue) { is.Assignees = logins } }
+func body(hash string) issueOpt          { return func(is *github.Issue) { is.BodyHash = hash } }
+func closed(is *github.Issue)            { is.State = "closed" }
 
 // closedBy is the issue closed by login at at.
 func closedBy(login string, at time.Time) issueOpt {
-	return func(is *core.Issue) { is.State, is.ClosedBy, is.ClosedAt = "closed", login, at }
+	return func(is *github.Issue) { is.State, is.ClosedBy, is.ClosedAt = "closed", login, at }
 }
-func commentAt(at time.Time) issueOpt { return func(is *core.Issue) { is.HumanActivityAt = at } }
+func commentAt(at time.Time) issueOpt { return func(is *github.Issue) { is.HumanActivityAt = at } }
 
 // asked is the issue reviewer's ask of erin at at, with reactions.
 func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
-	return func(is *core.Issue) {
-		is.Asks = map[string]core.Ask{"issue-reviewer": {CommentID: id, Mentions: []string{"erin"}, CreatedAt: at, Reactions: reactions}}
+	return func(is *github.Issue) {
+		is.Asks = map[string]github.Ask{"issue-reviewer": {CommentID: id, Mentions: []string{"erin"}, CreatedAt: at, Reactions: reactions}}
 	}
 }
 
@@ -191,14 +191,14 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.gh.setIssue(issue(120))
 				h.step()
 				h.at(time.Hour)
-				h.gh.setIssue(issue(122, func(is *core.Issue) { is.CreatedAt = h.clock.Now() }))
+				h.gh.setIssue(issue(122, func(is *github.Issue) { is.CreatedAt = h.clock.Now() }))
 				h.step()
 				h.wantRuns(120)
 				h.wantRuns(122, "issue-reviewer/first_sight/running/-")
 				// A restart keeps when the agent first watched the repo.
 				h.e = New(h.deps)
 				h.gh.listed = map[int]int{}
-				h.gh.setIssue(issue(123, func(is *core.Issue) { is.CreatedAt = t0.Add(-time.Minute) }))
+				h.gh.setIssue(issue(123, func(is *github.Issue) { is.CreatedAt = t0.Add(-time.Minute) }))
 				h.step()
 				h.wantRuns(123)
 			},
@@ -214,11 +214,11 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.gh.setIssue(issue(120))
 				h.step()
 				h.at(time.Hour)
-				h.gh.setIssue(issue(124, func(is *core.Issue) { is.CreatedAt, is.Labels = h.clock.Now(), []string{"wontfix"} }))
+				h.gh.setIssue(issue(124, func(is *github.Issue) { is.CreatedAt, is.Labels = h.clock.Now(), []string{"wontfix"} }))
 				h.step()
 				h.wantRuns(124)
 				created := h.clock.Now()
-				h.gh.setIssue(issue(124, func(is *core.Issue) { is.CreatedAt, is.UpdatedAt = created, h.clock.Now() }))
+				h.gh.setIssue(issue(124, func(is *github.Issue) { is.CreatedAt, is.UpdatedAt = created, h.clock.Now() }))
 				h.step()
 				h.wantRuns(124, "issue-reviewer/first_sight/running/-")
 			},

@@ -48,7 +48,7 @@ func (e *Engine) queue(ctx context.Context, cfg *config.Config, p pinned, a *age
 		}
 	}
 	r := &core.Run{
-		Agent: a.Name, Kind: snap.Kind(), Subject: key, Trigger: trigger, Version: snap.Version(),
+		Agent: a.Name, Subject: key, Trigger: trigger, Version: snap.Version(),
 		Status: core.RunQueued, AgentsConfigMap: p.name, CreatedAt: e.now(),
 	}
 	if err := e.d.Store.CreateRun(ctx, r); err != nil {
@@ -166,7 +166,8 @@ func agentOf(run *core.Run) string {
 	return run.Agent
 }
 
-// pushedHead is the commit a run's last landed push left at the branch tip, or "".
+// pushedHead is the version the run's last landed call that made one left (a
+// push's commit), or "".
 func (e *Engine) pushedHead(ctx context.Context, run *core.Run) (string, error) {
 	if !run.Pushed {
 		return "", nil
@@ -176,8 +177,8 @@ func (e *Engine) pushedHead(ctx context.Context, run *core.Run) (string, error) 
 		return "", err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {
-		if en := entries[i]; en.Path == core.ProxyPushPath && en.Outcome == core.AuditOK && en.ResponseID != "" {
-			return en.ResponseID, nil
+		if en := entries[i]; en.Outcome == core.AuditOK && en.Version != "" {
+			return en.Version, nil
 		}
 	}
 	return "", nil

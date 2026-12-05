@@ -145,13 +145,13 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	if kind == core.KindIssue {
 		agent = "issue-implementer"
 	}
-	s.run = &core.Run{Agent: agent, Kind: kind, Subject: core.SubjectKey{Repo: repo, Number: 7}, Trigger: "next",
+	s.run = &core.Run{Agent: agent, Subject: github.Key("github", kind, repo, 7), Trigger: "next",
 		Version: start, Status: core.RunRunning, CreatedAt: time.Now()}
 	if err := s.st.CreateRun(ctx, s.run); err != nil {
 		t.Fatal(err)
 	}
 	s.p = &Pusher{Store: s.st, GitHub: gh, Mirrors: mirrors, BranchPattern: func(run *core.Run) *regexp.Regexp {
-		return regexp.MustCompile(`jingles/issue-` + strconv.Itoa(run.Subject.Number))
+		return regexp.MustCompile(`jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number))
 	}}
 	return s
 }

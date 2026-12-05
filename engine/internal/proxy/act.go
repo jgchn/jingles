@@ -9,6 +9,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -61,7 +62,7 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	// Posting modes are per PR (my_prs, others_prs): Python enqueued the issue
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.run.Kind == core.KindPR && c.cfg.PostingMode(author) == config.ModeManual &&
+	if c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(author) == config.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
@@ -78,10 +79,10 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 		switch commit := req.CommitID(); {
 		case commit == "":
 			return deny("an approval must name its commit_id")
-		case commit != c.run.HeadSHA():
-			return deny("an approval's commit_id must be this run's head, %s", c.run.HeadSHA())
-		case c.snap.Version() != c.run.HeadSHA():
-			return notNow("the head moved to %s since this run started at %s", c.snap.Version(), c.run.HeadSHA())
+		case commit != c.run.Version:
+			return deny("an approval's commit_id must be this run's head, %s", c.run.Version)
+		case c.snap.Version() != c.run.Version:
+			return notNow("the head moved to %s since this run started at %s", c.snap.Version(), c.run.Version)
 		}
 	}
 	used, err := p.used(ctx, c.run.ID, req.Action)
@@ -193,7 +194,7 @@ func (p *Proxy) begin(ctx context.Context, w http.ResponseWriter, c *call) (poli
 		writeJSON(w, http.StatusInternalServerError, core.Refusal{Refused: "cannot record the call", Action: c.entry.Action})
 		return policy.Marker{}, false
 	}
-	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.HeadSHA()}, true
+	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.Version}, true
 }
 
 func withQuery(req *Request) string {
@@ -244,7 +245,7 @@ func (p *Proxy) settle(ctx context.Context, w http.ResponseWriter, c *call, resp
 			b, _ := json.Marshal(found)
 			writeResponse(w, &core.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
 			return
-		case onSubject(c.entry.Path, c.run.Subject.Number):
+		case onSubject(c.entry.Path, github.RefOf(c.run.Subject).Number):
 			c.entry.Outcome = core.AuditFailed
 			c.entry.Reason += "; its marker is not on the subject, so it did not land"
 		}

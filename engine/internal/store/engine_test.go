@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func TestMarks(t *testing.T) {
@@ -56,37 +57,40 @@ func TestPendingPings(t *testing.T) {
 	}
 }
 
-func TestRepoSnapshots(t *testing.T) {
+func TestOpenSnapshots(t *testing.T) {
 	s, _ := open(t)
 	for _, snap := range []core.Snapshot{
-		&core.PR{Repo: pr.Repo, Number: 2, HeadSHA: "b", State: "open"},
-		&core.PR{Repo: pr.Repo, Number: 1, HeadSHA: "a", State: "open"},
-		&core.PR{Repo: pr.Repo, Number: 5, HeadSHA: "e", State: "closed"},
-		&core.Issue{Repo: pr.Repo, Number: 3, State: "open"},
-		&core.Issue{Repo: pr.Repo, Number: 6, State: "closed"},
-		&core.PR{Repo: "o/other", Number: 4, State: "open"},
+		&github.PR{Origin: "github", Repo: prRepo, Number: 2, HeadSHA: "b", State: "open"},
+		&github.PR{Origin: "github", Repo: prRepo, Number: 1, HeadSHA: "a", State: "open"},
+		&github.PR{Origin: "github", Repo: prRepo, Number: 5, HeadSHA: "e", State: "closed"},
+		&github.Issue{Origin: "github", Repo: prRepo, Number: 3, State: "open"},
+		&github.Issue{Origin: "github", Repo: prRepo, Number: 6, State: "closed"},
+		&github.PR{Origin: "github", Repo: "o/other", Number: 4, State: "open"},
 	} {
 		if err := s.PutSubject(ctx, snap, t0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindPR)
-	if err != nil || len(got) != 2 || got[0].Version() != "a" || got[1].Version() != "b" {
-		t.Errorf("RepoSnapshots = %v, %v", got, err)
+	got, err := s.OpenSnapshots(ctx, "github", core.KindPR)
+	if err != nil || len(got) != 3 || got[0].Version() != "a" || got[1].Version() != "b" {
+		t.Errorf("OpenSnapshots = %v, %v", got, err)
 	}
-	if got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindIssue); err != nil || len(got) != 1 || got[0].Key().Number != 3 {
-		t.Errorf("RepoSnapshots of issues = %v, %v", got, err)
+	if got, err := s.OpenSnapshots(ctx, "github", core.KindIssue); err != nil || len(got) != 1 || github.RefOf(got[0].Key()).Number != 3 {
+		t.Errorf("OpenSnapshots of issues = %v, %v", got, err)
+	}
+	if got, err := s.OpenSnapshots(ctx, "github-other", core.KindPR); err != nil || len(got) != 0 {
+		t.Errorf("another origin's = %v, %v", got, err)
 	}
 }
 
 func TestWatchedSince(t *testing.T) {
 	s, _ := open(t)
 	for i, want := range []time.Time{t0, t0} {
-		if got, err := s.WatchedSince(ctx, "issue-reviewer", pr.Repo, t0.Add(time.Duration(i)*time.Hour)); err != nil || !got.Equal(want) {
+		if got, err := s.WatchedSince(ctx, "issue-reviewer", prRepo, t0.Add(time.Duration(i)*time.Hour)); err != nil || !got.Equal(want) {
 			t.Errorf("WatchedSince #%d = %v, %v", i, got, err)
 		}
 	}
-	if got, _ := s.WatchedSince(ctx, "issue-implementer", pr.Repo, t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
+	if got, _ := s.WatchedSince(ctx, "issue-implementer", prRepo, t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
 		t.Errorf("another agent's = %v", got)
 	}
 }
@@ -113,15 +117,15 @@ func TestFailedRunsSinceUsesAnIndex(t *testing.T) {
 	}
 }
 
-func TestPushedBy(t *testing.T) {
+func TestProduced(t *testing.T) {
 	s, _ := open(t)
-	run := &core.Run{Agent: "pr-fixer", Kind: core.KindPR, Subject: pr, Status: core.RunRunning, CreatedAt: t0}
+	run := &core.Run{Agent: "pr-fixer", Subject: pr, Status: core.RunRunning, CreatedAt: t0}
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range []*core.AuditEntry{
-		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: "pushed"},
-		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditRefused, ResponseID: "refused"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: "pushed", Version: "pushed"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: core.ProxyPushPath, Outcome: core.AuditRefused, ResponseID: "refused", Version: "refused"},
 		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/github/repos/x", Outcome: core.AuditOK, ResponseID: "other"},
 	} {
 		if err := s.AppendAudit(ctx, e); err != nil {
@@ -129,12 +133,12 @@ func TestPushedBy(t *testing.T) {
 		}
 	}
 	for sha, want := range map[string]bool{"pushed": true, "refused": false, "other": false, "": false} {
-		if got, err := s.PushedBy(ctx, pr, sha); err != nil || got != want {
-			t.Errorf("PushedBy(%q) = %v, %v", sha, got, err)
+		if got, err := s.Produced(ctx, pr, sha); err != nil || got != want {
+			t.Errorf("Produced(%q) = %v, %v", sha, got, err)
 		}
 	}
-	if got, _ := s.PushedBy(ctx, core.SubjectKey{Repo: pr.Repo, Number: 7}, "pushed"); got {
-		t.Error("PushedBy matched another subject")
+	if got, _ := s.Produced(ctx, github.Key("github", core.KindPR, prRepo, 7), "pushed"); got {
+		t.Error("Produced matched another subject")
 	}
 }
 
@@ -146,7 +150,7 @@ func TestFailedRunsSince(t *testing.T) {
 		{Status: core.RunSucceeded, EndedAt: t0},
 		{Status: core.RunFailed, EndedAt: t0.Add(time.Minute)},
 	} {
-		r.Agent, r.Kind, r.Subject, r.CreatedAt = "pr-fixer", core.KindPR, pr, t0.Add(time.Duration(i))
+		r.Agent, r.Subject, r.CreatedAt = "pr-fixer", pr, t0.Add(time.Duration(i))
 		if err := s.CreateRun(ctx, r); err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +185,7 @@ func TestScriptKeys(t *testing.T) {
 func TestEndsToApply(t *testing.T) {
 	s, _ := open(t)
 	mk := func(st core.RunStatus) *core.Run {
-		r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code", Status: st, CreatedAt: t0}
+		r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code", Status: st, CreatedAt: t0}
 		if err := s.CreateRun(ctx, r); err != nil {
 			t.Fatal(err)
 		}

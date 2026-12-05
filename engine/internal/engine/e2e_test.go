@@ -89,7 +89,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(b, &rc); err != nil {
 		t.Fatal(err)
 	}
-	if rc.Trigger != TriggerNext || rc.HeadSHA != shaB || rc.LastVersion != shaA || rc.Posting != "auto" {
+	if rc.Trigger != TriggerNext || rc.Version != shaB || rc.LastVersion != shaA || rc.Posting != "auto" {
 		t.Errorf("second review's context = %+v", rc)
 	}
 	if rc.Config["owner"] != owner || rc.Config["review"].(map[string]any)["stale_after"] != float64(48*3600) {

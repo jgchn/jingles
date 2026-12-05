@@ -19,6 +19,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -173,7 +174,7 @@ func (s *Sink) github(ctx context.Context, cfg *config.Config, text string) erro
 		s.log().Warn("alert dropped: the github sink has no token ("+EnvGitHubToken+")", "text", text)
 		return nil
 	}
-	key, err := core.ParseSubjectKey(cfg.Alerts.GitHubIssue)
+	key, err := github.ParseRef(cfg.Alerts.GitHubIssue)
 	if err != nil {
 		return err
 	}

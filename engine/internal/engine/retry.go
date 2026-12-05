@@ -120,7 +120,7 @@ func (e *Engine) retry(ctx context.Context, cfg *config.Config, f *core.Run) err
 		return nil
 	}
 	r := &core.Run{
-		Agent: f.Agent, Kind: f.Kind, Subject: f.Subject, Trigger: f.Trigger, Version: f.Version,
+		Agent: f.Agent, Subject: f.Subject, Trigger: f.Trigger, Version: f.Version,
 		Status: core.RunQueued, AgentsConfigMap: name, CreatedAt: e.now(),
 	}
 	if err := e.d.Store.CreateRun(ctx, r); err != nil {

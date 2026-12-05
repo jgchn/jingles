@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // bindMode is how far an action may reach from the run's subject.
@@ -23,12 +25,12 @@ func (p *Proxy) bind(ctx context.Context, c *call, req *Request, mode bindMode) 
 	if req.Repo == "" {
 		return deny("cannot tell which repo %s acts on; declare its node ids", req.Action)
 	}
-	if !strings.EqualFold(req.Repo, subj.Repo) {
-		return deny("%s acts on a repo that is not this run's repo, %s", req.Action, subj.Repo)
+	if !strings.EqualFold(req.Repo, github.RefOf(subj).Repo) {
+		return deny("%s acts on a repo that is not this run's repo, %s", req.Action, github.RefOf(subj).Repo)
 	}
 	for _, v := range sortedKeys(req.Nodes) {
-		if n := req.Nodes[v]; !strings.EqualFold(n.Subject.Repo, subj.Repo) {
-			return deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, subj.Repo)
+		if n := req.Nodes[v]; !strings.EqualFold(n.Subject.Repo, github.RefOf(subj).Repo) {
+			return deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, github.RefOf(subj).Repo)
 		}
 	}
 	if mode == bindRepo {
@@ -52,8 +54,8 @@ func (p *Proxy) bind(ctx context.Context, c *call, req *Request, mode bindMode) 
 		if n == 0 {
 			return deny("%s acts on the repo, not this run's subject; only a grant with target: repo may", req.Action)
 		}
-		if n != subj.Number {
-			return deny("%s acts on %s#%d, not this run's subject, %s", req.Action, subj.Repo, n, subj)
+		if n != github.RefOf(subj).Number {
+			return deny("%s acts on %s#%d, not this run's subject, %s", req.Action, github.RefOf(subj).Repo, n, subj)
 		}
 	}
 	return nil
@@ -92,8 +94,8 @@ func (p *Proxy) resolveID(ctx context.Context, c *call, req *Request) (int, *ref
 			return n, nil
 		}
 		head, _ := obj["head_sha"].(string)
-		if head != "" && (head == c.run.HeadSHA() || head == c.snap.Version()) {
-			return c.run.Subject.Number, nil
+		if head != "" && (head == c.run.Version || head == c.snap.Version()) {
+			return github.RefOf(c.run.Subject).Number, nil
 		}
 		return 0, deny("%s is on commit %q, not this run's head", path, head)
 	}

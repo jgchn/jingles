@@ -68,7 +68,7 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	}
 	key := p.Subject
 	return e.d.Pings.Send(ctx, core.Alert{
-		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: subjectURL(key, shared.Kind()),
+		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: shared.URL(),
 	})
 }
 
@@ -110,7 +110,7 @@ func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.Pendin
 // subject and its author, and the end's detail, which says what happened. The
 // sink adds the subject's URL.
 func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) string {
-	what := label(snap)
+	what := snap.Label()
 	detail := ""
 	if p.Detail != "" {
 		detail = ": " + p.Detail

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -167,7 +168,7 @@ func TestManualMode(t *testing.T) {
 		t.Errorf("read: %d", res.status)
 	}
 	// No approval in manual mode, even when granted.
-	h.snaps.snap.(*core.PR).RequestedEver = true
+	h.snaps.snap.(*github.PR).RequestedEver = true
 	rtoken, _ := h.newRun("pr-reviewer")
 	res = h.do(rtoken, "POST", "/github/repos/"+repo+"/pulls/42/reviews", map[string]any{"event": "APPROVE", "commit_id": head})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") {
@@ -465,7 +466,7 @@ func TestReadsByNumberAndPublicReads(t *testing.T) {
 
 func TestPush(t *testing.T) {
 	h := newHarness(t)
-	h.snaps.snap.(*core.PR).Author = "jgchn" // pr-fixer's subjects
+	h.snaps.snap.(*github.PR).Author = "jgchn" // pr-fixer's subjects
 	h.gh.on("GET /repos/"+repo+"/actions/runs/77", 200, map[string]any{"id": 77, "head_sha": head})
 	token, run := h.newRun("pr-fixer")
 
@@ -521,7 +522,7 @@ func TestState(t *testing.T) {
 		t.Errorf("get: %d %s", res.status, res.body)
 	}
 	res = h.do(token, "PUT", core.ProxyStatePath, map[string]any{
-		"subject": map[string]any{"Repo": repo, "Number": 7}, "head": head, "value": map[string]any{},
+		"subject": "github/pr/" + repo + "#7", "head": head, "value": map[string]any{},
 	})
 	if res.status != 403 || !strings.Contains(res.refused(), "this run's subject") {
 		t.Errorf("another subject: %d %s", res.status, res.body)
@@ -546,7 +547,7 @@ func TestKeyedState(t *testing.T) {
 		t.Fatalf("put: %d %s", res.status, res.body)
 	}
 	// Another subject's run of the same agent reads it: the record spans subjects.
-	h.snaps.snap = &core.PR{Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
+	h.snaps.snap = &github.PR{Origin: "github", Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
 	other, _ := h.newRun("pr-assigner")
 	res = h.do(other, "GET", core.ProxyStatePath+"?key=emails", nil)
 	var rec core.StateRecord

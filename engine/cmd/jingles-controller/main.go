@@ -261,8 +261,8 @@ func pinnedSet(sets *k8s.AgentSets) func(string) (*agentfile.Set, error) {
 // issueBranch is the branch a create-ref push may make: jingles/issue-<n> for an
 // issue, as today's issue implementer; none for anything else.
 func issueBranch(run *core.Run) *regexp.Regexp {
-	if run.Kind != core.KindIssue {
+	if run.Subject.Kind != core.KindIssue {
 		return nil
 	}
-	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(run.Subject.Number) + `$`)
+	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number) + `$`)
 }

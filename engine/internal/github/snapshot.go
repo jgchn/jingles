@@ -156,7 +156,7 @@ func (c *Client) marker(u *user, body string) (policy.Marker, bool) {
 }
 
 // Snapshot snapshots the subject of the given kind.
-func (c *Client) Snapshot(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, opts SnapshotOptions) (core.Snapshot, error) {
+func (c *Client) Snapshot(ctx context.Context, kind core.SubjectKind, key Ref, opts SnapshotOptions) (core.Snapshot, error) {
 	switch kind {
 	case core.KindPR:
 		return c.PRSnapshot(ctx, key, opts)
@@ -168,7 +168,7 @@ func (c *Client) Snapshot(ctx context.Context, kind core.SubjectKind, key core.S
 
 // PRSnapshot reads the PR, its reviews, comments, timeline, and CI as DESIGN 4.1
 // and 4.3 describe them.
-func (c *Client) PRSnapshot(ctx context.Context, key core.SubjectKey, opts SnapshotOptions) (*core.PR, error) {
+func (c *Client) PRSnapshot(ctx context.Context, key Ref, opts SnapshotOptions) (*PR, error) {
 	tok := c.snapToken
 	base := fmt.Sprintf("/repos/%s", key.Repo)
 	num := fmt.Sprintf("/%d", key.Number)
@@ -203,7 +203,8 @@ func (c *Client) PRSnapshot(ctx context.Context, key core.SubjectKey, opts Snaps
 		}
 	}
 
-	pr := &core.PR{
+	pr := &PR{
+		Origin:    c.origin,
 		Repo:      key.Repo,
 		Number:    key.Number,
 		NodeID:    p.NodeID,
@@ -316,7 +317,7 @@ func (c *Client) prHumanActivity(reviews []review, comments, inline []comment) t
 }
 
 // IssueSnapshot reads the issue and its comments.
-func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.Issue, error) {
+func (c *Client) IssueSnapshot(ctx context.Context, key Ref) (*Issue, error) {
 	tok := c.snapToken
 	path := fmt.Sprintf("/repos/%s/issues/%d", key.Repo, key.Number)
 	var is struct {
@@ -344,7 +345,8 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 	if err != nil {
 		return nil, err
 	}
-	out := &core.Issue{
+	out := &Issue{
+		Origin:      c.origin,
 		Repo:        key.Repo,
 		Number:      key.Number,
 		NodeID:      is.NodeID,
@@ -376,9 +378,9 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 			continue
 		}
 		if out.Asks == nil {
-			out.Asks = map[string]core.Ask{}
+			out.Asks = map[string]Ask{}
 		}
-		out.Asks[m.Agent] = core.Ask{CommentID: cm.ID, Mentions: who, CreatedAt: cm.Created.UTC(), Reactions: reactionCounts(cm.Reactions)}
+		out.Asks[m.Agent] = Ask{CommentID: cm.ID, Mentions: who, CreatedAt: cm.Created.UTC(), Reactions: reactionCounts(cm.Reactions)}
 	}
 	return out, nil
 }
@@ -386,7 +388,7 @@ func (c *Client) IssueSnapshot(ctx context.Context, key core.SubjectKey) (*core.
 // reactionCounts reads a reaction rollup's count per content.
 func reactionCounts(rollup map[string]any) map[string]int {
 	out := map[string]int{}
-	for _, c := range core.ReactionContents {
+	for _, c := range ReactionContents {
 		if n, ok := rollup[c].(float64); ok && n > 0 {
 			out[c] = int(n)
 		}

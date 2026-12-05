@@ -196,7 +196,7 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 // the watch interval; GitHub is asked only when the watch has none.
 func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, error) {
 	snap, err := d.Store.GetSubject(ctx, k)
-	if pr, ok := snap.(*core.PR); err == nil && ok {
+	if pr, ok := snap.(*github.PR); err == nil && ok {
 		return pr.State, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -205,7 +205,7 @@ func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, erro
 	var pr struct {
 		State string `json:"state"`
 	}
-	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", k.Repo, k.Number), &pr)
+	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", github.RefOf(k).Repo, github.RefOf(k).Number), &pr)
 	return pr.State, err
 }
 
@@ -217,7 +217,7 @@ func (d *Delivery) newDraft(del proxy.Delivery) (*store.ReviewDraft, error) {
 	commit := del.Request.CommitID()
 	if commit == "" {
 		// Inline comments refer to the diff at the head the agent reviewed.
-		commit = del.Run.HeadSHA()
+		commit = del.Run.Version
 	}
 	comments := b["comments"]
 	if comments == nil {
@@ -373,7 +373,7 @@ func (d *Delivery) adopt(ctx context.Context, dr *store.ReviewDraft, r *ghReview
 // follow checks a pending review: did I submit it, delete it, or neither?
 func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	var r ghReview
-	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", dr.Subject.Repo, dr.Subject.Number, dr.ReviewID), &r)
+	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID), &r)
 	switch {
 	case github.IsNotFound(err):
 		d.move(ctx, dr, store.DraftDiscarded, "my pending review was deleted")
@@ -383,7 +383,7 @@ func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	case r.State == "PENDING":
 		return nil
 	}
-	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", dr.Subject.Repo, dr.Subject.Number, dr.ReviewID)
+	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID)
 	got, err := github.GetAll[inline](ctx, d.GitHub, core.TokenWrite, path, "")
 	if err != nil {
 		return err
@@ -437,7 +437,7 @@ func (d *Delivery) create(ctx context.Context, dr *store.ReviewDraft) (*core.Res
 		return nil, err
 	}
 	return d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(dr.Subject), Body: body,
+		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(github.RefOf(dr.Subject)), Body: body,
 	})
 }
 
@@ -467,10 +467,10 @@ func (d *Delivery) forward(ctx context.Context, req *proxy.Request) (*core.Respo
 // isCreate reports whether req makes a new review, as opposed to submitting one.
 func isCreate(req *proxy.Request) bool {
 	return !req.GraphQL && req.Method == http.MethodPost &&
-		req.Path == reviewsPath(core.SubjectKey{Repo: req.Repo, Number: req.Number})
+		req.Path == reviewsPath(github.Ref{Repo: req.Repo, Number: req.Number})
 }
 
-func reviewsPath(k core.SubjectKey) string {
+func reviewsPath(k github.Ref) string {
 	return fmt.Sprintf("/repos/%s/pulls/%d/reviews", k.Repo, k.Number)
 }
 

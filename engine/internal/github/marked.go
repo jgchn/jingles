@@ -38,7 +38,7 @@ type Posted struct {
 // posted with m as its last line, or nil if there is none. It settles a create
 // whose outcome is unknown. Reviews are searched first, since a review's inline
 // comments carry the same marker as the review.
-func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, m policy.Marker) (*Posted, error) {
+func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key Ref, m policy.Marker) (*Posted, error) {
 	match := func(p []Posted) *Posted {
 		for i := range p {
 			if p[i].Marker == m {
@@ -76,7 +76,7 @@ func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key core
 // MarkedReviews is every review on the PR that Jingles posted, pending ones too,
 // in GitHub's order (oldest first). The cutover reads the last reviewed head from
 // the newest one's sha= and Jingles' approvals from those APPROVED.
-func (c *Client) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]Posted, error) {
+func (c *Client) MarkedReviews(ctx context.Context, key Ref) ([]Posted, error) {
 	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", key.Repo, key.Number)
 	reviews, err := GetAll[review](ctx, c, c.snapToken, path, "")
 	if err != nil {
@@ -99,7 +99,7 @@ func (c *Client) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]Post
 
 // markedComments is the subject's comments of one endpoint ("issues" for the
 // conversation, "pulls" for inline ones) that Jingles posted.
-func (c *Client) markedComments(ctx context.Context, key core.SubjectKey, where, kind string) ([]Posted, error) {
+func (c *Client) markedComments(ctx context.Context, key Ref, where, kind string) ([]Posted, error) {
 	path := fmt.Sprintf("/repos/%s/%s/%d/comments?per_page=100", key.Repo, where, key.Number)
 	comments, err := GetAll[comment](ctx, c, c.snapToken, path, "")
 	if err != nil {
@@ -143,7 +143,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 
 // MarkedThreads is every review thread on the PR that Jingles started, through
 // GraphQL since REST has no resolved state.
-func (c *Client) MarkedThreads(ctx context.Context, key core.SubjectKey) ([]Thread, error) {
+func (c *Client) MarkedThreads(ctx context.Context, key Ref) ([]Thread, error) {
 	owner, name, _ := strings.Cut(key.Repo, "/")
 	vars := map[string]any{"owner": owner, "name": name, "number": key.Number}
 	type node struct {

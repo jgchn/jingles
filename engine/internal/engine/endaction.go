@@ -9,6 +9,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -36,21 +37,21 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 // log as action, with the run's marker, as every write does; in manual mode it is
 // skipped like every other action.
 func (e *Engine) dismissStale(ctx context.Context, cfg *config.Config, action string, r *core.Run, snap core.Snapshot) {
-	if r.Kind != core.KindPR || !isOpen(snap.CEL()) || cfg.PostingMode(author(snap)) != config.ModeAuto {
+	if r.Subject.Kind != core.KindPR || !isOpen(snap.CEL()) || cfg.PostingMode(author(snap)) != config.ModeAuto {
 		return
 	}
 	key := r.Subject
-	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
+	reviews, err := e.d.GitHub.MarkedReviews(ctx, github.RefOf(key))
 	if err != nil {
 		e.githubAlert(ctx, "Reading Jingles' approvals of "+key.String(), err)
 		return
 	}
 	link := e.reviewLink(ctx, r)
 	for _, rv := range reviews {
-		if rv.State != "APPROVED" || rv.CommitID == r.HeadSHA() {
+		if rv.State != "APPROVED" || rv.CommitID == r.Version {
 			continue
 		}
-		path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", key.Repo, key.Number, rv.ID)
+		path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", github.RefOf(key).Repo, github.RefOf(key).Number, rv.ID)
 		entry := &core.AuditEntry{
 			RunID: r.ID, At: e.now(), Agent: r.Agent, Subject: key, Action: action,
 			Method: http.MethodPut, Path: core.ProxyGitHubPrefix + path, Outcome: core.AuditPending,
@@ -60,8 +61,8 @@ func (e *Engine) dismissStale(ctx context.Context, cfg *config.Config, action st
 			e.d.Log.Error("auditing a dismissal", "run", r.ID, "err", err)
 			return
 		}
-		m := policy.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.HeadSHA()}
-		msg := policy.WithMarker(fmt.Sprintf("A newer commit (%s) isn't ready to merge yet%s", short(r.HeadSHA()), link), m)
+		m := policy.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.Version}
+		msg := policy.WithMarker(fmt.Sprintf("A newer commit (%s) isn't ready to merge yet%s", short(r.Version), link), m)
 		body, _ := json.Marshal(map[string]string{"message": msg, "event": "DISMISS"})
 		resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPut, Path: path, Body: body})
 		entry.Body, entry.Marker, entry.Outcome = msg, m.String(), core.AuditOK

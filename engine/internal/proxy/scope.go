@@ -17,6 +17,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -252,7 +253,7 @@ func (p *Proxy) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars ma
 			return nil, err
 		}
 		// A PR snapshot renders CI for CEL; reusing it keeps one shape for ci.
-		return (&core.PR{CI: ci}).CEL()["ci"], nil
+		return (&github.PR{CI: ci}).CEL()["ci"], nil
 	}
 	return nil, errors.New("empty fetch")
 }

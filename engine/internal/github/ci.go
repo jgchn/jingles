@@ -7,8 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // failedConclusions read as CI failing once every check finished.
@@ -36,10 +34,10 @@ type workflowRun struct {
 }
 
 // CI is the CI state of the PR's current head, the ci scope fetch.
-func (c *Client) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error) {
+func (c *Client) CI(ctx context.Context, key Ref, ignoreChecks []string) (CI, error) {
 	var p pull
 	if err := c.Get(ctx, c.snapToken, fmt.Sprintf("/repos/%s/pulls/%d", key.Repo, key.Number), &p); err != nil {
-		return core.CI{}, err
+		return CI{}, err
 	}
 	return c.headCI(ctx, key.Repo, p.Head.SHA, ignoreChecks)
 }
@@ -50,8 +48,8 @@ func (c *Client) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []str
 // no-checks wait), pending until every check finished, then failure or success.
 // Checks named in ignore are left out of the result too. The engine can call it
 // again on a shared snapshot's CI with one agent's ignore_checks.
-func ComputeCI(checks []core.CheckRun, held []core.HeldRun, ignore []string) core.CI {
-	ci := core.CI{HeldRuns: held}
+func ComputeCI(checks []CheckRun, held []HeldRun, ignore []string) CI {
+	ci := CI{HeldRuns: held}
 	for _, ch := range checks {
 		if !slices.Contains(ignore, ch.Name) {
 			ci.Checks = append(ci.Checks, ch)
@@ -59,42 +57,42 @@ func ComputeCI(checks []core.CheckRun, held []core.HeldRun, ignore []string) cor
 	}
 	switch {
 	case len(held) > 0:
-		ci.State = core.CIAwaitingApproval
+		ci.State = CIAwaitingApproval
 	case len(checks) == 0:
-		ci.State = core.CINone
+		ci.State = CINone
 	case len(ci.Checks) == 0:
-		ci.State = core.CISuccess
-	case slices.ContainsFunc(ci.Checks, func(ch core.CheckRun) bool { return ch.Status != "completed" }):
+		ci.State = CISuccess
+	case slices.ContainsFunc(ci.Checks, func(ch CheckRun) bool { return ch.Status != "completed" }):
 		// A failure reads pending until every check finished, so all failures are
 		// known (and logs complete) before the fixer looks.
-		ci.State = core.CIPending
-	case slices.ContainsFunc(ci.Checks, func(ch core.CheckRun) bool { return failedConclusions[ch.Conclusion] }):
-		ci.State = core.CIFailure
+		ci.State = CIPending
+	case slices.ContainsFunc(ci.Checks, func(ch CheckRun) bool { return failedConclusions[ch.Conclusion] }):
+		ci.State = CIFailure
 	default:
-		ci.State = core.CISuccess
+		ci.State = CISuccess
 	}
 	return ci
 }
 
-func (c *Client) headCI(ctx context.Context, repo, head string, ignore []string) (core.CI, error) {
+func (c *Client) headCI(ctx context.Context, repo, head string, ignore []string) (CI, error) {
 	runs, superseded, err := c.workflowRuns(ctx, repo, head)
 	if IsForbidden(err) {
 		// No Actions read: no suite is left out and none is held, as today.
 		runs, superseded, err = nil, nil, nil
 	}
 	if err != nil {
-		return core.CI{}, err
+		return CI{}, err
 	}
 	checks, err := c.latestChecks(ctx, repo, head, superseded)
 	if err != nil {
-		return core.CI{}, err
+		return CI{}, err
 	}
 	return ComputeCI(checks, heldRuns(runs), ignore), nil
 }
 
 // HeldRuns is the head's current pull_request Actions runs that wait for a
 // maintainer's approval. Unlike a snapshot, it fails when Actions cannot be read.
-func (c *Client) HeldRuns(ctx context.Context, repo, head string) ([]core.HeldRun, error) {
+func (c *Client) HeldRuns(ctx context.Context, repo, head string) ([]HeldRun, error) {
 	runs, _, err := c.workflowRuns(ctx, repo, head)
 	if err != nil {
 		return nil, err
@@ -136,11 +134,11 @@ func (c *Client) workflowRuns(ctx context.Context, repo, head string) ([]workflo
 // heldRuns are the runs GitHub holds for approval: completed with conclusion
 // action_required, before any check run exists. Only pull_request runs count;
 // comment-triggered runs are not the PR's CI.
-func heldRuns(runs []workflowRun) []core.HeldRun {
-	var out []core.HeldRun
+func heldRuns(runs []workflowRun) []HeldRun {
+	var out []HeldRun
 	for _, r := range runs {
 		if r.Event == "pull_request" && r.Conclusion == "action_required" {
-			out = append(out, core.HeldRun{ID: r.ID, Name: r.Name, Path: r.Path})
+			out = append(out, HeldRun{ID: r.ID, Name: r.Name, Path: r.Path})
 		}
 	}
 	return out
@@ -150,7 +148,7 @@ func heldRuns(runs []workflowRun) []core.HeldRun {
 // them: the newest (highest id, so the latest attempt) of each name in each suite,
 // leaving out superseded suites. The check-runs endpoint returns those too, even
 // with its default filter=latest, and their failures must not read as CI failing.
-func (c *Client) latestChecks(ctx context.Context, repo, head string, superseded map[int64]bool) ([]core.CheckRun, error) {
+func (c *Client) latestChecks(ctx context.Context, repo, head string, superseded map[int64]bool) ([]CheckRun, error) {
 	if head == "" {
 		return nil, nil
 	}
@@ -187,9 +185,9 @@ func (c *Client) latestChecks(ctx context.Context, repo, head string, superseded
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	out := make([]core.CheckRun, len(runs))
+	out := make([]CheckRun, len(runs))
 	for i, ch := range runs {
-		out[i] = core.CheckRun{Name: ch.Name, Status: ch.Status, Conclusion: ch.Conclusion}
+		out[i] = CheckRun{Name: ch.Name, Status: ch.Status, Conclusion: ch.Conclusion}
 	}
 	return out, nil
 }

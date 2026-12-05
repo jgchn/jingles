@@ -199,10 +199,10 @@ func newWorld(t *testing.T) *world {
 	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: "write-token",
 		BranchPattern: func(r *core.Run) *regexp.Regexp {
 			// jingles-controller's: the implementer's jingles/issue-<n>.
-			if r.Kind != core.KindIssue {
+			if r.Subject.Kind != core.KindIssue {
 				return nil
 			}
-			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(r.Subject.Number) + `$`)
+			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(r.Subject).Number) + `$`)
 		}}
 	px := proxy.New(proxy.Deps{
 		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: conf},
@@ -340,10 +340,16 @@ func (w *world) step() {
 // runs is the subject's runs, oldest first, as "agent/trigger/status/end".
 func (w *world) runs(n int) []string {
 	w.t.Helper()
-	rs, err := w.st.SubjectRuns(w.ctx, core.SubjectKey{Repo: repo, Number: n}, "", 100)
+	// GitHub numbers PRs and issues from one sequence, so only one kind has runs.
+	rs, err := w.st.SubjectRuns(w.ctx, github.Key("github", core.KindPR, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	issueRuns, err := w.st.SubjectRuns(w.ctx, github.Key("github", core.KindIssue, repo, n), "", 100)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	rs = append(rs, issueRuns...)
 	var out []string
 	for i := len(rs) - 1; i >= 0; i-- {
 		r := rs[i]
@@ -380,10 +386,15 @@ func (w *world) logs() string {
 // any refused call.
 func (w *world) audit(n int, agent string) []string {
 	w.t.Helper()
-	es, err := w.st.SubjectAudit(w.ctx, core.SubjectKey{Repo: repo, Number: n}, agent, "")
+	es, err := w.st.SubjectAudit(w.ctx, github.Key("github", core.KindPR, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	issueEs, err := w.st.SubjectAudit(w.ctx, github.Key("github", core.KindIssue, repo, n), agent, "")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	es = append(es, issueEs...)
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
@@ -417,8 +428,8 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	}
 	ar := &runner.AgentRun{
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
-		WorktreeDir: runner.WorktreeDir(w.dataDir, spec.Run.Subject.Repo, spec.Run.Subject.Number),
-		Mirror:      runner.MirrorDir(w.dataDir, spec.Run.Subject.Repo), Model: spec.Model, Home: home,
+		WorktreeDir: runner.WorktreeDir(w.dataDir, github.RefOf(spec.Run.Subject).Repo, github.RefOf(spec.Run.Subject).Number),
+		Mirror:      runner.MirrorDir(w.dataDir, github.RefOf(spec.Run.Subject).Repo), Model: spec.Model, Home: home,
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),

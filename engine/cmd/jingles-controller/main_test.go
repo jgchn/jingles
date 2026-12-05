@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func freePort(t *testing.T) int {
@@ -99,11 +100,11 @@ func TestExitsWithAnErrorWhenAServerCannotRun(t *testing.T) {
 }
 
 func TestIssueBranch(t *testing.T) {
-	issue := &core.Run{Kind: core.KindIssue, Subject: core.SubjectKey{Repo: "o/r", Number: 12}}
+	issue := &core.Run{Subject: github.Key("github", core.KindIssue, "o/r", 12)}
 	if re := issueBranch(issue); re == nil || !re.MatchString("jingles/issue-12") || re.MatchString("jingles/issue-123") {
 		t.Errorf("issue pattern = %v", re)
 	}
-	if re := issueBranch(&core.Run{Kind: core.KindPR}); re != nil {
+	if re := issueBranch(&core.Run{Subject: github.Key("github", core.KindPR, "o/r", 12)}); re != nil {
 		t.Errorf("a PR may create a branch: %v", re)
 	}
 }

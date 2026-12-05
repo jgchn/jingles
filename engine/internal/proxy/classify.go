@@ -11,6 +11,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -144,7 +145,7 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 				if watched(c.cfg, req.Repo) {
 					continue
 				}
-			} else if req.Repo != "" && !strings.EqualFold(req.Repo, c.run.Subject.Repo) {
+			} else if req.Repo != "" && !strings.EqualFold(req.Repo, github.RefOf(c.run.Subject).Repo) {
 				elsewhere = req.Repo
 				continue
 			}
@@ -159,7 +160,7 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 		}
 	}
 	if len(cands) == 0 && elsewhere != "" {
-		return nil, deny("the path names a repo that is not this run's repo, %s", c.run.Subject.Repo)
+		return nil, deny("the path names a repo that is not this run's repo, %s", github.RefOf(c.run.Subject).Repo)
 	}
 	return pick(cands, "this "+r.Method)
 }
@@ -257,8 +258,8 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 			}
 			for _, v := range sortedKeys(nodes) {
 				n := nodes[v]
-				if !strings.EqualFold(n.Subject.Repo, c.run.Subject.Repo) {
-					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, c.run.Subject.Repo)
+				if !strings.EqualFold(n.Subject.Repo, github.RefOf(c.run.Subject).Repo) {
+					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, github.RefOf(c.run.Subject).Repo)
 				}
 				if req.Repo == "" {
 					req.Repo, req.Number = n.Subject.Repo, n.Subject.Number
@@ -321,10 +322,10 @@ func (p *Proxy) routeHolds(ctx context.Context, c *call, req *Request, when poli
 // kind is read from GitHub, so an issue comment on a PR number is still a PR
 // action. Another repo (a public read) has no subject.
 func (p *Proxy) targetSubject(ctx context.Context, c *call, repo string, number int) (map[string]any, *refusal) {
-	if !strings.EqualFold(repo, c.run.Subject.Repo) && repo != "" {
+	if !strings.EqualFold(repo, github.RefOf(c.run.Subject).Repo) && repo != "" {
 		return nil, nil
 	}
-	if number == 0 || number == c.run.Subject.Number {
+	if number == 0 || number == github.RefOf(c.run.Subject).Number {
 		return c.subject, nil
 	}
 	if s, ok := c.targets[number]; ok {

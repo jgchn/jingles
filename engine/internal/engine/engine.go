@@ -28,9 +28,9 @@ type GitHub interface {
 	ListPRs(ctx context.Context, repo string) (*github.Listing, error)
 	ListIssues(ctx context.Context, repo string) (*github.Listing, error)
 	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*github.Listing, error)
-	Snapshot(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error)
-	Recheck(kind core.SubjectKind, key core.SubjectKey)
-	MarkedReviews(ctx context.Context, key core.SubjectKey) ([]github.Posted, error)
+	Snapshot(ctx context.Context, kind core.SubjectKind, ref github.Ref, opts github.SnapshotOptions) (core.Snapshot, error)
+	Recheck(kind core.SubjectKind, ref github.Ref)
+	MarkedReviews(ctx context.Context, ref github.Ref) ([]github.Posted, error)
 }
 
 // Launcher starts and ends run pods; *k8s.Launcher is one.
@@ -257,11 +257,9 @@ func (e *Engine) alert(ctx context.Context, kind, text string, key *core.Subject
 	}
 	a := core.Alert{Kind: kind, Subject: key, Text: text}
 	if key != nil {
-		var k core.SubjectKind
 		if snap, err := e.subject(ctx, *key); err == nil {
-			k = snap.Kind()
+			a.URL = snap.URL()
 		}
-		a.URL = subjectURL(*key, k)
 	}
 	if err := e.d.Alerts.Send(ctx, a); err != nil {
 		e.d.Log.Error("sending an alert", "kind", kind, "err", err)

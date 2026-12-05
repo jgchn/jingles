@@ -26,6 +26,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -37,7 +38,7 @@ type Snapshots interface {
 	// their scope as well.
 	Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error)
 	// CI is the head's CI state with ignoreChecks left out (DESIGN 4.3).
-	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error)
+	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error)
 }
 
 // Delivery is a review handed to the review-delivery built-in instead of being
@@ -312,7 +313,7 @@ func (p *Proxy) prepare(ctx context.Context, c *call) *refusal {
 	if c.grant == nil {
 		return deny("agent %s has no grant", c.run.Agent)
 	}
-	snap, err := p.d.Snapshots.Subject(ctx, c.run.Kind, c.run.Subject)
+	snap, err := p.d.Snapshots.Subject(ctx, c.run.Subject.Kind, c.run.Subject)
 	if err != nil {
 		return deny("cannot read %s: %v", c.run.Subject, err)
 	}

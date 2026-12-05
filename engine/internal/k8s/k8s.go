@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Labels. The NetworkPolicies in deploy/ select pods by LabelApp and LabelRole.
@@ -63,7 +64,8 @@ func RunDir(dataDir string, runID int64) string {
 
 // WorktreeDir is a subject's checkout.
 func WorktreeDir(dataDir string, key core.SubjectKey) string {
-	return filepath.Join(dataDir, "worktrees", key.Repo, strconv.Itoa(key.Number))
+	ref := github.RefOf(key)
+	return filepath.Join(dataDir, "worktrees", ref.Repo, strconv.Itoa(ref.Number))
 }
 
 // RunCacheDir is a run's own dependency cache: go/ (GOMODCACHE), npm/ (npm's

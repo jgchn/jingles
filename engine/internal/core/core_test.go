@@ -1,41 +1,30 @@
 package core
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
 
 func TestSubjectKey(t *testing.T) {
-	k, err := ParseSubjectKey("inference-sim/inference-sim#42")
-	if err != nil || k != (SubjectKey{Repo: "inference-sim/inference-sim", Number: 42}) || k.String() != "inference-sim/inference-sim#42" {
+	want := SubjectKey{Origin: "github", Kind: KindPR, ID: "inference-sim/blis#12"}
+	k, err := ParseSubjectKey("github/pr/inference-sim/blis#12")
+	if err != nil || k != want || k.String() != "github/pr/inference-sim/blis#12" {
 		t.Errorf("ParseSubjectKey = %+v, %v", k, err)
 	}
-	for _, bad := range []string{"", "o/r", "o/r#", "o/r#0", "o/r#-1", "o#1", "/r#1", "o/r/x#1", "o/r#1x"} {
+	for _, bad := range []string{"", "github", "github/pr", "github/pr/", "GitHub/pr/x", "github/PR/x", "/pr/x"} {
 		if _, err := ParseSubjectKey(bad); err == nil {
 			t.Errorf("ParseSubjectKey(%q) accepted", bad)
 		}
 	}
-}
-
-func TestSnapshotsForCEL(t *testing.T) {
-	p := &PR{Repo: "o/r", Number: 3, HeadSHA: "abc", Author: "jgchn"}
-	m := p.CEL()
-	if m["version"] != "abc" || m["number"] != int64(3) || m["kind"] != "pr" || p.Version() != "abc" {
-		t.Errorf("PR.CEL = %v", m)
+	// JSON and the store see the string form, also as a map key.
+	b, err := json.Marshal(map[SubjectKey]SubjectKey{want: want})
+	if err != nil || string(b) != `{"github/pr/inference-sim/blis#12":"github/pr/inference-sim/blis#12"}` {
+		t.Errorf("JSON = %s, %v", b, err)
 	}
-	// Unknown CI is none, and nil lists are empty lists, never null.
-	if ci := m["ci"].(map[string]any); ci["state"] != CINone || len(ci["checks"].([]any)) != 0 {
-		t.Errorf("ci = %v", ci)
-	}
-	if l, ok := m["labels"].([]any); !ok || l == nil {
-		t.Errorf("labels = %#v", m["labels"])
-	}
-	if _, ok := m["last_requested_at"].(time.Time); !ok {
-		t.Error("times reach CEL as timestamps")
-	}
-	var s Snapshot = &Issue{Repo: "o/r", Number: 4}
-	if s.Version() != "" || s.Kind() != KindIssue || s.CEL()["number"] != int64(4) {
-		t.Errorf("issue snapshot = %v", s.CEL())
+	var back SubjectKey
+	if err := back.Scan("schedule/slot/daily-digest@2026-12-05"); err != nil || back.ID != "daily-digest@2026-12-05" {
+		t.Errorf("Scan = %+v, %v", back, err)
 	}
 }
 

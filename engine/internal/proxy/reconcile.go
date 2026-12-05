@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -24,11 +25,11 @@ func (p *Proxy) findMarker(ctx context.Context, run *core.Run, owner, marker str
 		return nil, fmt.Errorf("%q is not a marker", marker)
 	}
 	k := run.Subject
-	lists := []string{fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100", k.Repo, k.Number)}
-	if run.Kind == core.KindPR {
+	lists := []string{fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number)}
+	if run.Subject.Kind == core.KindPR {
 		lists = append(lists,
-			fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", k.Repo, k.Number),
-			fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", k.Repo, k.Number))
+			fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number),
+			fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number))
 	}
 	for _, path := range lists {
 		items, err := p.getAll(ctx, path, markerPages)
@@ -69,7 +70,7 @@ func (p *Proxy) alreadyPosted(ctx context.Context, c *call, action, body string)
 	}
 	for _, e := range entries {
 		m, ok := policy.ParseMarker(e.Marker)
-		if e.Body != body || !ok || m.SHA != c.run.HeadSHA() {
+		if e.Body != body || !ok || m.SHA != c.run.Version {
 			continue
 		}
 		switch e.Outcome {
@@ -103,7 +104,7 @@ func (p *Proxy) settleByMarker(ctx context.Context, run *core.Run, owner string,
 		e.ResponseID, e.ResponseURL = itemID(found)
 		return true, p.d.Store.SettleAudit(ctx, e)
 	}
-	if !onSubject(e.Path, run.Subject.Number) {
+	if !onSubject(e.Path, github.RefOf(run.Subject).Number) {
 		return false, nil
 	}
 	e.Outcome, e.Reason = core.AuditFailed, "settled: its marker is not on the subject"

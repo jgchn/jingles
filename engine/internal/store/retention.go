@@ -25,7 +25,7 @@ ALTER TABLE subjects ADD COLUMN closed_at INTEGER NOT NULL DEFAULT 0;
 // already dropped.
 type ClosedSubject struct {
 	Key core.SubjectKey
-	// ClosedAt is when it closed: the snapshot's closed_at, else when it was last
+	// ClosedAt is when it closed, as its snapshot said, else when it was last
 	// stored.
 	ClosedAt time.Time
 	// Dropped is true once its snapshot is gone.
@@ -34,10 +34,8 @@ type ClosedSubject struct {
 
 // ClosedSubjects are every subject that is not open, or whose snapshot was dropped.
 func (s *Store) ClosedSubjects(ctx context.Context) ([]ClosedSubject, error) {
-	// CASE keeps json_extract off dropped snapshots, which are not JSON.
-	rows, err := s.db.QueryContext(ctx, `SELECT repo, number, snapshot, closed_at, updated_at FROM subjects
-		WHERE CASE WHEN snapshot = '' THEN 1 ELSE
-		coalesce(json_extract(snapshot, '$.pr.State'), json_extract(snapshot, '$.issue.State')) != 'open' END`)
+	rows, err := s.db.QueryContext(ctx, `SELECT subject, snapshot = '', closed_at, updated_at FROM subjects
+		WHERE NOT open OR snapshot = ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -45,20 +43,11 @@ func (s *Store) ClosedSubjects(ctx context.Context) ([]ClosedSubject, error) {
 	var out []ClosedSubject
 	for rows.Next() {
 		var c ClosedSubject
-		var js string
 		var closed, updated int64
-		if err := rows.Scan(&c.Key.Repo, &c.Key.Number, &js, &closed, &updated); err != nil {
+		if err := rows.Scan(&c.Key, &c.Dropped, &closed, &updated); err != nil {
 			return nil, err
 		}
-		c.Dropped, c.ClosedAt = js == "", fromTS(closed)
-		if !c.Dropped {
-			snap, err := decodeSnapshot(js)
-			if err != nil {
-				return nil, err
-			}
-			c.ClosedAt, _ = snap.CEL()["closed_at"].(time.Time)
-		}
-		if c.ClosedAt.IsZero() {
+		if c.ClosedAt = fromTS(closed); c.ClosedAt.IsZero() {
 			c.ClosedAt = fromTS(updated)
 		}
 		out = append(out, c)
@@ -67,16 +56,15 @@ func (s *Store) ClosedSubjects(ctx context.Context) ([]ClosedSubject, error) {
 }
 
 // DropSnapshots drops a closed subject's snapshot JSON, shared and per agent, and
-// keeps the small fields (last version, rounds, holds) and when it closed. A later
+// keeps the small fields (last version, rounds, holds). A later
 // snapshot, on a reopen, starts its agents from a baseline again.
 func (s *Store) DropSnapshots(ctx context.Context, c ClosedSubject) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE subjects SET snapshot = '', closed_at = ? WHERE repo = ? AND number = ?",
-			ts(c.ClosedAt), c.Key.Repo, c.Key.Number); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE subjects SET snapshot = '', closed_at = ? WHERE subject = ?",
+			ts(c.ClosedAt), c.Key); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE agent_subjects SET snapshot = '' WHERE repo = ? AND number = ?",
-			c.Key.Repo, c.Key.Number)
+		_, err := tx.ExecContext(ctx, "UPDATE agent_subjects SET snapshot = '' WHERE subject = ?", c.Key)
 		return err
 	})
 }
@@ -87,7 +75,7 @@ func (s *Store) DropSnapshots(ctx context.Context, c ClosedSubject) error {
 func (s *Store) ForgetSubject(ctx context.Context, key core.SubjectKey) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		for _, table := range []string{"subjects", "agent_subjects", "agent_marks", "pings", "pending_pings", "script_state"} {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE repo = ? AND number = ?", key.Repo, key.Number); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE subject = ?", key); err != nil {
 				return err
 			}
 		}

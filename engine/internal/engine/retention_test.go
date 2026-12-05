@@ -24,7 +24,7 @@ func TestRetention(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 
 	run := func(n int, status core.RunStatus, ended time.Time) *core.Run {
-		r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key(n), Trigger: "new_code",
+		r := &core.Run{Agent: "pr-reviewer", Subject: key(n), Trigger: "new_code",
 			Status: status, CreatedAt: ago(100 * day), EndedAt: ended}
 		if err := st.CreateRun(ctx, r); err != nil {
 			t.Fatal(err)

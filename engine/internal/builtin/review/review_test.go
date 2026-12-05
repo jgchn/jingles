@@ -10,6 +10,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -378,7 +379,7 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	e := newEnv(t)
 	e.hub.add(owner, "Mine.", "PENDING")
 	e.deliver(t, config.ModeManual, "", "Body.")
-	if err := e.d.Store.PutSubject(ctx, &core.PR{Repo: repo, Number: 7, State: "open"}, t0); err != nil {
+	if err := e.d.Store.PutSubject(ctx, &github.PR{Origin: "github", Repo: repo, Number: 7, State: "open"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	prReads := func() int {
@@ -391,7 +392,7 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	if n := prReads() - before; n != 0 {
 		t.Errorf("read the PR %d times", n)
 	}
-	if err := e.d.Store.PutSubject(ctx, &core.PR{Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
+	if err := e.d.Store.PutSubject(ctx, &github.PR{Origin: "github", Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	e.tick(t)
@@ -404,7 +405,7 @@ func TestApprovingAnExistingReviewIsForwarded(t *testing.T) {
 	e := newEnv(t)
 	rv := e.hub.add(owner, "", "PENDING")
 	m := policy.Marker{Agent: "pr-reviewer", Run: e.run.ID, Call: 1, SHA: sha}
-	req := &proxy.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(key) + "/1/events",
+	req := &proxy.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)) + "/1/events",
 		Repo: repo, Number: 7, Body: map[string]any{"event": "APPROVE", "body": policy.WithMarker("LGTM", m)}}
 	resp, err := e.d.Deliver(ctx, proxy.Delivery{Run: e.run, Mode: config.ModeAuto, Request: req, Marker: m})
 	if err != nil || resp.Status != http.StatusOK || rv.State != "APPROVED" {

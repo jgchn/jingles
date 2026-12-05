@@ -119,13 +119,13 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     proxy = asg.Proxy.from_environ(environ)
     raw = proxy.get(f"/github/repos/{env.repo}/pulls/{env.number}")
     head = (raw.get("head") or {}).get("sha") or ""
-    done = proxy.state_get(head) if head == ctx.get("head_sha") else None
+    done = proxy.state_get(head) if head == ctx.get("version") else None
     if done is not None and done.get("end"):  # a rerun on a head handed off says the same
         return result_line(str(done.get("end")), str(done.get("detail", "")))
     if done is None:
         if reason := why_not(raw, s.owner, env.repo):
             return result_line("NOT_CANDIDATE", reason)
-        if head != ctx.get("head_sha"):
+        if head != ctx.get("version"):
             return result_line("NOT_CANDIDATE", "The head moved since the READY review.")
         who = mark_ready(proxy, env, raw, s, ctx, now)
     else:  # marked ready by a run cut short before its requests

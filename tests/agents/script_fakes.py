@@ -399,12 +399,12 @@ class Run:
         ctx = {
             "run_id": 1,
             "agent": self.agent,
-            "subject": {"Repo": REPO, "Number": self.number},
+            "subject": f"github/pr/{REPO}#{self.number}",
             "kind": "pr",
             "trigger": "first_sight",
             "posting": self.posting,
             "config": self.settings,
-            "head_sha": self.head_sha,
+            "version": self.head_sha,
             "snapshot": self.snapshot,
         }
         (self.tmp / "run-context.json").write_text(json.dumps(ctx))

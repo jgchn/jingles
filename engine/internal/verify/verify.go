@@ -22,6 +22,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -111,7 +112,7 @@ func BuildJob(cfg *config.Config, run *core.Run, spec config.Verify, env map[str
 	if err != nil {
 		return nil, fmt.Errorf("cluster.sandbox_resources: %w", err)
 	}
-	m, err := k8s.PVCMount(c.DataDir, mirror.Dir(c.DataDir, run.Subject.Repo), MirrorPath, true)
+	m, err := k8s.PVCMount(c.DataDir, mirror.Dir(c.DataDir, github.RefOf(run.Subject).Repo), MirrorPath, true)
 	if err != nil {
 		return nil, err
 	}

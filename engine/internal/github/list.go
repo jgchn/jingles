@@ -14,11 +14,11 @@ import (
 // Listing is one cycle's look at a repo's open subjects of one kind (or, from
 // ListClosed, its recently closed ones).
 type Listing struct {
-	Open []core.SubjectKey // every subject listed, most recently updated first
+	Open []Ref // every subject listed, most recently updated first
 	// Changed are the subjects to snapshot again: listed for the first time since
 	// the client started, updated or pushed since the last listing, or no longer
 	// open (closed or merged).
-	Changed []core.SubjectKey
+	Changed []Ref
 	// NotModified: every page was a 304, so the listing cost no rate limit.
 	NotModified bool
 }
@@ -75,7 +75,7 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 				continue // moved between pages while we read them
 			}
 			now[it.Number] = listEntry{updated: it.UpdatedAt, head: it.Head.SHA}
-			out.Open = append(out.Open, core.SubjectKey{Repo: repo, Number: it.Number})
+			out.Open = append(out.Open, Ref{Repo: repo, Number: it.Number})
 		}
 		return nil
 	})
@@ -101,7 +101,7 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 	}
 	slices.Sort(gone)
 	for _, n := range gone {
-		out.Changed = append(out.Changed, core.SubjectKey{Repo: repo, Number: n})
+		out.Changed = append(out.Changed, Ref{Repo: repo, Number: n})
 	}
 	c.listed[stateKey] = now
 	return out, nil
@@ -110,7 +110,7 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 // Recheck makes the next listing report key as changed again, whether it is still
 // open or not. The engine calls it when a subject's snapshot failed, since the
 // listing already counted that change as seen.
-func (c *Client) Recheck(kind core.SubjectKind, key core.SubjectKey) {
+func (c *Client) Recheck(kind core.SubjectKind, key Ref) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, state := range []string{"open", "closed"} {

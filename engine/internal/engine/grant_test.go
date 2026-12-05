@@ -24,13 +24,13 @@ func TestRenderGrant(t *testing.T) {
 
 type liveSnapshots struct{ reads int }
 
-func (l *liveSnapshots) Snapshot(_ context.Context, _ core.SubjectKind, k core.SubjectKey, _ github.SnapshotOptions) (core.Snapshot, error) {
+func (l *liveSnapshots) Snapshot(_ context.Context, _ core.SubjectKind, k github.Ref, _ github.SnapshotOptions) (core.Snapshot, error) {
 	l.reads++
 	return pr(k.Number, head(shaC)), nil
 }
 
-func (l *liveSnapshots) CI(context.Context, core.SubjectKey, []string) (core.CI, error) {
-	return core.CI{State: core.CISuccess}, nil
+func (l *liveSnapshots) CI(context.Context, github.Ref, []string) (github.CI, error) {
+	return github.CI{State: github.CISuccess}, nil
 }
 
 func TestSnapshotsServeTheWatchsSnapshot(t *testing.T) {

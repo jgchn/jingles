@@ -118,9 +118,8 @@ def run_env(environ: dict[str, str]) -> RunEnv:
     except (OSError, ValueError) as e:
         raise ScriptError(f"cannot read the run context {path}: {e}") from e
     subject = ctx.get("subject") if isinstance(ctx, dict) else None
-    repo = subject.get("Repo") if isinstance(subject, dict) else None
-    number = subject.get("Number") if isinstance(subject, dict) else None
-    if not isinstance(repo, str) or "/" not in repo or type(number) is not int or number < 1:
+    repo, number = github_ref(subject)
+    if not repo:
         raise ScriptError(f"the run context names no PR: {subject!r}")
     if ctx.get("kind") != "pr":
         raise ScriptError(f"the CI approver handles PRs, not {ctx.get('kind')!r}")
@@ -133,8 +132,18 @@ def run_env(environ: dict[str, str]) -> RunEnv:
         mirror=Path(_require(environ, "JINGLES_MIRROR")),
         agents_dir=Path(environ.get("JINGLES_AGENTS_DIR") or "/etc/jingles-agents"),
         config=config,
-        head_sha=str(ctx.get("head_sha") or ""),
+        head_sha=str(ctx.get("version") or ""),
     )
+
+
+def github_ref(subject: Any) -> tuple[str, int]:
+    """The repo and number of a GitHub subject key, github/pr/<owner>/<name>#<number>
+    (the origin is the connection's name); ("", 0) for anything else."""
+    parts = subject.split("/", 2) if isinstance(subject, str) else []
+    repo, _, num = parts[2].rpartition("#") if len(parts) == 3 else ("", "", "")
+    if "/" not in repo or not num.isdigit() or int(num) < 1:
+        return "", 0
+    return repo, int(num)
 
 
 def _require(environ: dict[str, str], name: str) -> str:

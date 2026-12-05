@@ -18,6 +18,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
@@ -46,7 +47,7 @@ cluster: { data_dir: %s }
 
 func claudeSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 17, Agent: "pr-reviewer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
+		Run: core.Run{ID: 17, Agent: "pr-reviewer", Subject: github.Key("github", core.KindPR, repo, 1234),
 			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeClaude, Image: "ghcr.io/jgchn/jingles:main", Model: "opus-internal",
 		Checkout: core.CheckoutRead, Sandbox: true, Token: "run-token-secret",
@@ -55,7 +56,7 @@ func claudeSpec() core.LaunchSpec {
 
 func scriptSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 18, Agent: "pr-assigner", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
+		Run: core.Run{ID: 18, Agent: "pr-assigner", Subject: github.Key("github", core.KindPR, repo, 1234),
 			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeScript, Image: "ghcr.io/jgchn/jingles-sandbox:main", Script: "assigner.py",
 		Checkout: core.CheckoutRead, Token: "run-token-secret",
@@ -108,14 +109,14 @@ func TestJobName(t *testing.T) {
 	if got := JobName(run); got != "jingles-pr-reviewer-inference-sim-1234-ab12cd3-17" {
 		t.Errorf("JobName = %s", got)
 	}
-	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: core.SubjectKey{Repo: "o/x", Number: 1}}
+	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: github.Key("github", core.KindIssue, "o/x", 1)}
 	if got := JobName(issue); got != "jingles-issue-reviewer-x-1-tip-2" {
 		t.Errorf("JobName(issue) = %s", got)
 	}
 	long := core.Run{ID: 123456, Agent: "pr-reviewer", Version: strings.Repeat("f", 40),
-		Subject: core.SubjectKey{Repo: "org/My_Very.Long" + strings.Repeat("-repo", 20), Number: 98765}}
+		Subject: github.Key("github", core.KindPR, "org/My_Very.Long"+strings.Repeat("-repo", 20), 98765)}
 	name := JobName(long)
-	if len(name) > 63 || !strings.HasSuffix(name, "-98765-fffffff-123456") || strings.Contains(name, "--") ||
+	if len(name) > 63 || !strings.HasSuffix(name, "-fffffff-123456") || strings.Contains(name, "--") ||
 		strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		t.Errorf("JobName(long) = %s", name)
 	}
@@ -540,7 +541,7 @@ func TestReconcileAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	busy, idle := core.SubjectKey{Repo: repo, Number: 1}, core.SubjectKey{Repo: repo, Number: 2}
+	busy, idle := github.Key("github", core.KindPR, repo, 1), github.Key("github", core.KindPR, repo, 2)
 	for _, key := range []core.SubjectKey{busy, idle} {
 		if err := os.MkdirAll(WorktreeDir(dataDir, key), 0o755); err != nil {
 			t.Fatal(err)

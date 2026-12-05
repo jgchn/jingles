@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -47,7 +48,7 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	req := &Request{
 		Action: actions[0], Method: http.MethodPost, Path: core.ProxyPushPath,
-		Repo: c.run.Subject.Repo, Number: c.run.Subject.Number,
+		Repo: github.RefOf(c.run.Subject).Repo, Number: github.RefOf(c.run.Subject).Number,
 		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
 	}
 	c.entry.Action, c.entry.Summary = req.Action, req.Action+": push "+pr.Commit
@@ -90,7 +91,9 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if err := p.d.Store.MarkRunPushed(ctx, c.run.ID); err != nil {
 		p.d.Log.Error("api-proxy: marking a run pushed", "run", c.run.ID, "err", err)
 	}
-	c.entry.Outcome, c.entry.Status, c.entry.ResponseID = core.AuditOK, http.StatusOK, res.Pushed
+	// The commit is the subject version the run made, so its own push wakes
+	// nothing.
+	c.entry.Outcome, c.entry.Status, c.entry.ResponseID, c.entry.Version = core.AuditOK, http.StatusOK, res.Pushed, res.Pushed
 	p.record(ctx, c)
 	writeJSON(w, http.StatusOK, res)
 }

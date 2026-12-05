@@ -14,7 +14,7 @@ func listed(n int, updated int, head string) map[string]any {
 	return map[string]any{"number": n, "updated_at": at(updated), "head": map[string]any{"sha": head}}
 }
 
-func numbers(keys []core.SubjectKey) []int {
+func numbers(keys []Ref) []int {
 	var out []int
 	for _, k := range keys {
 		out = append(out, k.Number)
@@ -63,8 +63,8 @@ func TestListPRsReportsChanges(t *testing.T) {
 	}
 
 	// A snapshot that failed is reported again, open or gone.
-	c.Recheck(core.KindPR, core.SubjectKey{Repo: repo, Number: 3})
-	c.Recheck(core.KindPR, core.SubjectKey{Repo: repo, Number: 1})
+	c.Recheck(core.KindPR, Ref{Repo: repo, Number: 3})
+	c.Recheck(core.KindPR, Ref{Repo: repo, Number: 1})
 	if again := list(); !slices.Equal(numbers(again.Changed), []int{3, 1}) || !again.NotModified {
 		t.Errorf("rechecked listing = %+v", again)
 	}

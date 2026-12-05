@@ -355,7 +355,7 @@ func Parse(file, text string) (*Agent, error) {
 		if w.Connection != ConnGitHub {
 			bad("source.connection must be %s, got %q", ConnGitHub, w.Connection)
 		}
-		if !a.Source.Kind.Valid() {
+		if a.Source.Kind != core.KindPR && a.Source.Kind != core.KindIssue {
 			bad("source.kind must be pr or issue, got %q", w.Kind)
 		}
 		if w.Every != nil {

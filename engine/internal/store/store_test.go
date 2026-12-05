@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 var (
-	ctx = context.Background()
-	t0  = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	pr  = core.SubjectKey{Repo: "inference-sim/inference-sim", Number: 42}
+	ctx    = context.Background()
+	t0     = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	prRepo = "inference-sim/inference-sim"
+	pr     = github.Key("github", core.KindPR, prRepo, 42)
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -74,17 +76,17 @@ func TestMigrations(t *testing.T) {
 
 func TestRuns(t *testing.T) {
 	s, _ := open(t)
-	r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code",
+	r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code",
 		Version: "abc", Status: core.RunQueued, AgentsConfigMap: "jingles-agents-5f7c", TokenHash: "h1", CreatedAt: t0}
 	if err := s.CreateRun(ctx, r); err != nil || r.ID == 0 {
 		t.Fatalf("CreateRun: %v, id %d", err, r.ID)
 	}
-	other := &core.Run{Agent: "pr-fixer", Kind: core.KindPR, Subject: pr, Trigger: "next", Status: core.RunSucceeded, CreatedAt: t0}
+	other := &core.Run{Agent: "pr-fixer", Subject: pr, Trigger: "next", Status: core.RunSucceeded, CreatedAt: t0}
 	if err := s.CreateRun(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	// Token hashes are unique, but runs without one may share "".
-	if err := s.CreateRun(ctx, &core.Run{Agent: "x", Kind: core.KindPR, Subject: pr, Status: core.RunQueued, TokenHash: "h1", CreatedAt: t0}); err == nil {
+	if err := s.CreateRun(ctx, &core.Run{Agent: "x", Subject: pr, Status: core.RunQueued, TokenHash: "h1", CreatedAt: t0}); err == nil {
 		t.Error("duplicate token hash accepted")
 	}
 
@@ -134,8 +136,8 @@ func TestSubjects(t *testing.T) {
 	if _, err := s.GetSubject(ctx, pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing subject: %v", err)
 	}
-	snap := &core.PR{Repo: pr.Repo, Number: pr.Number, HeadSHA: "abc", Author: "jgchn", State: "open",
-		CI:              core.CI{State: core.CIAwaitingApproval, HeldRuns: []core.HeldRun{{ID: 7, Name: "CI", Path: ".github/workflows/ci.yml"}}},
+	snap := &github.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc", Author: "jgchn", State: "open",
+		CI:              github.CI{State: github.CIAwaitingApproval, HeldRuns: []github.HeldRun{{ID: 7, Name: "CI", Path: ".github/workflows/ci.yml"}}},
 		LastRequestedAt: t0}
 	if err := s.PutSubject(ctx, snap, t0); err != nil {
 		t.Fatal(err)
@@ -145,16 +147,16 @@ func TestSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.GetSubject(ctx, pr)
-	p, ok := got.(*core.PR)
+	p, ok := got.(*github.PR)
 	if err != nil || !ok || p.Version() != "def" || p.CI.HeldRuns[0].ID != 7 || !p.LastRequestedAt.Equal(t0) {
 		t.Errorf("GetSubject = %+v, %v", got, err)
 	}
 
-	issue := core.SubjectKey{Repo: pr.Repo, Number: 43}
-	if err := s.PutSubject(ctx, &core.Issue{Repo: issue.Repo, Number: issue.Number, State: "open", Labels: []string{"bug"}}, t0); err != nil {
+	issue := github.Key("github", core.KindIssue, prRepo, 43)
+	if err := s.PutSubject(ctx, &github.Issue{Origin: "github", Repo: prRepo, Number: 43, State: "open", Labels: []string{"bug"}}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetSubject(ctx, issue); got.Kind() != core.KindIssue || got.(*core.Issue).Labels[0] != "bug" {
+	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != core.KindIssue || got.(*github.Issue).Labels[0] != "bug" {
 		t.Errorf("issue = %+v", got)
 	}
 }
@@ -164,7 +166,7 @@ func TestAgentSubjects(t *testing.T) {
 	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("first sight: %v", err)
 	}
-	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &core.PR{Repo: pr.Repo, Number: pr.Number, HeadSHA: "abc"},
+	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &github.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc"},
 		FirstSeen: t0, HoldSince: t0, HoldVersion: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)
@@ -195,13 +197,13 @@ func TestAgentSubjects(t *testing.T) {
 
 func TestAudit(t *testing.T) {
 	s, _ := open(t)
-	run := &core.Run{Agent: "issue-reviewer", Kind: core.KindIssue, Subject: pr, Status: core.RunRunning, CreatedAt: t0}
+	run := &core.Run{Agent: "issue-reviewer", Subject: pr, Status: core.RunRunning, CreatedAt: t0}
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	add := func(action string, outcome core.AuditOutcome, at time.Time) *core.AuditEntry {
 		e := &core.AuditEntry{RunID: run.ID, At: at, Agent: run.Agent, Subject: pr, Action: action,
-			Method: "POST", Path: "/repos/" + pr.Repo + "/issues/42/comments", Outcome: outcome}
+			Method: "POST", Path: "/repos/" + prRepo + "/issues/42/comments", Outcome: outcome}
 		if err := s.AppendAudit(ctx, e); err != nil {
 			t.Fatal(err)
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 const sha40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -17,7 +18,7 @@ var repoPath = "repos/" + testRepo
 func setRunKind(t *testing.T, kind core.SubjectKind) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), core.RunContextFile)
-	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Repo: testRepo, Number: 7}})
+	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: github.Key("github", core.KindPR, testRepo, 7)})
 	writeFile(t, path, string(b))
 	t.Setenv(core.EnvRunContext, path)
 }

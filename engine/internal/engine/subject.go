@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -33,7 +32,7 @@ func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentf
 // forAgent is the shared snapshot as one agent sees it: its ignore_checks left
 // out of CI.
 func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
-	pr, ok := snap.(*core.PR)
+	pr, ok := snap.(*github.PR)
 	if !ok {
 		return snap
 	}
@@ -83,7 +82,7 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 		policy.VarLastVersion: st.LastVersion, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 		policy.VarEnds:         e.ends(ctx, st.Subject),
-		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, st.Subject.Repo).UTC(),
+		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, github.RefOf(st.Subject).Repo).UTC(),
 	}
 }
 
@@ -178,25 +177,6 @@ func author(snap core.Snapshot) string {
 func timeField(m map[string]any, k string) time.Time {
 	t, _ := m[k].(time.Time)
 	return t
-}
-
-// subjectURL is where a person looks at the subject.
-func subjectURL(key core.SubjectKey, kind core.SubjectKind) string {
-	if kind == core.KindIssue {
-		return fmt.Sprintf("https://github.com/%s/issues/%d", key.Repo, key.Number)
-	}
-	return fmt.Sprintf("https://github.com/%s/pull/%d", key.Repo, key.Number)
-}
-
-// label is "name#123 title", as today's pings name a PR.
-func label(snap core.Snapshot) string {
-	k := snap.Key()
-	_, name, _ := strings.Cut(k.Repo, "/")
-	s := fmt.Sprintf("%s#%d", name, k.Number)
-	if t, _ := snap.CEL()["title"].(string); t != "" {
-		s += " " + t
-	}
-	return s
 }
 
 func randomToken() (string, error) {

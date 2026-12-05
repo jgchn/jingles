@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func marker(agent string, run int64) string {
@@ -27,7 +28,7 @@ func TestScopeOwn(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.snaps.snap.(*core.PR).RequestedEver = true
+			h.snaps.snap.(*github.PR).RequestedEver = true
 			var scopeVars, forwarded []map[string]any
 			h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
 				switch {
@@ -74,25 +75,25 @@ func TestScopeWhenGreen(t *testing.T) {
 		status      int
 		refuse      string
 	}{
-		{name: "green", page2Thread: "nit: rename it\n\n" + marker("pr-reviewer", 3), ci: core.CISuccess, status: 200},
-		{name: "no checks", page2Thread: "**nit** spacing\n\n" + marker("pr-reviewer", 3), ci: core.CINone, status: 200},
-		{name: "an open thread on page two", page2Thread: "This leaks.\n\n" + marker("pr-reviewer", 3), ci: core.CISuccess,
+		{name: "green", page2Thread: "nit: rename it\n\n" + marker("pr-reviewer", 3), ci: github.CISuccess, status: 200},
+		{name: "no checks", page2Thread: "**nit** spacing\n\n" + marker("pr-reviewer", 3), ci: github.CINone, status: 200},
+		{name: "an open thread on page two", page2Thread: "This leaks.\n\n" + marker("pr-reviewer", 3), ci: github.CISuccess,
 			status: 403, refuse: "scope when-green does not allow this"},
-		{name: "held CI", page2Thread: "nit: x\n\n" + marker("pr-reviewer", 3), ci: core.CIAwaitingApproval,
+		{name: "held CI", page2Thread: "nit: x\n\n" + marker("pr-reviewer", 3), ci: github.CIAwaitingApproval,
 			status: 403, refuse: "when-green"},
-		{name: "already approved this head", page2Thread: "nit: x\n\n" + marker("pr-reviewer", 3), ci: core.CISuccess,
+		{name: "already approved this head", page2Thread: "nit: x\n\n" + marker("pr-reviewer", 3), ci: github.CISuccess,
 			reviews: []any{map[string]any{"author": map[string]any{"login": "jgchn"}, "body": "LGTM\n\n" + marker("pr-reviewer", 2),
 				"commit": map[string]any{"oid": head}}},
 			status: 403, refuse: "when-green"},
-		{name: "another commit", commit: head2, ci: core.CISuccess, status: 403, refuse: "must be this run's head"},
-		{name: "the head moved", snapHead: head2, ci: core.CISuccess, status: 409, refuse: "head moved"},
+		{name: "another commit", commit: head2, ci: github.CISuccess, status: 403, refuse: "must be this run's head"},
+		{name: "the head moved", snapHead: head2, ci: github.CISuccess, status: 409, refuse: "head moved"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
-			snap := h.snaps.snap.(*core.PR)
+			snap := h.snaps.snap.(*github.PR)
 			snap.RequestedEver = true
-			h.snaps.ci = core.CI{State: tt.ci}
+			h.snaps.ci = github.CI{State: tt.ci}
 			token, run := h.newRun("pr-reviewer")
 			if tt.snapHead != "" {
 				snap.HeadSHA = tt.snapHead

@@ -190,13 +190,19 @@ func (h *harness) at(d time.Duration) {
 	h.e.Step(h.ctx)
 }
 
+// runs are the runs on PR or issue n, oldest first: GitHub numbers both from one
+// sequence, so only one kind has any.
 func (h *harness) runs(n int) []*core.Run {
 	h.t.Helper()
-	rs, err := h.st.SubjectRuns(h.ctx, key(n), "", 100)
-	if err != nil {
-		h.t.Fatal(err)
+	var rs []*core.Run
+	for _, k := range []core.SubjectKey{key(n), issueKey(n)} {
+		got, err := h.st.SubjectRuns(h.ctx, k, "", 100)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		rs = append(rs, got...)
 	}
-	slices.Reverse(rs)
+	slices.SortFunc(rs, func(a, b *core.Run) int { return int(a.ID - b.ID) })
 	return rs
 }
 
@@ -257,7 +263,7 @@ func (h *harness) writeResult(id int64, res core.RunResult) {
 // pushed records, as api-proxy and the push built-in would, that run r pushed sha.
 func (h *harness) pushed(sha string) func(*core.Run) {
 	return func(r *core.Run) {
-		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: sha})
+		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: sha, Version: sha})
 		if err := h.st.MarkRunPushed(h.ctx, r.ID); err != nil {
 			h.t.Fatal(err)
 		}
@@ -279,23 +285,28 @@ func (h *harness) audit(r *core.Run, e *core.AuditEntry) {
 
 func (h *harness) agentSubject(agent string, n int) *store.AgentSubject {
 	h.t.Helper()
-	st, err := h.st.GetAgentSubject(h.ctx, agent, key(n))
+	k := key(n)
+	if _, ok := h.gh.issues[n]; ok {
+		k = issueKey(n)
+	}
+	st, err := h.st.GetAgentSubject(h.ctx, agent, k)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	return st
 }
 
-func key(n int) core.SubjectKey { return core.SubjectKey{Repo: repo, Number: n} }
+func key(n int) core.SubjectKey      { return github.Key("github", core.KindPR, repo, n) }
+func issueKey(n int) core.SubjectKey { return github.Key("github", core.KindIssue, repo, n) }
 
 // PR snapshots.
 
-type prOpt func(*core.PR)
+type prOpt func(*github.PR)
 
 // pr is someone else's open PR requesting my review, at head A, mergeable, with
 // no checks.
-func pr(n int, opts ...prOpt) *core.PR {
-	p := &core.PR{
+func pr(n int, opts ...prOpt) *github.PR {
+	p := &github.PR{
 		Repo: repo, Number: n, Title: "Fix it", Author: "alice", HeadSHA: shaA, State: "open",
 		Mergeable: "MERGEABLE", RequestedNow: true, RequestedEver: true,
 		LastRequestedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour),
@@ -307,37 +318,37 @@ func pr(n int, opts ...prOpt) *core.PR {
 	return p
 }
 
-func mine(p *core.PR) { p.Author, p.RequestedNow, p.RequestedEver = owner, false, false }
-func notRequested(p *core.PR) {
+func mine(p *github.PR) { p.Author, p.RequestedNow, p.RequestedEver = owner, false, false }
+func notRequested(p *github.PR) {
 	p.RequestedNow, p.RequestedEver, p.LastRequestedAt = false, false, time.Time{}
 }
-func head(sha string) prOpt    { return func(p *core.PR) { p.HeadSHA = sha } }
-func state(s string) prOpt     { return func(p *core.PR) { p.State = s } }
-func mergeable(m string) prOpt { return func(p *core.PR) { p.Mergeable = m } }
-func human(at time.Time) prOpt { return func(p *core.PR) { p.HumanActivityAt = at } }
+func head(sha string) prOpt    { return func(p *github.PR) { p.HeadSHA = sha } }
+func state(s string) prOpt     { return func(p *github.PR) { p.State = s } }
+func mergeable(m string) prOpt { return func(p *github.PR) { p.Mergeable = m } }
+func human(at time.Time) prOpt { return func(p *github.PR) { p.HumanActivityAt = at } }
 func requested(at time.Time) prOpt {
-	return func(p *core.PR) { p.LastRequestedAt, p.RequestedEver = at, true }
+	return func(p *github.PR) { p.LastRequestedAt, p.RequestedEver = at, true }
 }
-func updated(at time.Time) prOpt { return func(p *core.PR) { p.UpdatedAt = at } }
-func checks(cs ...core.CheckRun) prOpt {
-	return func(p *core.PR) { p.CI.Checks = cs }
+func updated(at time.Time) prOpt { return func(p *github.PR) { p.UpdatedAt = at } }
+func checks(cs ...github.CheckRun) prOpt {
+	return func(p *github.PR) { p.CI.Checks = cs }
 }
-func heldRun(p *core.PR) {
-	p.CI.HeldRuns = []core.HeldRun{{ID: 9, Name: "CI", Path: ".github/workflows/ci.yml"}}
+func heldRun(p *github.PR) {
+	p.CI.HeldRuns = []github.HeldRun{{ID: 9, Name: "CI", Path: ".github/workflows/ci.yml"}}
 }
 
 var (
-	pending = core.CheckRun{Name: "test", Status: "in_progress"}
-	green   = core.CheckRun{Name: "test", Status: "completed", Conclusion: "success"}
-	red     = core.CheckRun{Name: "test", Status: "completed", Conclusion: "failure"}
+	pending = github.CheckRun{Name: "test", Status: "in_progress"}
+	green   = github.CheckRun{Name: "test", Status: "completed", Conclusion: "success"}
+	red     = github.CheckRun{Name: "test", Status: "completed", Conclusion: "failure"}
 )
 
 // Fakes.
 
 type fakeGitHub struct {
 	mu        sync.Mutex
-	prs       map[int]*core.PR
-	issues    map[int]*core.Issue
+	prs       map[int]*github.PR
+	issues    map[int]*github.Issue
 	version   map[int]int
 	listed    map[int]int
 	marked    map[int][]github.Posted
@@ -347,17 +358,17 @@ type fakeGitHub struct {
 	snapErr   map[int]error
 	listErr   map[string]error // by repo
 	closedErr error
-	rechecks  []core.SubjectKey
+	rechecks  []github.Ref
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{prs: map[int]*core.PR{}, issues: map[int]*core.Issue{}, version: map[int]int{}, listed: map[int]int{},
+	return &fakeGitHub{prs: map[int]*github.PR{}, issues: map[int]*github.Issue{}, version: map[int]int{}, listed: map[int]int{},
 		marked: map[int][]github.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{},
 		listErr: map[string]error{}}
 }
 
 // set changes a PR on "GitHub": the next listing reports it changed.
-func (f *fakeGitHub) set(p *core.PR) {
+func (f *fakeGitHub) set(p *github.PR) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prs[p.Number] = p
@@ -365,7 +376,7 @@ func (f *fakeGitHub) set(p *core.PR) {
 }
 
 // quietly changes a PR without updated_at moving: CI and mergeable do that.
-func (f *fakeGitHub) quietly(p *core.PR) {
+func (f *fakeGitHub) quietly(p *github.PR) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prs[p.Number] = p
@@ -379,7 +390,7 @@ func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*github.Listing, erro
 	}
 	out := &github.Listing{}
 	for _, n := range slices.Sorted(maps.Keys(f.prs)) {
-		k := core.SubjectKey{Repo: r, Number: n}
+		k := github.Ref{Repo: r, Number: n}
 		open := f.prs[n].State == "open"
 		if open {
 			out.Open = append(out.Open, k)
@@ -397,7 +408,7 @@ func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, e
 	defer f.mu.Unlock()
 	out := &github.Listing{}
 	for _, n := range slices.Sorted(maps.Keys(f.issues)) {
-		k := core.SubjectKey{Repo: r, Number: n}
+		k := github.Ref{Repo: r, Number: n}
 		if f.issues[n].State == "open" {
 			out.Open = append(out.Open, k)
 		}
@@ -419,7 +430,7 @@ func (f *fakeGitHub) ListClosed(context.Context, core.SubjectKind, string, time.
 }
 
 // setIssue changes an issue on "GitHub"; issue numbers must not be PR numbers.
-func (f *fakeGitHub) setIssue(is *core.Issue) {
+func (f *fakeGitHub) setIssue(is *github.Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issues[is.Number] = is
@@ -427,13 +438,13 @@ func (f *fakeGitHub) setIssue(is *core.Issue) {
 }
 
 // quietIssue changes an issue without updated_at moving: reactions do that.
-func (f *fakeGitHub) quietIssue(is *core.Issue) {
+func (f *fakeGitHub) quietIssue(is *github.Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issues[is.Number] = is
 }
 
-func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error) {
+func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k github.Ref, opts github.SnapshotOptions) (core.Snapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.snapOpts = append(f.snapOpts, opts)
@@ -456,14 +467,14 @@ func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k core.S
 	return &cp, nil
 }
 
-func (f *fakeGitHub) Recheck(_ core.SubjectKind, k core.SubjectKey) {
+func (f *fakeGitHub) Recheck(_ core.SubjectKind, k github.Ref) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rechecks = append(f.rechecks, k)
 	f.listed[k.Number] = -1
 }
 
-func (f *fakeGitHub) MarkedReviews(_ context.Context, k core.SubjectKey) ([]github.Posted, error) {
+func (f *fakeGitHub) MarkedReviews(_ context.Context, k github.Ref) ([]github.Posted, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.marked[k.Number], nil
@@ -514,12 +525,12 @@ func newFakeLauncher() *fakeLauncher {
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, spec core.LaunchSpec) error {
-	l.tried = append(l.tried, spec.Run.Subject.Number)
+	l.tried = append(l.tried, github.RefOf(spec.Run.Subject).Number)
 	if err := l.failNext; err != nil {
 		l.failNext = nil
 		return err
 	}
-	if err := l.failFor[spec.Run.Subject.Number]; err != nil {
+	if err := l.failFor[github.RefOf(spec.Run.Subject).Number]; err != nil {
 		return err
 	}
 	l.launched = append(l.launched, spec)

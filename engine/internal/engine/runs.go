@@ -18,6 +18,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -346,13 +347,15 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	}
 }
 
-func isBackfill(r *core.Run) bool { return r.Kind != core.KindPR && r.Trigger == agentfile.FirstSight }
+func isBackfill(r *core.Run) bool {
+	return r.Subject.Kind != core.KindPR && r.Trigger == agentfile.FirstSight
+}
 
 // startRank orders queued runs: PRs before issues, and a first-sight run after
 // the other runs of its kind.
 func startRank(r *core.Run) int {
 	rank := 0
-	if r.Kind != core.KindPR {
+	if r.Subject.Kind != core.KindPR {
 		rank += 2
 	}
 	if r.Trigger == agentfile.FirstSight {
@@ -387,10 +390,10 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	r.AgentsConfigMap = p.name
 	r.Version = snap.Version()
 	if a.Checkout != core.CheckoutNone {
-		ok, tried := synced[key.Repo]
+		ok, tried := synced[github.RefOf(key).Repo]
 		if !tried {
 			ok = e.syncMirror(ctx, key)
-			synced[key.Repo] = ok
+			synced[github.RefOf(key).Repo] = ok
 		}
 		if !ok {
 			return false, false
@@ -490,8 +493,8 @@ func (e *Engine) syncMirror(ctx context.Context, key core.SubjectKey) bool {
 	if e.d.SyncMirror == nil {
 		return true
 	}
-	if err := e.d.SyncMirror(ctx, key.Repo); err != nil {
-		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", key.Repo, err), nil)
+	if err := e.d.SyncMirror(ctx, github.RefOf(key).Repo); err != nil {
+		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", github.RefOf(key).Repo, err), nil)
 		return false
 	}
 	return true
@@ -514,7 +517,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 		return err
 	}
 	rc := core.RunContext{
-		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Kind, Trigger: r.Trigger, HeadSHA: r.HeadSHA(),
+		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Subject.Kind, Trigger: r.Trigger, Version: r.Version, URL: snap.URL(),
 		Grant: RenderGrant(cfg, a.Name), Posting: string(cfg.PostingMode(author(snap))),
 		Config: cfg.JSONValues(), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
 	}

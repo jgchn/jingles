@@ -86,7 +86,10 @@ type RunContext struct {
 	Subject SubjectKey  `json:"subject"`
 	Kind    SubjectKind `json:"kind"`
 	Trigger string      `json:"trigger"`
-	HeadSHA string      `json:"head_sha,omitempty"`
+	// Version is the subject's version the run works on (a PR's head commit).
+	Version string `json:"version,omitempty"`
+	// URL is where a person looks at the subject, "" when it has no page.
+	URL string `json:"url,omitempty"`
 	// LastVersion is the subject's version at this agent's last successful run.
 	LastVersion string `json:"last_version,omitempty"`
 	// Grant is the run's grant rendered for the prompt: what it may read and do.
