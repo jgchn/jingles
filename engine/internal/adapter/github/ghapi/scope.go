@@ -15,7 +15,9 @@ import (
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
@@ -141,7 +143,9 @@ func (p *API) verify(ctx context.Context, c *call, s *config.Scope, vars map[str
 	if p.d.Verifier == nil {
 		return errors.New("no verifier is configured")
 	}
-	ok, err := p.d.Verifier.Verify(ctx, c.run, *s.Verify, env)
+	// The script reads the mirror of the run's own repo.
+	source := mirror.Dir(p.d.Config().Cluster.DataDir, ghclient.RefOf(c.run.Subject).Repo)
+	ok, err := p.d.Verifier.Verify(ctx, adapter.VerifyRequest{Run: c.run, Source: source, Image: s.Verify.Image, Script: s.Verify.Script, Env: env})
 	if err != nil {
 		return fmt.Errorf("verify: %v", err)
 	}

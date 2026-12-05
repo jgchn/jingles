@@ -236,12 +236,14 @@ func (f *fakeJudge) Judge(_ context.Context, criteria string, input []string) (b
 }
 
 type fakeVerifier struct {
-	env    []map[string]string
-	answer bool
+	env     []map[string]string
+	sources []string
+	answer  bool
 }
 
-func (f *fakeVerifier) Verify(_ context.Context, _ *core.Run, _ config.Verify, env map[string]string) (bool, error) {
-	f.env = append(f.env, env)
+func (f *fakeVerifier) Verify(_ context.Context, req adapter.VerifyRequest) (bool, error) {
+	f.env = append(f.env, req.Env)
+	f.sources = append(f.sources, req.Source)
 	return f.answer, nil
 }
 

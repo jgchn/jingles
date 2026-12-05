@@ -1,5 +1,6 @@
 // Package verify runs a verify: scope's script (generic-agents.md Part 5) in a
-// sandbox-style Job: the run's repo mirror mounted read-only, no network (the
+// sandbox-style Job: the source the adapter names (the GitHub adapter's mirror of
+// the run's repo) mounted read-only, no network (the
 // sandbox role's NetworkPolicy), no token, and no service account token. The
 // script's exit code is the answer. One Job per call; the warm pool the design
 // describes is left for later.
@@ -20,16 +21,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
-	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
 const (
-	// MirrorPath is where the script finds the repo, as in the design's example.
+	// MirrorPath is where the script finds the source, as in the design's example.
 	MirrorPath = "/mirror"
 	// Deadline bounds one verify Job; a check of git ancestry takes seconds.
 	Deadline = 2 * time.Minute
@@ -38,7 +37,7 @@ const (
 	scratch   = "/tmp"
 )
 
-// Verifier implements ghapi.Verifier with one Job per call.
+// Verifier implements adapter.Verifier with one Job per call.
 type Verifier struct {
 	Client    kubernetes.Interface
 	Namespace string
@@ -48,14 +47,13 @@ type Verifier struct {
 	seq atomic.Int64
 }
 
-var _ ghapi.Verifier = (*Verifier)(nil)
+var _ adapter.Verifier = (*Verifier)(nil)
 
-// Verify runs v's script for run with env (already shape-checked) and reports
-// whether it exited 0. A Job that hit its deadline or could not run is an error,
+// Verify runs req's script and reports whether it exited 0. A Job that hit its deadline or could not run is an error,
 // not a no, so the scope refuses with the reason.
-func (v *Verifier) Verify(ctx context.Context, run *core.Run, spec config.Verify, env map[string]string) (bool, error) {
+func (v *Verifier) Verify(ctx context.Context, req adapter.VerifyRequest) (bool, error) {
 	cfg := v.Config()
-	job, err := BuildJob(cfg, run, spec, env, fmt.Sprintf("jingles-verify-%d-%d", run.ID, v.seq.Add(1)))
+	job, err := BuildJob(cfg, req, fmt.Sprintf("jingles-verify-%d-%d", req.Run.ID, v.seq.Add(1)))
 	if err != nil {
 		return false, err
 	}
@@ -97,10 +95,10 @@ func (v *Verifier) Verify(ctx context.Context, run *core.Run, spec config.Verify
 }
 
 // BuildJob is the verify Job: the script under sh on the configured image, with
-// the mirror read-only and a scratch tmpfs, as the sandbox role.
-func BuildJob(cfg *config.Config, run *core.Run, spec config.Verify, env map[string]string, name string) (*batchv1.Job, error) {
+// the source read-only and a scratch tmpfs, as the sandbox role.
+func BuildJob(cfg *config.Config, req adapter.VerifyRequest, name string) (*batchv1.Job, error) {
 	c := cfg.Cluster
-	key := spec.Image
+	key := req.Image
 	if key == "" {
 		key = "sandbox"
 	}
@@ -112,16 +110,16 @@ func BuildJob(cfg *config.Config, run *core.Run, spec config.Verify, env map[str
 	if err != nil {
 		return nil, fmt.Errorf("cluster.sandbox_resources: %w", err)
 	}
-	m, err := k8s.PVCMount(c.DataDir, mirror.Dir(c.DataDir, ghclient.RefOf(run.Subject).Repo), MirrorPath, true)
+	m, err := k8s.PVCMount(c.DataDir, req.Source, MirrorPath, true)
 	if err != nil {
 		return nil, err
 	}
 	var vars []corev1.EnvVar
-	for _, k := range slices.Sorted(maps.Keys(env)) {
-		vars = append(vars, corev1.EnvVar{Name: k, Value: env[k]})
+	for _, k := range slices.Sorted(maps.Keys(req.Env)) {
+		vars = append(vars, corev1.EnvVar{Name: k, Value: req.Env[k]})
 	}
 	vars = append(vars, corev1.EnvVar{Name: "HOME", Value: scratch}, corev1.EnvVar{Name: "TMPDIR", Value: scratch})
-	labels := k8s.Labels(k8s.RoleSandbox, run.ID)
+	labels := k8s.Labels(k8s.RoleSandbox, req.Run.ID)
 	deadline := int64(Deadline.Seconds())
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
@@ -136,7 +134,7 @@ func BuildJob(cfg *config.Config, run *core.Run, spec config.Verify, env map[str
 						Name:            "verify",
 						Image:           image,
 						ImagePullPolicy: k8s.PullPolicy(image),
-						Command:         []string{"sh", "-c", spec.Script},
+						Command:         []string{"sh", "-c", req.Script},
 						Env:             vars,
 						WorkingDir:      scratch,
 						VolumeMounts:    []corev1.VolumeMount{m, {Name: "tmp", MountPath: scratch}},

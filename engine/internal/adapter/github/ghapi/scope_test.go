@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -236,6 +237,9 @@ func TestScopeVerify(t *testing.T) {
 	res := h.do(token, "PATCH", "/github/repos/"+repo+"/issues/42", map[string]any{"state": "closed", "base": head, "new": head2})
 	if res.status != 200 || len(h.verify.env) != 1 || h.verify.env[0]["BASE"] != head || h.verify.env[0]["NEW"] != head2 {
 		t.Fatalf("got %d %s, verify env %v", res.status, res.body, h.verify.env)
+	}
+	if want := mirror.Dir(h.cfg.Cluster.DataDir, repo); h.verify.sources[0] != want {
+		t.Errorf("verify source %s, want the run's mirror %s", h.verify.sources[0], want)
 	}
 	// A value that is not a sha never reaches the script.
 	res = h.do(token, "PATCH", "/github/repos/"+repo+"/issues/42", map[string]any{"state": "closed", "base": "--upload-pack=x", "new": head2})

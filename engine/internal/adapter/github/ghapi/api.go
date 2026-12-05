@@ -74,12 +74,6 @@ type Judge interface {
 	Judge(ctx context.Context, criteria string, input []string) (bool, error)
 }
 
-// Verifier runs a verify scope's script in a sandbox pod. env holds its inputs by
-// upper-case name (BASE, NEW), each already checked against its declared shape.
-type Verifier interface {
-	Verify(ctx context.Context, run *core.Run, v config.Verify, env map[string]string) (bool, error)
-}
-
 // RefusalError is how a built-in refuses: Status is 403 (not allowed) or 409
 // (allowed, but not now), and Reason is shown to the agent.
 type RefusalError struct {
@@ -99,7 +93,7 @@ type Deps struct {
 	Reviews   ReviewDelivery
 	Pusher    Pusher
 	Judge     Judge
-	Verifier  Verifier
+	Verifier  adapter.Verifier
 	Config    func() *config.Config
 	// AgentSets returns the agents ConfigMap a run pinned, by name.
 	AgentSets func(configMap string) (*agentfile.Set, error)

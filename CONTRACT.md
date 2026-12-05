@@ -35,7 +35,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/runner` | The generic part of a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, `sandbox-run`, the api-proxy client the helpers share, and the LLM sidecar. None of it holds a GitHub token. |
 | `internal/adapter/github/pod` | The GitHub helpers an agent calls in its pod: `jingles-gh`, `jingles-gh-get`, `jingles-git`, and `jingles-push`. |
 | `internal/sandbox` | The sandbox API (`POST /v1/exec`): sandbox Jobs and the per-run deps Job. |
-| `internal/verify` | `verify:` scopes: a script in a sandbox-style Job, whose exit code is the answer. |
+| `internal/verify` | `verify:` scopes: a script in a sandbox-style Job over the source the adapter names (`adapter.Verifier`), whose exit code is the answer. |
 | `internal/adapter/github/mirror` | Bare mirrors of the watched repos on the PVC, fetched by the controller only. |
 | `internal/llm` | One Messages call with no tools, for gates and `judge:` scopes. |
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |

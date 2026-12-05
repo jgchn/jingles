@@ -155,6 +155,26 @@ type Workspace interface {
 	Cleanup(ctx context.Context, run Run) error
 }
 
+// Verifier runs a verify scope's script in a sandbox pod; the script's exit code
+// is the answer. The core provides it, and an adapter whose scopes verify calls
+// it with the source the script reads.
+type Verifier interface {
+	Verify(ctx context.Context, req VerifyRequest) (bool, error)
+}
+
+// VerifyRequest is one verify scope's call.
+type VerifyRequest struct {
+	Run *core.Run
+	// Source is a directory on the controller's volume (the GitHub adapter's
+	// mirror of the run's repo), which the script sees read-only.
+	Source string
+	Image  string // a key of images:; "" means sandbox
+	Script string
+	// Env holds the script's inputs by upper-case name (BASE, NEW), each already
+	// checked against its declared shape.
+	Env map[string]string
+}
+
 // Upkeep is background work and startup recovery.
 type Upkeep interface {
 	// Tick does one round of background work (review delivery, say). It must
