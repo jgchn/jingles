@@ -12,6 +12,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 )
 
@@ -103,10 +104,11 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 	return out, errors.Join(errs...)
 }
 
-// View leaves the agent's ignore_checks ([]string) out of a PR's CI.
+// View leaves the agent's ignore_checks (a list of check names, as plain JSON
+// data) out of a PR's CI.
 func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot {
 	pr, ok := snap.(*ghclient.PR)
-	ignore, _ := options["ignore_checks"].([]string)
+	ignore, _ := policy.StringList(options, "ignore_checks")
 	if !ok || len(ignore) == 0 {
 		return snap
 	}

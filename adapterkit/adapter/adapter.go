@@ -40,7 +40,8 @@ type Source interface {
 // source options, such as GitHub's ignore_checks, which leaves checks out of ci.
 type Viewer interface {
 	// View is snap as an agent with these options sees it; snap itself when the
-	// options change nothing. Options are the agent's source settings, resolved.
+	// options change nothing. Options are the agent's source settings, resolved,
+	// as plain JSON data.
 	View(snap core.Snapshot, options map[string]any) core.Snapshot
 }
 
