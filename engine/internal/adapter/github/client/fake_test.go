@@ -1,4 +1,4 @@
-package github
+package ghclient
 
 import (
 	"bytes"
@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 const (
@@ -33,7 +33,7 @@ func at(h int) string { return t0.Add(time.Duration(h) * time.Hour).Format(time.
 func hours(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
 
 func marker(run int64) string {
-	return policy.Marker{Agent: "pr-reviewer", Run: run, Call: 1, SHA: headSHA}.String()
+	return markers.Marker{Agent: "pr-reviewer", Run: run, Call: 1, SHA: headSHA}.String()
 }
 
 func usr(login string) map[string]any { return map[string]any{"login": login, "type": "User"} }

@@ -5,7 +5,7 @@
 # a root-owned writable mount standing in for an emptyDir root. First the tools and the
 # script agents, under the controller's limit; then the engine's tests, under a sandbox
 # pod's limit, since tmpfs counts toward it and Go's caches live there. JINGLES_IMAGE_TEST
-# turns on the tests that only mean something here (internal/sandbox and internal/mirror
+# turns on the tests that only mean something here (internal/sandbox and internal/adapter/github/mirror
 # image_test.go: copies into an unowned mount root, real npm and go, git's memory).
 # Usage: scripts/engine-image-check.sh IMAGE. Needs docker (or DOCKER=podman) and
 # network for Go module downloads. JINGLES_GOCACHE names a directory that seeds the

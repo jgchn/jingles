@@ -23,18 +23,19 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
 | `internal/config` | `config.yaml`: settings, grants, the action vocabulary, and scopes, parsed and validated; secrets never live in it. |
 | `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; an agent set is one agents ConfigMap. |
-| `internal/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes, plus `marked()`, the Jingles marker. |
+| `internal/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
 | `internal/engine` | The watch and run loop: snapshots, triggers, first sight, holds, gates, the queue under the shared policy (one active run per subject, the global cap, pause, timeout, rounds, dormancy, retries), ends (`next:`, `ping:`), pings, and the stale-approval hook. |
-| `internal/github` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
+| `internal/adapter/github/client` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
+| `internal/adapter/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |
 | `internal/proxy` | api-proxy's front half: finds the run for a token, routes `/<connection>/...` to that connection's adapter API with the agent's grant there, counts calls, and audits every call; at startup hands unknown outcomes to each adapter to settle. Also the state API for script agents. |
 | `internal/adapter/github/ghapi` | api-proxy's GitHub half: classifies every request into one action, binds it to the run's subject (or off the subject's connection, to the connection's repos with `target: repo`), runs its scope, marks it, and forwards it, hands it to a built-in, or refuses it; settles unknown outcomes. |
-| `internal/builtin/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits. |
-| `internal/builtin/push` | The push behind `pr.push` and `repo.branch.create`: bundle checks, trailer policy, fast-forward or create-ref with the write token. |
+| `internal/adapter/github/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits. |
+| `internal/adapter/github/push` | The push behind `pr.push` and `repo.branch.create`: bundle checks, trailer policy, fast-forward or create-ref with the write token. |
 | `internal/k8s` | Run Jobs (the launcher), per-run token Secrets, the agents ConfigMaps' discovery and retention, and the labels, paths, and pod settings the sandbox shares. |
 | `internal/runner` | Everything inside a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, the helpers, and the LLM sidecar. None of it holds a GitHub token. |
 | `internal/sandbox` | The sandbox API (`POST /v1/exec`): sandbox Jobs and the per-run deps Job. |
 | `internal/verify` | `verify:` scopes: a script in a sandbox-style Job, whose exit code is the answer. |
-| `internal/mirror` | Bare mirrors of the watched repos on the PVC, fetched by the controller only. |
+| `internal/adapter/github/mirror` | Bare mirrors of the watched repos on the PVC, fetched by the controller only. |
 | `internal/llm` | One Messages call with no tools, for gates and `judge:` scopes. |
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |
 | `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots, holds, pings, the audit log, review drafts and feedback, script agents' state. |
@@ -47,7 +48,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 
 All in `internal/core`:
 
-- `GitHub`: the transport every GitHub caller goes through (`REST`, `GraphQL`), with the token picked per request (`Token`: write, read, public). Implemented by `internal/github`, faked in tests.
+- `GitHub`: the transport every GitHub caller goes through (`REST`, `GraphQL`), with the token picked per request (`Token`: write, read, public). Implemented by `internal/adapter/github/client`, faked in tests.
 - `Launcher`: starts and stops run pods from a `LaunchSpec` and reports their `JobPhase`. Implemented by `internal/k8s`.
 - `AlertSink`: delivers an `Alert`. Quiet hours and once-per-head are the engine's rules, not the sink's. Implemented by `internal/alert`.
 - `Clock`: the time. `SystemClock` in production, `FakeClock` in tests.

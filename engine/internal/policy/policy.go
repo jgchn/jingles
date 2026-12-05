@@ -15,10 +15,8 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
-	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
 	"go.yaml.in/yaml/v3"
 
@@ -65,8 +63,6 @@ const DefaultTimeout = time.Second
 // costLimit caps the work one evaluation may do, independent of wall time.
 const costLimit = 10_000_000
 
-const markedFn = "@marked" // '@' keeps it out of reach of expression authors
-
 var builtinTypes = map[string]*cel.Type{
 	VarMe:          cel.StringType,
 	VarLastVersion: cel.StringType,
@@ -97,11 +93,22 @@ type Env struct {
 var (
 	envMu    sync.Mutex
 	envCache = map[string]*Env{}
+	extended []cel.EnvOption
 )
 
-// NewEnv returns the environment declaring vars (and always me, which marked()
-// reads). Variables other than the engine's typed ones are dyn. Environments are
-// cached, since config reloads build the same few many times.
+// Extend adds functions and macros to every environment, for an adapter whose
+// expressions need its own, such as marked(). Adapters call it from init, before
+// any expression is compiled.
+func Extend(opts ...cel.EnvOption) {
+	envMu.Lock()
+	defer envMu.Unlock()
+	extended = append(extended, opts...)
+	clear(envCache)
+}
+
+// NewEnv returns the environment declaring vars (and always me, which an
+// extension may read). Variables other than the engine's typed ones are dyn.
+// Environments are cached, since config reloads build the same few many times.
 func NewEnv(vars ...string) (*Env, error) {
 	vs := slices.Clone(vars)
 	if !slices.Contains(vs, VarMe) {
@@ -119,11 +126,8 @@ func NewEnv(vars ...string) (*Env, error) {
 	opts := []cel.EnvOption{
 		ext.Strings(),
 		cel.CrossTypeNumericComparisons(true),
-		cel.Macros(cel.GlobalMacro("marked", 1, expandMarked)),
-		cel.Function(markedFn, cel.Overload("marked_dyn_string",
-			[]*cel.Type{cel.DynType, cel.StringType}, cel.BoolType,
-			cel.BinaryBinding(marked))),
 	}
+	opts = append(opts, extended...)
 	for _, v := range vs {
 		t := builtinTypes[v]
 		if t == nil {
@@ -147,12 +151,6 @@ func MustEnv(vars ...string) *Env {
 		panic(err)
 	}
 	return e
-}
-
-// expandMarked turns marked(x) into @marked(x, me), so the function needs no
-// state of its own and one compiled program serves every owner.
-func expandMarked(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
-	return eh.NewCall(markedFn, args[0], eh.NewIdent(VarMe)), nil
 }
 
 // CompileError is an expression that does not parse or type-check.
@@ -325,48 +323,4 @@ func (e *Expr) Eval(ctx context.Context, vars map[string]any) (ref.Val, error) {
 		return nil, fmt.Errorf("CEL %q: %w", e.Source, errNotCompiled)
 	}
 	return e.prog.Eval(ctx, vars)
-}
-
-// marked is marked(comment) from DESIGN Part 5: true when the comment's author is
-// me and its body, or its review's body, ends with a Jingles marker line. Since
-// Jingles posts as me, the author alone cannot tell its comments from mine; the
-// marker can, and only api-proxy writes markers. Null, or anything that is not
-// an object, is false.
-func marked(comment, me ref.Val) ref.Val {
-	who, _ := me.(types.String)
-	if who == "" || !strings.EqualFold(authorLogin(comment), string(who)) {
-		return types.False
-	}
-	if _, ok := TrailingMarker(str(field(comment, "body"))); ok {
-		return types.True
-	}
-	if _, ok := TrailingMarker(str(field(field(comment, "pullRequestReview"), "body"))); ok {
-		return types.True
-	}
-	return types.False
-}
-
-// authorLogin reads GraphQL's author.login or REST's user.login.
-func authorLogin(c ref.Val) string {
-	if login := str(field(field(c, "author"), "login")); login != "" {
-		return login
-	}
-	return str(field(field(c, "user"), "login"))
-}
-
-func field(v ref.Val, key string) ref.Val {
-	m, ok := v.(traits.Mapper)
-	if !ok {
-		return nil
-	}
-	out, found := m.Find(types.String(key))
-	if !found {
-		return nil
-	}
-	return out
-}
-
-func str(v ref.Val) string {
-	s, _ := v.(types.String)
-	return string(s)
 }

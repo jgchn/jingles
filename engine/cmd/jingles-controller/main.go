@@ -33,19 +33,19 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/push"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
-	"github.com/jgchn/jingles/engine/internal/builtin/push"
-	"github.com/jgchn/jingles/engine/internal/builtin/review"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/llm"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/sandbox"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -169,7 +169,7 @@ func serve(ctx context.Context, o options) error {
 	}
 	// The push built-in answers the GitHub API's /<connection>/push. It is made
 	// here because it builds on ghapi's refusals; TODO: fold both into the adapter.
-	pusher := func(client *github.Client, token string) ghapi.Pusher {
+	pusher := func(client *ghclient.Client, token string) ghapi.Pusher {
 		return &push.Pusher{Store: st, GitHub: client, Mirrors: mirrors, Token: token, BranchPattern: issueBranch}
 	}
 	conns.Open = func(ctx context.Context, adp string, c adapter.Connection) (any, error) {
@@ -306,7 +306,7 @@ func issueBranch(run *core.Run) *regexp.Regexp {
 	if run.Subject.Kind != core.KindIssue {
 		return nil
 	}
-	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number) + `$`)
+	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(run.Subject).Number) + `$`)
 }
 
 // connectionSecrets reads connection name's Secrets from their mounts under dir,
@@ -364,6 +364,6 @@ func readSecret(dir string) ([]byte, error) {
 // reviewDelivery is review delivery over a github connection's client: the
 // GitHub adapter's Upkeep, and its API's built-in for posting reviews.
 func reviewDelivery(api ghadapter.API, st *store.Store, alert func(kind, text string), clock core.Clock, log *slog.Logger) *review.Delivery {
-	client, _ := api.(*github.Client)
+	client, _ := api.(*ghclient.Client)
 	return &review.Delivery{Store: st, GitHub: client, Alert: alert, Clock: clock, Log: log}
 }

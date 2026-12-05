@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -145,7 +145,7 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 				if watched(c.cfg.Repos(c.conn), req.Repo) {
 					continue
 				}
-			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, github.RefOf(c.run.Subject).Repo) {
+			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, ghclient.RefOf(c.run.Subject).Repo) {
 				elsewhere = req.Repo
 				continue
 			}
@@ -160,7 +160,7 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 		}
 	}
 	if len(cands) == 0 && elsewhere != "" {
-		return nil, deny("the path names a repo that is not this run's repo, %s", github.RefOf(c.run.Subject).Repo)
+		return nil, deny("the path names a repo that is not this run's repo, %s", ghclient.RefOf(c.run.Subject).Repo)
 	}
 	return pick(cands, "this "+r.Method)
 }
@@ -258,8 +258,8 @@ func (p *API) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (*R
 			}
 			for _, v := range sortedKeys(nodes) {
 				n := nodes[v]
-				if c.own && !strings.EqualFold(n.Subject.Repo, github.RefOf(c.run.Subject).Repo) {
-					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, github.RefOf(c.run.Subject).Repo)
+				if c.own && !strings.EqualFold(n.Subject.Repo, ghclient.RefOf(c.run.Subject).Repo) {
+					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, ghclient.RefOf(c.run.Subject).Repo)
 				}
 				if req.Repo == "" {
 					req.Repo, req.Number = n.Subject.Repo, n.Subject.Number
@@ -328,9 +328,9 @@ func (p *API) targetSubject(ctx context.Context, c *call, repo string, number in
 		if number == 0 || !c.inRepos(repo) {
 			return nil, nil
 		}
-	case !strings.EqualFold(repo, github.RefOf(c.run.Subject).Repo) && repo != "":
+	case !strings.EqualFold(repo, ghclient.RefOf(c.run.Subject).Repo) && repo != "":
 		return nil, nil
-	case number == 0 || number == github.RefOf(c.run.Subject).Number:
+	case number == 0 || number == ghclient.RefOf(c.run.Subject).Number:
 		return c.subject, nil
 	}
 	if s, ok := c.targets[number]; ok {

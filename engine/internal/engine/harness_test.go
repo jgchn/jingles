@@ -21,10 +21,10 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -333,17 +333,17 @@ func (h *harness) agentSubject(agent string, n int) *store.AgentSubject {
 	return st
 }
 
-func key(n int) core.SubjectKey      { return github.Key("github", core.KindPR, repo, n) }
-func issueKey(n int) core.SubjectKey { return github.Key("github", core.KindIssue, repo, n) }
+func key(n int) core.SubjectKey      { return ghclient.Key("github", core.KindPR, repo, n) }
+func issueKey(n int) core.SubjectKey { return ghclient.Key("github", core.KindIssue, repo, n) }
 
 // PR snapshots.
 
-type prOpt func(*github.PR)
+type prOpt func(*ghclient.PR)
 
 // pr is someone else's open PR requesting my review, at head A, mergeable, with
 // no checks.
-func pr(n int, opts ...prOpt) *github.PR {
-	p := &github.PR{
+func pr(n int, opts ...prOpt) *ghclient.PR {
+	p := &ghclient.PR{
 		Repo: repo, Number: n, Title: "Fix it", Author: "alice", HeadSHA: shaA, State: "open",
 		Mergeable: "MERGEABLE", RequestedNow: true, RequestedEver: true,
 		LastRequestedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour),
@@ -351,61 +351,61 @@ func pr(n int, opts ...prOpt) *github.PR {
 	for _, o := range opts {
 		o(p)
 	}
-	p.CI = github.ComputeCI(p.CI.Checks, p.CI.HeldRuns, nil)
+	p.CI = ghclient.ComputeCI(p.CI.Checks, p.CI.HeldRuns, nil)
 	return p
 }
 
-func mine(p *github.PR) { p.Author, p.RequestedNow, p.RequestedEver = owner, false, false }
-func notRequested(p *github.PR) {
+func mine(p *ghclient.PR) { p.Author, p.RequestedNow, p.RequestedEver = owner, false, false }
+func notRequested(p *ghclient.PR) {
 	p.RequestedNow, p.RequestedEver, p.LastRequestedAt = false, false, time.Time{}
 }
-func head(sha string) prOpt    { return func(p *github.PR) { p.HeadSHA = sha } }
-func state(s string) prOpt     { return func(p *github.PR) { p.State = s } }
-func mergeable(m string) prOpt { return func(p *github.PR) { p.Mergeable = m } }
-func human(at time.Time) prOpt { return func(p *github.PR) { p.HumanActivityAt = at } }
+func head(sha string) prOpt    { return func(p *ghclient.PR) { p.HeadSHA = sha } }
+func state(s string) prOpt     { return func(p *ghclient.PR) { p.State = s } }
+func mergeable(m string) prOpt { return func(p *ghclient.PR) { p.Mergeable = m } }
+func human(at time.Time) prOpt { return func(p *ghclient.PR) { p.HumanActivityAt = at } }
 func requested(at time.Time) prOpt {
-	return func(p *github.PR) { p.LastRequestedAt, p.RequestedEver = at, true }
+	return func(p *ghclient.PR) { p.LastRequestedAt, p.RequestedEver = at, true }
 }
-func updated(at time.Time) prOpt { return func(p *github.PR) { p.UpdatedAt = at } }
-func checks(cs ...github.CheckRun) prOpt {
-	return func(p *github.PR) { p.CI.Checks = cs }
+func updated(at time.Time) prOpt { return func(p *ghclient.PR) { p.UpdatedAt = at } }
+func checks(cs ...ghclient.CheckRun) prOpt {
+	return func(p *ghclient.PR) { p.CI.Checks = cs }
 }
-func heldRun(p *github.PR) {
-	p.CI.HeldRuns = []github.HeldRun{{ID: 9, Name: "CI", Path: ".github/workflows/ci.yml"}}
+func heldRun(p *ghclient.PR) {
+	p.CI.HeldRuns = []ghclient.HeldRun{{ID: 9, Name: "CI", Path: ".github/workflows/ci.yml"}}
 }
 
 var (
-	pending = github.CheckRun{Name: "test", Status: "in_progress"}
-	green   = github.CheckRun{Name: "test", Status: "completed", Conclusion: "success"}
-	red     = github.CheckRun{Name: "test", Status: "completed", Conclusion: "failure"}
+	pending = ghclient.CheckRun{Name: "test", Status: "in_progress"}
+	green   = ghclient.CheckRun{Name: "test", Status: "completed", Conclusion: "success"}
+	red     = ghclient.CheckRun{Name: "test", Status: "completed", Conclusion: "failure"}
 )
 
 // Fakes.
 
 type fakeGitHub struct {
 	mu        sync.Mutex
-	prs       map[int]*github.PR
-	issues    map[int]*github.Issue
+	prs       map[int]*ghclient.PR
+	issues    map[int]*ghclient.Issue
 	version   map[int]int
 	listed    map[int]int
-	marked    map[int][]github.Posted
+	marked    map[int][]ghclient.Posted
 	rest      []core.RESTRequest
 	restResp  map[string]*core.Response // "METHOD path-without-query"
-	snapOpts  []github.SnapshotOptions
+	snapOpts  []ghclient.SnapshotOptions
 	snapErr   map[int]error
 	listErr   map[string]error // by repo
 	closedErr error
-	rechecks  []github.Ref
+	rechecks  []ghclient.Ref
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{prs: map[int]*github.PR{}, issues: map[int]*github.Issue{}, version: map[int]int{}, listed: map[int]int{},
-		marked: map[int][]github.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{},
+	return &fakeGitHub{prs: map[int]*ghclient.PR{}, issues: map[int]*ghclient.Issue{}, version: map[int]int{}, listed: map[int]int{},
+		marked: map[int][]ghclient.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{},
 		listErr: map[string]error{}}
 }
 
 // set changes a PR on "GitHub": the next listing reports it changed.
-func (f *fakeGitHub) set(p *github.PR) {
+func (f *fakeGitHub) set(p *ghclient.PR) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prs[p.Number] = p
@@ -413,21 +413,21 @@ func (f *fakeGitHub) set(p *github.PR) {
 }
 
 // quietly changes a PR without updated_at moving: CI and mergeable do that.
-func (f *fakeGitHub) quietly(p *github.PR) {
+func (f *fakeGitHub) quietly(p *ghclient.PR) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prs[p.Number] = p
 }
 
-func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*github.Listing, error) {
+func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*ghclient.Listing, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.listErr[r]; err != nil {
 		return nil, err
 	}
-	out := &github.Listing{}
+	out := &ghclient.Listing{}
 	for _, n := range slices.Sorted(maps.Keys(f.prs)) {
-		k := github.Ref{Repo: r, Number: n}
+		k := ghclient.Ref{Repo: r, Number: n}
 		open := f.prs[n].State == "open"
 		if open {
 			out.Open = append(out.Open, k)
@@ -440,12 +440,12 @@ func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*github.Listing, erro
 	return out, nil
 }
 
-func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, error) {
+func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*ghclient.Listing, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := &github.Listing{}
+	out := &ghclient.Listing{}
 	for _, n := range slices.Sorted(maps.Keys(f.issues)) {
-		k := github.Ref{Repo: r, Number: n}
+		k := ghclient.Ref{Repo: r, Number: n}
 		if f.issues[n].State == "open" {
 			out.Open = append(out.Open, k)
 		}
@@ -459,15 +459,15 @@ func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, e
 
 // ListClosed lists nothing: the fake's open listings already report every change,
 // closed or not.
-func (f *fakeGitHub) ListClosed(context.Context, core.SubjectKind, string, time.Time) (*github.Listing, error) {
+func (f *fakeGitHub) ListClosed(context.Context, core.SubjectKind, string, time.Time) (*ghclient.Listing, error) {
 	if f.closedErr != nil {
 		return nil, f.closedErr
 	}
-	return &github.Listing{}, nil
+	return &ghclient.Listing{}, nil
 }
 
 // setIssue changes an issue on "GitHub"; issue numbers must not be PR numbers.
-func (f *fakeGitHub) setIssue(is *github.Issue) {
+func (f *fakeGitHub) setIssue(is *ghclient.Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issues[is.Number] = is
@@ -475,13 +475,13 @@ func (f *fakeGitHub) setIssue(is *github.Issue) {
 }
 
 // quietIssue changes an issue without updated_at moving: reactions do that.
-func (f *fakeGitHub) quietIssue(is *github.Issue) {
+func (f *fakeGitHub) quietIssue(is *ghclient.Issue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issues[is.Number] = is
 }
 
-func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k github.Ref, opts github.SnapshotOptions) (core.Snapshot, error) {
+func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k ghclient.Ref, opts ghclient.SnapshotOptions) (core.Snapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.snapOpts = append(f.snapOpts, opts)
@@ -504,14 +504,14 @@ func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k github
 	return &cp, nil
 }
 
-func (f *fakeGitHub) Recheck(_ core.SubjectKind, k github.Ref) {
+func (f *fakeGitHub) Recheck(_ core.SubjectKind, k ghclient.Ref) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rechecks = append(f.rechecks, k)
 	f.listed[k.Number] = -1
 }
 
-func (f *fakeGitHub) MarkedReviews(_ context.Context, k github.Ref) ([]github.Posted, error) {
+func (f *fakeGitHub) MarkedReviews(_ context.Context, k ghclient.Ref) ([]ghclient.Posted, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.marked[k.Number]), nil
@@ -581,12 +581,12 @@ func newFakeLauncher() *fakeLauncher {
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, spec core.LaunchSpec) error {
-	l.tried = append(l.tried, github.RefOf(spec.Run.Subject).Number)
+	l.tried = append(l.tried, ghclient.RefOf(spec.Run.Subject).Number)
 	if err := l.failNext; err != nil {
 		l.failNext = nil
 		return err
 	}
-	if err := l.failFor[github.RefOf(spec.Run.Subject).Number]; err != nil {
+	if err := l.failFor[ghclient.RefOf(spec.Run.Subject).Number]; err != nil {
 		return err
 	}
 	l.launched = append(l.launched, spec)

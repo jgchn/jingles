@@ -1,7 +1,7 @@
-// Package github is the engine's GitHub client: the core.GitHub transport (tokens,
+// Package ghclient is the engine's GitHub client: the core.GitHub transport (tokens,
 // conditional GETs, rate-limit waits), pagination and GraphQL helpers, the per-repo
 // change listing, and the pr and issue snapshots the engine watches.
-package github
+package ghclient
 
 import (
 	"bytes"

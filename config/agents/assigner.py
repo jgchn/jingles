@@ -77,7 +77,7 @@ _LOCAL_REF = re.compile(r"(?<![\w&/#-])#(\d+)\b")
 _REVERTS_SHA = re.compile(r"This reverts commit ([0-9a-f]{7,40})", re.I)
 _REVERTS_PR = re.compile(r"^Reverts ([\w.-]+/[\w.-]+)#(\d+)", re.I | re.M)
 _SQUASH_PR = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)")
-# The last line of a body Jingles posted (policy.Marker, and today's markers).
+# The last line of a body Jingles posted (markers.Marker, and today's markers).
 _MARKER_LINE = re.compile(r"^<!-- [a-z][a-z0-9-]*(?: [a-z]+=\S+)+ -->$")
 
 

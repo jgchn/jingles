@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func TestMarks(t *testing.T) {
@@ -60,12 +60,12 @@ func TestPendingPings(t *testing.T) {
 func TestOpenSnapshots(t *testing.T) {
 	s, _ := open(t)
 	for _, snap := range []core.Snapshot{
-		&github.PR{Origin: "github", Repo: prRepo, Number: 2, HeadSHA: "b", State: "open"},
-		&github.PR{Origin: "github", Repo: prRepo, Number: 1, HeadSHA: "a", State: "open"},
-		&github.PR{Origin: "github", Repo: prRepo, Number: 5, HeadSHA: "e", State: "closed"},
-		&github.Issue{Origin: "github", Repo: prRepo, Number: 3, State: "open"},
-		&github.Issue{Origin: "github", Repo: prRepo, Number: 6, State: "closed"},
-		&github.PR{Origin: "github", Repo: "o/other", Number: 4, State: "open"},
+		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 2, HeadSHA: "b", State: "open"},
+		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 1, HeadSHA: "a", State: "open"},
+		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 5, HeadSHA: "e", State: "closed"},
+		&ghclient.Issue{Origin: "github", Repo: prRepo, Number: 3, State: "open"},
+		&ghclient.Issue{Origin: "github", Repo: prRepo, Number: 6, State: "closed"},
+		&ghclient.PR{Origin: "github", Repo: "o/other", Number: 4, State: "open"},
 	} {
 		if err := s.PutSubject(ctx, snap, t0); err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestOpenSnapshots(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0].Version() != "a" || got[1].Version() != "b" {
 		t.Errorf("OpenSnapshots = %v, %v", got, err)
 	}
-	if got, err := s.OpenSnapshots(ctx, "github", core.KindIssue); err != nil || len(got) != 1 || github.RefOf(got[0].Key()).Number != 3 {
+	if got, err := s.OpenSnapshots(ctx, "github", core.KindIssue); err != nil || len(got) != 1 || ghclient.RefOf(got[0].Key()).Number != 3 {
 		t.Errorf("OpenSnapshots of issues = %v, %v", got, err)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github-other", core.KindPR); err != nil || len(got) != 0 {
@@ -137,7 +137,7 @@ func TestProduced(t *testing.T) {
 			t.Errorf("Produced(%q) = %v, %v", sha, got, err)
 		}
 	}
-	if got, _ := s.Produced(ctx, github.Key("github", core.KindPR, prRepo, 7), "pushed"); got {
+	if got, _ := s.Produced(ctx, ghclient.Key("github", core.KindPR, prRepo, 7), "pushed"); got {
 		t.Error("Produced matched another subject")
 	}
 }

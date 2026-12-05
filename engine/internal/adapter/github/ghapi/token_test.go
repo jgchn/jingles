@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // A request that carries the run's own token anywhere but its Authorization
@@ -58,7 +58,7 @@ func TestRefusalsQuoteNoAgentValues(t *testing.T) {
 		return jsonResp(200, map[string]any{"errors": []any{map[string]any{"message": "Could not resolve to a node with the global id of '" + secret + "'"}}}), nil
 	}
 	token, run := h.newRun("tester")
-	h.snaps.snap.(*github.PR).RequestedEver = true
+	h.snaps.snap.(*ghclient.PR).RequestedEver = true
 	rtoken, rrun := h.newRun("pr-reviewer")
 	calls := []struct {
 		token, method, path string

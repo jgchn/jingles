@@ -10,9 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -33,7 +33,7 @@ images: { agent: agent-img, sandbox: sandbox-img }
 	return cfg
 }
 
-var run = &core.Run{ID: 7, Agent: "pr-fixer", Subject: github.Key("github", core.KindPR, "inference-sim/inference-sim", 3)}
+var run = &core.Run{ID: 7, Agent: "pr-fixer", Subject: ghclient.Key("github", core.KindPR, "inference-sim/inference-sim", 3)}
 
 func TestBuildJobIsLockedDown(t *testing.T) {
 	job, err := BuildJob(testConfig(t), run, config.Verify{Script: `git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"`},

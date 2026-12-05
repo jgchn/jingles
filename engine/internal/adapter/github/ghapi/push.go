@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -54,7 +54,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 	req := &Request{
 		Action: actions[0], Method: http.MethodPost, Path: core.PushPath,
-		Repo: github.RefOf(c.run.Subject).Repo, Number: github.RefOf(c.run.Subject).Number,
+		Repo: ghclient.RefOf(c.run.Subject).Repo, Number: ghclient.RefOf(c.run.Subject).Number,
 		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
 	}
 	c.entry.Action, c.entry.Summary = req.Action, req.Action+": push "+pr.Commit

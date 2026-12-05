@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 const (
@@ -125,11 +125,11 @@ func TestScopeWhenGreen(t *testing.T) {
 		refused   string
 	}{
 		{name: "green and clean"},
-		{name: "no checks", ci: github.CINone},
+		{name: "no checks", ci: ghclient.CINone},
 		{name: "an open nit", threads: []any{thread(false, "**Nit (optional)** z"), thread(true, "**Blocking** x")}},
 		{name: "an open finding", threads: []any{thread(false, "**Should fix** y")}, refused: "scope when-green"},
-		{name: "runs awaiting approval", ci: github.CIAwaitingApproval, refused: "scope when-green"},
-		{name: "red CI", ci: github.CIFailure, refused: "scope when-green"},
+		{name: "runs awaiting approval", ci: ghclient.CIAwaitingApproval, refused: "scope when-green"},
+		{name: "red CI", ci: ghclient.CIFailure, refused: "scope when-green"},
 		{name: "a conflict", mergeable: "CONFLICTING", refused: "scope when-green"},
 		{name: "my own PR", author: owner, refused: "scope when-green"},
 		{name: "already approved", approved: []any{map[string]any{"author": map[string]any{"login": owner},
@@ -145,7 +145,7 @@ func TestScopeWhenGreen(t *testing.T) {
 			author := or(tc.author, "alice")
 			h.pr(author)
 			if tc.ci != "" {
-				h.snaps.ci = github.CI{State: tc.ci}
+				h.snaps.ci = ghclient.CI{State: tc.ci}
 			}
 			h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
 				"headRefOid": head, "mergeable": or(tc.mergeable, "MERGEABLE"), "author": map[string]any{"login": author},
@@ -165,7 +165,7 @@ func TestScopeWhenGreen(t *testing.T) {
 
 	// The same review as a comment needs no scope.
 	h := newHarness(t)
-	h.snaps.ci = github.CI{State: github.CIFailure}
+	h.snaps.ci = ghclient.CI{State: ghclient.CIFailure}
 	token, _ := h.run("pr-reviewer")
 	wantOK(t, "the fallback comment", h.do(token, "POST", prPath+"/reviews", map[string]any{"event": "COMMENT", "commit_id": head, "body": "Ready."}))
 	wantRefused(t, "a second review", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "Again."}), "may succeed 1 times")
@@ -209,7 +209,7 @@ func TestApprovalCommentsAreMarked(t *testing.T) {
 	}
 	d := h.reviews.got[0]
 	c := d.Request.Body["comments"].([]any)[0].(map[string]any)["body"].(string)
-	if m, ok := policy.TrailingMarker(c); !ok || m != d.Marker || strings.Count(c, "<!--") != 1 {
+	if m, ok := markers.TrailingMarker(c); !ok || m != d.Marker || strings.Count(c, "<!--") != 1 {
 		t.Errorf("delivered comment %q, marker %s", c, d.Marker)
 	}
 }
@@ -314,7 +314,7 @@ func TestScriptAgentsReads(t *testing.T) {
 		{"pr-assigner", "user.teams.read", "/user/teams"},
 		{"pr-ci-approver", "user.read", "/users/alice"},
 	} {
-		h.snaps.snap.(*github.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
+		h.snaps.snap.(*ghclient.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
 		token, _ := h.run(tc.agent)
 		if e := h.cfg.Grant(tc.agent, "github").ReadEntry(tc.action); e.Target != config.TargetRepo {
 			// Until assigner-ci-approver.yaml gives the entry target: repo, the

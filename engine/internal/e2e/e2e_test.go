@@ -31,19 +31,19 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/push"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
-	"github.com/jgchn/jingles/engine/internal/builtin/push"
-	"github.com/jgchn/jingles/engine/internal/builtin/review"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/runner"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -197,14 +197,14 @@ func newWorld(t *testing.T) *world {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	conf := func() *config.Config { return w.cfg }
 
-	gh, err := github.New(github.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
-		Tokens: github.Tokens{Write: "write-token", Read: "read-token"},
+	gh, err := ghclient.New(ghclient.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
+		Tokens: ghclient.Tokens{Write: "write-token", Read: "read-token"},
 		Sleep:  func(context.Context, time.Duration) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The alerts connection has its own token, as deploy's github-alerts does.
-	alertsGH, err := github.New(github.Options{Owner: owner, Origin: "github-alerts", BaseURL: srv.URL, Tokens: github.Tokens{Write: "alerts-token"}})
+	alertsGH, err := ghclient.New(ghclient.Options{Owner: owner, Origin: "github-alerts", BaseURL: srv.URL, Tokens: ghclient.Tokens{Write: "alerts-token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func newWorld(t *testing.T) *world {
 			if r.Subject.Kind != core.KindIssue {
 				return nil
 			}
-			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(r.Subject).Number) + `$`)
+			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(r.Subject).Number) + `$`)
 		}}
 	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
 	conns := &adapter.Connections{
@@ -405,11 +405,11 @@ func (w *world) step() {
 func (w *world) runs(n int) []string {
 	w.t.Helper()
 	// GitHub numbers PRs and issues from one sequence, so only one kind has runs.
-	rs, err := w.st.SubjectRuns(w.ctx, github.Key("github", core.KindPR, repo, n), "", 100)
+	rs, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindPR, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	issueRuns, err := w.st.SubjectRuns(w.ctx, github.Key("github", core.KindIssue, repo, n), "", 100)
+	issueRuns, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -450,11 +450,11 @@ func (w *world) logs() string {
 // any refused call.
 func (w *world) audit(n int, agent string) []string {
 	w.t.Helper()
-	es, err := w.st.SubjectAudit(w.ctx, github.Key("github", core.KindPR, repo, n), agent, "")
+	es, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindPR, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	issueEs, err := w.st.SubjectAudit(w.ctx, github.Key("github", core.KindIssue, repo, n), agent, "")
+	issueEs, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}

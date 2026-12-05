@@ -19,10 +19,10 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -35,7 +35,7 @@ const (
 
 var (
 	t0    = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	prKey = github.Key("github", core.KindPR, repo, 42)
+	prKey = ghclient.Key("github", core.KindPR, repo, 42)
 )
 
 // testConfig is config's testdata (the design doc's YAML) with testdata/extra.yaml
@@ -178,7 +178,7 @@ func nodeAnswer(typ, r string, number int) *core.Response {
 
 type fakeSnapshots struct {
 	snap core.Snapshot
-	ci   github.CI
+	ci   ghclient.CI
 	// ignored records the ignore_checks of each CI call.
 	ignored [][]string
 }
@@ -187,7 +187,7 @@ func (f *fakeSnapshots) Subject(_ context.Context, _ core.SubjectKind, _ core.Su
 	return f.snap, nil
 }
 
-func (f *fakeSnapshots) CI(_ context.Context, _ core.SubjectKey, ignore []string) (github.CI, error) {
+func (f *fakeSnapshots) CI(_ context.Context, _ core.SubjectKey, ignore []string) (ghclient.CI, error) {
 	f.ignored = append(f.ignored, ignore)
 	return f.ci, nil
 }
@@ -293,9 +293,9 @@ func newHarness(t *testing.T) *harness {
 	}
 	h := &harness{
 		t: t, cfg: testConfig(t), st: st, gh: newFakeGitHub(),
-		snaps: &fakeSnapshots{snap: &github.PR{
+		snaps: &fakeSnapshots{snap: &ghclient.PR{
 			Repo: repo, Number: 42, NodeID: "PR_42", Author: "someone", HeadSHA: head, State: "open",
-		}, ci: github.CI{State: github.CISuccess}},
+		}, ci: ghclient.CI{State: ghclient.CISuccess}},
 		reviews: &fakeReviews{}, pusher: &fakePusher{}, judge: &fakeJudge{answer: true},
 		verify: &fakeVerifier{answer: true}, clock: core.NewFakeClock(t0),
 	}
@@ -334,7 +334,7 @@ func newHarness(t *testing.T) *harness {
 
 // issue makes the subject an issue.
 func (h *harness) issue(number int, author string) {
-	h.snaps.snap = &github.Issue{Origin: "github", Repo: repo, Number: number, NodeID: "I_1", Author: author, State: "open"}
+	h.snaps.snap = &ghclient.Issue{Origin: "github", Repo: repo, Number: number, NodeID: "I_1", Author: author, State: "open"}
 }
 
 // newRun creates a running run of agent on the snapshot's subject and returns its

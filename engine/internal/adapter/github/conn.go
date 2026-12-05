@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	gh "github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -25,7 +25,7 @@ type API interface {
 	Client
 	REST(ctx context.Context, r core.RESTRequest) (*core.Response, error)
 	// MarkedReviews are the reviews Jingles posted on a PR, oldest first.
-	MarkedReviews(ctx context.Context, ref gh.Ref) ([]gh.Posted, error)
+	MarkedReviews(ctx context.Context, ref ghclient.Ref) ([]ghclient.Posted, error)
 }
 
 // Mirrors keeps each repo's read-only mirror; *mirror.Mirrors is one.
@@ -42,7 +42,7 @@ type Host struct {
 	Mirrors Mirrors      // the Workspace's mirrors
 	// Reviews is review delivery over the connection's client: its Upkeep, and
 	// (in ghapi) the built-in behind pr.review. It is passed in rather than
-	// imported because builtin/review builds on ghapi, which imports this
+	// imported because review builds on ghapi, which imports this
 	// package. TODO: goes once ghapi folds in.
 	Reviews func(client API) adapter.Upkeep
 	Clock   core.Clock // nil means the system clock
@@ -86,7 +86,7 @@ func Open(_ context.Context, c adapter.Connection, host Host) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	tokens := gh.Tokens{Write: secret(c, "write"), Read: secret(c, "read"), Public: secret(c, "public")}
+	tokens := ghclient.Tokens{Write: secret(c, "write"), Read: secret(c, "read"), Public: secret(c, "public")}
 	// A connection with only a write token reads with it too.
 	snapToken := core.TokenRead
 	if tokens.Read == "" {
@@ -95,7 +95,7 @@ func Open(_ context.Context, c adapter.Connection, host Host) (*Conn, error) {
 	// The client reports team lookup failures through the Source, which exists
 	// only once the client does.
 	var conn *Conn
-	client, err := gh.New(gh.Options{
+	client, err := ghclient.New(ghclient.Options{
 		Owner: set.Owner, Origin: c.Name, Tokens: tokens, BaseURL: set.APIURL, SnapshotToken: snapToken,
 		// Team lookups need Organization members read, which only the write token has.
 		TeamsToken:   core.TokenWrite,
@@ -114,8 +114,8 @@ func secret(c adapter.Connection, role string) string {
 
 // Client is the connection's client, which ghapi.Open gives the connection's API
 // and pushes; nil when it was opened over something else.
-func (c *Conn) Client() *gh.Client {
-	client, _ := c.api.(*gh.Client)
+func (c *Conn) Client() *ghclient.Client {
+	client, _ := c.api.(*ghclient.Client)
 	return client
 }
 
@@ -126,7 +126,7 @@ func (c *Conn) LastActed(ctx context.Context, agent string, key core.SubjectKey)
 	if key.Kind != core.KindPR {
 		return "", nil
 	}
-	reviews, err := c.api.MarkedReviews(ctx, gh.RefOf(key))
+	reviews, err := c.api.MarkedReviews(ctx, ghclient.RefOf(key))
 	if err != nil {
 		return "", err
 	}
@@ -155,7 +155,7 @@ func (c *Conn) Acknowledge(ctx context.Context, snap core.Snapshot, since time.T
 	if c.mode(snap) != ModeAuto {
 		return time.Time{}, nil
 	}
-	ref := gh.RefOf(snap.Key())
+	ref := ghclient.RefOf(snap.Key())
 	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", ref.Repo, ref.Number,
 		url.QueryEscape(since.UTC().Format(time.RFC3339)))
 	resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
@@ -175,7 +175,7 @@ func (c *Conn) Acknowledge(ctx context.Context, snap core.Snapshot, since time.T
 		if cm.User == nil || cm.User.Type == "Bot" || strings.EqualFold(cm.User.Login, c.set.Owner) || !cm.CreatedAt.After(since) {
 			continue
 		}
-		if _, marked := policy.TrailingMarker(cm.Body); marked || !match.MatchString(cm.Body) {
+		if _, marked := markers.TrailingMarker(cm.Body); marked || !match.MatchString(cm.Body) {
 			continue
 		}
 		body, _ := json.Marshal(map[string]string{"content": reaction})
@@ -227,7 +227,7 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 	}
 	action := endActions["github.dismiss_stale_approvals"].Grant
 	key := r.Subject
-	ref := gh.RefOf(key)
+	ref := ghclient.RefOf(key)
 	reviews, err := c.api.MarkedReviews(ctx, ref)
 	if err != nil {
 		return markedAlert(fmt.Errorf("Reading Jingles' approvals of %s failed: %w", key, err))
@@ -247,8 +247,8 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 		if err := c.host.Store.AppendAudit(ctx, entry); err != nil {
 			return fmt.Errorf("auditing a dismissal: %w", err)
 		}
-		m := policy.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.Version}
-		msg := policy.WithMarker(fmt.Sprintf("A newer commit (%s) isn't ready to merge yet%s", short(r.Version), link), m)
+		m := markers.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.Version}
+		msg := markers.WithMarker(fmt.Sprintf("A newer commit (%s) isn't ready to merge yet%s", short(r.Version), link), m)
 		body, _ := json.Marshal(map[string]string{"message": msg, "event": "DISMISS"})
 		resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPut, Path: path, Body: body})
 		entry.Body, entry.Marker, entry.Outcome = msg, m.String(), core.AuditOK
@@ -273,7 +273,7 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 // markedAlert is a failed read of marked reviews, as the alert kind it needs.
 func markedAlert(err error) error {
 	kind := "github"
-	if gh.IsForbidden(err) {
+	if ghclient.IsForbidden(err) {
 		kind = "github_auth"
 	}
 	return &adapter.Alert{Kind: kind, Err: err}
@@ -317,7 +317,7 @@ func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, 
 	if c.host.Mirrors == nil {
 		return adapter.PodPatch{}, errors.New("no mirrors to check out from")
 	}
-	ref := gh.RefOf(run.Subject)
+	ref := ghclient.RefOf(run.Subject)
 	if err := c.sync(ctx, ref.Repo); err != nil {
 		return adapter.PodPatch{}, &adapter.Alert{Kind: "github", Err: fmt.Errorf("Fetching the %s mirror failed: %w", ref.Repo, err)}
 	}
@@ -389,7 +389,7 @@ func (c *Conn) reviews() adapter.Upkeep {
 // Notify comments text on issue `to` (owner/repo#number) with the write token:
 // the alert sink's GitHub destination.
 func (c *Conn) Notify(ctx context.Context, to, text string) error {
-	ref, err := gh.ParseRef(to)
+	ref, err := ghclient.ParseRef(to)
 	if err != nil {
 		return err
 	}

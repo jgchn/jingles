@@ -29,10 +29,10 @@ import (
 	"unicode"
 
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -50,7 +50,7 @@ const SettleAfter = 5 * time.Minute
 type Delivery struct {
 	Store *store.Store
 	// GitHub must hold the write token: pending reviews are visible only to me.
-	GitHub *github.Client
+	GitHub *ghclient.Client
 	// Alert sends one alert to the owner; nil drops them.
 	Alert func(kind, message string)
 	Clock core.Clock // nil means the system clock
@@ -158,7 +158,7 @@ func (d *Delivery) reconcile(ctx context.Context, dr *store.ReviewDraft) error {
 // settleAudit records what became of the call that handed dr over, unless the
 // call already settled as ok.
 func (d *Delivery) settleAudit(ctx context.Context, dr *store.ReviewDraft, out core.AuditEntry) error {
-	m, ok := policy.ParseMarker(dr.Marker)
+	m, ok := markers.ParseMarker(dr.Marker)
 	if !ok {
 		return nil
 	}
@@ -206,7 +206,7 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 // the watch interval; GitHub is asked only when the watch has none.
 func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, error) {
 	snap, err := d.Store.GetSubject(ctx, k)
-	if pr, ok := snap.(*github.PR); err == nil && ok {
+	if pr, ok := snap.(*ghclient.PR); err == nil && ok {
 		return pr.State, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -215,7 +215,7 @@ func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, erro
 	var pr struct {
 		State string `json:"state"`
 	}
-	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", github.RefOf(k).Repo, github.RefOf(k).Number), &pr)
+	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number), &pr)
 	return pr.State, err
 }
 
@@ -383,9 +383,9 @@ func (d *Delivery) adopt(ctx context.Context, dr *store.ReviewDraft, r *ghReview
 // follow checks a pending review: did I submit it, delete it, or neither?
 func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	var r ghReview
-	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID), &r)
+	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", ghclient.RefOf(dr.Subject).Repo, ghclient.RefOf(dr.Subject).Number, dr.ReviewID), &r)
 	switch {
-	case github.IsNotFound(err):
+	case ghclient.IsNotFound(err):
 		d.move(ctx, dr, store.DraftDiscarded, "my pending review was deleted")
 		return nil
 	case err != nil:
@@ -393,8 +393,8 @@ func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	case r.State == "PENDING":
 		return nil
 	}
-	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID)
-	got, err := github.GetAll[inline](ctx, d.GitHub, core.TokenWrite, path, "")
+	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", ghclient.RefOf(dr.Subject).Repo, ghclient.RefOf(dr.Subject).Number, dr.ReviewID)
+	got, err := ghclient.GetAll[inline](ctx, d.GitHub, core.TokenWrite, path, "")
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,7 @@ func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 		}
 		errs = append(errs, d.Store.AddReviewFeedback(ctx, &store.ReviewFeedback{
 			Agent: dr.Agent, RunID: dr.RunID, DraftID: dr.ID, Subject: dr.Subject, Path: f.Comment.Path, Line: line,
-			Finding: strings.TrimSpace(policy.StripComments(f.Comment.Body)), Signal: f.Signal, Created: d.now(),
+			Finding: strings.TrimSpace(markers.StripComments(f.Comment.Body)), Signal: f.Signal, Created: d.now(),
 		}))
 	}
 	return errors.Join(errs...)
@@ -447,7 +447,7 @@ func (d *Delivery) create(ctx context.Context, dr *store.ReviewDraft) (*core.Res
 		return nil, err
 	}
 	return d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(github.RefOf(dr.Subject)), Body: body,
+		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(dr.Subject)), Body: body,
 	})
 }
 
@@ -477,10 +477,10 @@ func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*core.Respo
 // isCreate reports whether req makes a new review, as opposed to submitting one.
 func isCreate(req *ghapi.Request) bool {
 	return !req.GraphQL && req.Method == http.MethodPost &&
-		req.Path == reviewsPath(github.Ref{Repo: req.Repo, Number: req.Number})
+		req.Path == reviewsPath(ghclient.Ref{Repo: req.Repo, Number: req.Number})
 }
 
-func reviewsPath(k github.Ref) string {
+func reviewsPath(k ghclient.Ref) string {
 	return fmt.Sprintf("/repos/%s/pulls/%d/reviews", k.Repo, k.Number)
 }
 

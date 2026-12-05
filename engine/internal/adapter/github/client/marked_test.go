@@ -1,4 +1,4 @@
-package github
+package ghclient
 
 import (
 	"context"
@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 func TestFindMarked(t *testing.T) {
-	m := policy.Marker{Agent: "pr-reviewer", Run: 7, Call: 2, SHA: headSHA}
-	other := policy.Marker{Agent: "pr-reviewer", Run: 7, Call: 3, SHA: headSHA}
-	body := func(text string, mk policy.Marker) string { return text + "\n\n" + mk.String() }
+	m := markers.Marker{Agent: "pr-reviewer", Run: 7, Call: 2, SHA: headSHA}
+	other := markers.Marker{Agent: "pr-reviewer", Run: 7, Call: 3, SHA: headSHA}
+	body := func(text string, mk markers.Marker) string { return text + "\n\n" + mk.String() }
 	for _, tc := range []struct {
 		name              string
 		kind              core.SubjectKind

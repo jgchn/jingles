@@ -1,8 +1,8 @@
 // Package github is the GitHub adapter. Its Source lists and snapshots PRs and
 // issues, its Workspace mounts a repo's mirror for a checkout, its Upkeep runs
-// review delivery, and it carries out its end actions, all through the client
-// in internal/github, which it wraps for now. Its API, the GitHub half of
-// api-proxy, is in ghapi, whose Open opens a connection with it.
+// review delivery, and it carries out its end actions, all through ghclient,
+// which it wraps for now. Its API, the GitHub half of api-proxy, is in ghapi,
+// whose Open opens a connection with it.
 package github
 
 import (
@@ -54,7 +54,7 @@ var ask = adapter.Object(map[string]adapter.Type{
 	"reactions":  adapter.MapOf(adapter.Int),
 })
 
-// PR is what internal/github's PR.CEL emits.
+// PR is what ghclient.PR.CEL emits.
 var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
 	"kind":              adapter.String,
 	"repo":              adapter.String,
@@ -79,7 +79,7 @@ var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
 	"closed_at":         adapter.Timestamp,
 }}
 
-// Issue is what internal/github's Issue.CEL emits.
+// Issue is what ghclient.Issue.CEL emits.
 var Issue = adapter.KindSchema{Kind: core.KindIssue, Fields: map[string]adapter.Type{
 	"kind":         adapter.String,
 	"repo":         adapter.String,

@@ -10,8 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -85,7 +85,7 @@ func imageJobs(t *testing.T) (copyC, deps corev1.Container, dataDir string) {
 	// go mod download leaves the module cache read-only, which TempDir cannot remove.
 	t.Cleanup(func() { exec.Command("chmod", "-R", "u+w", dataDir).Run() })
 	cfg := testConfig(t, dataDir, "sandbox:check")
-	run := &core.Run{ID: 7, Agent: "pr-fixer", Subject: github.Key("github", core.KindPR, repo, 7)}
+	run := &core.Run{ID: 7, Agent: "pr-fixer", Subject: ghclient.Key("github", core.KindPR, repo, 7)}
 	if err := os.MkdirAll(k8s.WorktreeDir(dataDir, run.Subject), 0o755); err != nil {
 		t.Fatal(err)
 	}

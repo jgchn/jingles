@@ -19,11 +19,11 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -198,14 +198,14 @@ func (f *fakeGitHub) node(id, typ string, number int) {
 
 type fakeSnapshots struct {
 	snap core.Snapshot
-	ci   github.CI
+	ci   ghclient.CI
 }
 
 func (f *fakeSnapshots) Subject(context.Context, core.SubjectKind, core.SubjectKey) (core.Snapshot, error) {
 	return f.snap, nil
 }
 
-func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (github.CI, error) {
+func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (ghclient.CI, error) {
 	return f.ci, nil
 }
 
@@ -248,7 +248,7 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	h := &harness{
 		t: t, cfg: shippedConfig(t, edit...), st: st,
 		gh:      &fakeGitHub{rest: map[string]*core.Response{}, nodes: map[string]*core.Response{}},
-		snaps:   &fakeSnapshots{ci: github.CI{State: github.CISuccess}},
+		snaps:   &fakeSnapshots{ci: ghclient.CI{State: ghclient.CISuccess}},
 		reviews: &fakeReviews{}, pusher: &fakePusher{},
 	}
 	h.pr("alice")
@@ -280,15 +280,15 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // pr makes the subject PR #42 by author at head.
-func (h *harness) pr(author string) *github.PR {
-	p := &github.PR{Origin: "github", Repo: repo, Number: prNum, NodeID: "PR_42", Author: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
+func (h *harness) pr(author string) *ghclient.PR {
+	p := &ghclient.PR{Origin: "github", Repo: repo, Number: prNum, NodeID: "PR_42", Author: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
 	h.snaps.snap = p
 	return p
 }
 
 // issue makes the subject issue #7 by author.
-func (h *harness) issue(author string, assignees ...string) *github.Issue {
-	is := &github.Issue{Origin: "github", Repo: repo, Number: isNum, NodeID: "I_7", Author: author, State: "open", Assignees: assignees}
+func (h *harness) issue(author string, assignees ...string) *ghclient.Issue {
+	is := &ghclient.Issue{Origin: "github", Repo: repo, Number: isNum, NodeID: "I_7", Author: author, State: "open", Assignees: assignees}
 	h.snaps.snap = is
 	return is
 }

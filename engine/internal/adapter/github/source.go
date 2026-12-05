@@ -11,18 +11,18 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	gh "github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Client is the GitHub reads a Source makes; *github.Client is one.
 type Client interface {
-	ListPRs(ctx context.Context, repo string) (*gh.Listing, error)
-	ListIssues(ctx context.Context, repo string) (*gh.Listing, error)
-	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*gh.Listing, error)
-	Snapshot(ctx context.Context, kind core.SubjectKind, ref gh.Ref, opts gh.SnapshotOptions) (core.Snapshot, error)
+	ListPRs(ctx context.Context, repo string) (*ghclient.Listing, error)
+	ListIssues(ctx context.Context, repo string) (*ghclient.Listing, error)
+	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*ghclient.Listing, error)
+	Snapshot(ctx context.Context, kind core.SubjectKind, ref ghclient.Ref, opts ghclient.SnapshotOptions) (core.Snapshot, error)
 	// Recheck makes the next listing report ref as changed again.
-	Recheck(kind core.SubjectKind, ref gh.Ref)
+	Recheck(kind core.SubjectKind, ref ghclient.Ref)
 }
 
 // Source is a GitHub connection's adapter.Source and adapter.Viewer.
@@ -89,8 +89,8 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 			w.Listed(repo, reached)
 		}
 		for _, ref := range refs {
-			key := gh.Key(s.origin, w.Kind, ref.Repo, ref.Number)
-			snap, err := s.client.Snapshot(ctx, w.Kind, ref, gh.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
+			key := ghclient.Key(s.origin, w.Kind, ref.Repo, ref.Number)
+			snap, err := s.client.Snapshot(ctx, w.Kind, ref, ghclient.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
 			if err != nil {
 				// The listing counted the change as seen; look again next cycle.
 				s.client.Recheck(w.Kind, ref)
@@ -105,13 +105,13 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 
 // View leaves the agent's ignore_checks ([]string) out of a PR's CI.
 func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot {
-	pr, ok := snap.(*gh.PR)
+	pr, ok := snap.(*ghclient.PR)
 	ignore, _ := options["ignore_checks"].([]string)
 	if !ok || len(ignore) == 0 {
 		return snap
 	}
 	cp := *pr
-	cp.CI = gh.ComputeCI(pr.CI.Checks, pr.CI.HeldRuns, ignore)
+	cp.CI = ghclient.ComputeCI(pr.CI.Checks, pr.CI.HeldRuns, ignore)
 	return &cp
 }
 
@@ -140,8 +140,8 @@ func (s *Source) repos(w adapter.Watch, agents []string) []string {
 // plus open subjects whose state moves without updated_at: those w.Refresh names,
 // those whose CI is still in flight, and mine, whose base can move into a
 // conflict (as today's poller fetches my PRs every cycle).
-func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]gh.Ref, error) {
-	var listing *gh.Listing
+func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]ghclient.Ref, error) {
+	var listing *ghclient.Listing
 	var err error
 	if w.Kind == core.KindPR {
 		listing, err = s.client.ListPRs(ctx, repo)
@@ -164,9 +164,9 @@ func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) (
 
 // alsoSnapshot adds to what the listing says changed the subjects toSnapshot
 // looks at without a change. On an error it returns what it gathered so far.
-func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string, listing *gh.Listing) ([]gh.Ref, error) {
+func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string, listing *ghclient.Listing) ([]ghclient.Ref, error) {
 	keys := slices.Clone(listing.Changed)
-	add := func(k gh.Ref) {
+	add := func(k ghclient.Ref) {
 		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
@@ -185,7 +185,7 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 		}
 	}
 	for _, k := range w.Refresh {
-		if ref := gh.RefOf(k); k.Origin == s.origin && k.Kind == w.Kind && ref.Repo == repo {
+		if ref := ghclient.RefOf(k); k.Origin == s.origin && k.Kind == w.Kind && ref.Repo == repo {
 			if slices.Contains(listing.Open, ref) {
 				add(ref)
 			} else {
@@ -196,8 +196,8 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 	}
 	// Sorted as the store lists them, so the order does not depend on the map.
 	for _, k := range slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) }) {
-		if pr, ok := w.Last[k].(*gh.PR); ok && pr.Repo == repo {
-			moving := pr.CI.State == gh.CIPending || pr.CI.State == gh.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
+		if pr, ok := w.Last[k].(*ghclient.PR); ok && pr.Repo == repo {
+			moving := pr.CI.State == ghclient.CIPending || pr.CI.State == ghclient.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
 			if moving || strings.EqualFold(pr.Author, s.set.Owner) {
 				add(pr.Ref())
 			}
@@ -210,11 +210,11 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 // (UNKNOWN) on the same head, as today: a conflict that flickers through UNKNOWN
 // is one conflict, not two. A new head starts unknown.
 func keepMergeable(snap, prev core.Snapshot) core.Snapshot {
-	pr, ok := snap.(*gh.PR)
+	pr, ok := snap.(*ghclient.PR)
 	if !ok || pr.Mergeable != "UNKNOWN" {
 		return snap
 	}
-	old, ok := prev.(*gh.PR)
+	old, ok := prev.(*ghclient.PR)
 	if !ok || old.HeadSHA != pr.HeadSHA || old.Mergeable == "UNKNOWN" || old.Mergeable == "" {
 		return snap
 	}
@@ -227,7 +227,7 @@ func keepMergeable(snap, prev core.Snapshot) core.Snapshot {
 // permission, which a person must fix, apart from passing failures.
 func alert(what string, err error) error {
 	kind := "github"
-	if gh.IsForbidden(err) {
+	if ghclient.IsForbidden(err) {
 		kind = "github_auth"
 	}
 	return &adapter.Alert{Kind: kind, Err: fmt.Errorf("%s failed: %w", what, err)}

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // markerPages bounds the search for a marker across one list of a subject's
@@ -20,16 +20,16 @@ const markerPages = 30
 // Jingles posts as the owner; a marker in anyone else's text is pasted, as
 // marked() in scopes holds.
 func (p *API) findMarker(ctx context.Context, run *core.Run, owner, marker string) (map[string]any, error) {
-	want, ok := policy.ParseMarker(marker)
+	want, ok := markers.ParseMarker(marker)
 	if !ok {
 		return nil, fmt.Errorf("%q is not a marker", marker)
 	}
 	k := run.Subject
-	lists := []string{fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number)}
+	lists := []string{fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number)}
 	if run.Subject.Kind == core.KindPR {
 		lists = append(lists,
-			fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number),
-			fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", github.RefOf(k).Repo, github.RefOf(k).Number))
+			fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number),
+			fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number))
 	}
 	for _, path := range lists {
 		items, err := p.getAll(ctx, path, markerPages)
@@ -40,7 +40,7 @@ func (p *API) findMarker(ctx context.Context, run *core.Run, owner, marker strin
 		for i := len(items) - 1; i >= 0; i-- {
 			it, _ := items[i].(map[string]any)
 			body, _ := it["body"].(string)
-			if m, ok := policy.TrailingMarker(body); ok && m == want && authoredBy(it, owner) {
+			if m, ok := markers.TrailingMarker(body); ok && m == want && authoredBy(it, owner) {
 				return it, nil
 			}
 		}
@@ -69,7 +69,7 @@ func (p *API) alreadyPosted(ctx context.Context, c *call, action, body string) (
 		return false, err
 	}
 	for _, e := range entries {
-		m, ok := policy.ParseMarker(e.Marker)
+		m, ok := markers.ParseMarker(e.Marker)
 		if e.Body != body || !ok || m.SHA != c.run.Version {
 			continue
 		}
@@ -108,7 +108,7 @@ func (p *API) settleByMarker(ctx context.Context, run *core.Run, owner string, e
 		e.ResponseID, e.ResponseURL = itemID(found)
 		return true, nil
 	}
-	if !onSubject(e.Path, github.RefOf(run.Subject).Number) {
+	if !onSubject(e.Path, ghclient.RefOf(run.Subject).Number) {
 		return false, nil
 	}
 	e.Outcome, e.Reason = core.AuditFailed, "settled: its marker is not on the subject"

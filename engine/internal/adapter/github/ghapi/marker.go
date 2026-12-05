@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 )
 
 // editBodies applies fn to every declared body field present in body (a copy is
@@ -76,7 +76,7 @@ func editPath(v any, path []string, fn func(string) string) (int, error) {
 // twice compares equal.
 func stripped(body map[string]any, fields []string) (map[string]any, error) {
 	out, _, err := editBodies(body, fields, func(s string) string {
-		return strings.TrimSpace(policy.StripComments(s))
+		return strings.TrimSpace(markers.StripComments(s))
 	})
 	return out, err
 }
@@ -85,8 +85,8 @@ func stripped(body map[string]any, fields []string) (map[string]any, error) {
 // carries none of its body fields gets the first plain one, so every create has a
 // marker to be found by; an edit is left without, since adding a field would
 // change what it edits. It reports whether any field carries the marker.
-func marked(body map[string]any, fields []string, m policy.Marker, create bool) (map[string]any, bool, error) {
-	out, n, err := editBodies(body, fields, func(s string) string { return policy.WithMarker(s, m) })
+func marked(body map[string]any, fields []string, m markers.Marker, create bool) (map[string]any, bool, error) {
+	out, n, err := editBodies(body, fields, func(s string) string { return markers.WithMarker(s, m) })
 	if err != nil || n > 0 || !create {
 		return out, n > 0, err
 	}

@@ -11,10 +11,10 @@ import (
 	"testing"
 
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
@@ -80,8 +80,8 @@ func TestMarkers(t *testing.T) {
 		t.Fatalf("got %d %s", res.status, res.body)
 	}
 	body := h.sentBody()["body"].(string)
-	m, ok := policy.TrailingMarker(body)
-	want := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
+	m, ok := markers.TrailingMarker(body)
+	want := markers.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 	if !ok || m != want || strings.Count(body, "<!--") != 1 || strings.Count(body, "-->") != 1 {
 		t.Errorf("sent body %q", body)
 	}
@@ -111,7 +111,7 @@ func TestGraphQLMarkers(t *testing.T) {
 	if res.status != 200 {
 		t.Fatalf("got %d %s", res.status, res.body)
 	}
-	want := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
+	want := markers.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 	if body := sent.Variables["input"].(map[string]any)["body"]; body != "Fixed.\n\n"+want.String() || !strings.Contains(sent.Query, "addPullRequestReviewThreadReply(input: $input)") {
 		t.Errorf("sent %q with %s", body, sent.Query)
 	}
@@ -131,7 +131,7 @@ func TestReviewDeliveryMarksEveryBody(t *testing.T) {
 		t.Fatalf("got %d %s", res.status, res.body)
 	}
 	d := h.reviews.got[0]
-	mk := policy.Marker{Agent: "reviewer-lite", Run: run.ID, Call: 1, SHA: head}
+	mk := markers.Marker{Agent: "reviewer-lite", Run: run.ID, Call: 1, SHA: head}
 	if d.Marker != mk || d.Mode != ghadapter.ModeAuto || d.Request.Body["body"] != "Two things.\n\n"+mk.String() {
 		t.Errorf("delivery = %+v, body %q", d, d.Request.Body["body"])
 	}
@@ -170,7 +170,7 @@ func TestManualMode(t *testing.T) {
 		t.Errorf("read: %d", res.status)
 	}
 	// No approval in manual mode, even when granted.
-	h.snaps.snap.(*github.PR).RequestedEver = true
+	h.snaps.snap.(*ghclient.PR).RequestedEver = true
 	rtoken, _ := h.newRun("pr-reviewer")
 	res = h.do(rtoken, "POST", "/github/repos/"+repo+"/pulls/42/reviews", map[string]any{"event": "APPROVE", "commit_id": head})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") {
@@ -293,7 +293,7 @@ func TestUnknownOutcome(t *testing.T) {
 			h := newHarness(t)
 			h.gh.restErr[post] = errors.New("timeout")
 			token, run := h.newRun("tester")
-			mk := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
+			mk := markers.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 			if tt.listed {
 				h.gh.on(list, 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "html_url": "https://github.com/c/9", "body": "Done.\n\n" + mk.String()}})
 			} else {
@@ -333,8 +333,8 @@ func TestUnknownOutcome(t *testing.T) {
 func TestReconcile(t *testing.T) {
 	h := newHarness(t)
 	_, run := h.newRun("tester")
-	landed := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
-	lost := policy.Marker{Agent: "tester", Run: run.ID, Call: 2, SHA: head}
+	landed := markers.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
+	lost := markers.Marker{Agent: "tester", Run: run.ID, Call: 2, SHA: head}
 	h.gh.on("GET "+issueComments+"?per_page=100", 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "body": "Done.\n\n" + landed.String()}})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/comments?per_page=100", 200, []any{})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/reviews?per_page=100", 200, []any{})
@@ -343,7 +343,7 @@ func TestReconcile(t *testing.T) {
 		{Action: "pr.comment", Path: "/github" + issueComments, Outcome: core.AuditUnknown, Marker: lost.String()},
 		{Action: "reaction.add", Path: "/github/graphql", Outcome: core.AuditPending},
 		{Action: "pr.review", Path: "/github/repos/" + repo + "/pulls/42/reviews", Outcome: core.AuditPending, Marker: "<!-- tester run=1 call=4 -->"},
-		{Action: "issue.create", Path: "/github/repos/" + repo + "/issues", Outcome: core.AuditUnknown, Marker: policy.Marker{Agent: "tester", Run: run.ID, Call: 5}.String()},
+		{Action: "issue.create", Path: "/github/repos/" + repo + "/issues", Outcome: core.AuditUnknown, Marker: markers.Marker{Agent: "tester", Run: run.ID, Call: 5}.String()},
 	}
 	for i := range seed {
 		e := seed[i]
@@ -468,7 +468,7 @@ func TestReadsByNumberAndPublicReads(t *testing.T) {
 
 func TestPush(t *testing.T) {
 	h := newHarness(t)
-	h.snaps.snap.(*github.PR).Author = "jgchn" // pr-fixer's subjects
+	h.snaps.snap.(*ghclient.PR).Author = "jgchn" // pr-fixer's subjects
 	h.gh.on("GET /repos/"+repo+"/actions/runs/77", 200, map[string]any{"id": 77, "head_sha": head})
 	token, run := h.newRun("pr-fixer")
 
@@ -511,7 +511,7 @@ func TestPush(t *testing.T) {
 // same repo, with a grant allowing pr.push, still refuses it.
 func TestPushOffTheSubjectsConnection(t *testing.T) {
 	h := newHarness(t)
-	h.snaps.snap.(*github.PR).Author = "jgchn"
+	h.snaps.snap.(*ghclient.PR).Author = "jgchn"
 	b := *h.cfg.Connections["github"]
 	h.cfg.Connections["github-b"] = &b
 	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
@@ -568,7 +568,7 @@ func TestKeyedState(t *testing.T) {
 		t.Fatalf("put: %d %s", res.status, res.body)
 	}
 	// Another subject's run of the same agent reads it: the record spans subjects.
-	h.snaps.snap = &github.PR{Origin: "github", Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
+	h.snaps.snap = &ghclient.PR{Origin: "github", Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
 	other, _ := h.newRun("pr-assigner")
 	res = h.do(other, "GET", core.ProxyStatePath+"?key=emails", nil)
 	var rec core.StateRecord

@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -131,7 +131,7 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	s.api = &fakeAPI{state: "open", head: s.head, headRepo: repo, defaultRef: "main"}
 	s.api.srv = httptest.NewServer(s.api)
 	t.Cleanup(s.api.srv.Close)
-	gh, err := github.New(github.Options{Owner: "jgchn", Tokens: github.Tokens{Write: "w", Read: "r"}, BaseURL: s.api.srv.URL,
+	gh, err := ghclient.New(ghclient.Options{Owner: "jgchn", Tokens: ghclient.Tokens{Write: "w", Read: "r"}, BaseURL: s.api.srv.URL,
 		Sleep: func(context.Context, time.Duration) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -145,13 +145,13 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	if kind == core.KindIssue {
 		agent = "issue-implementer"
 	}
-	s.run = &core.Run{Agent: agent, Subject: github.Key("github", kind, repo, 7), Trigger: "next",
+	s.run = &core.Run{Agent: agent, Subject: ghclient.Key("github", kind, repo, 7), Trigger: "next",
 		Version: start, Status: core.RunRunning, CreatedAt: time.Now()}
 	if err := s.st.CreateRun(ctx, s.run); err != nil {
 		t.Fatal(err)
 	}
 	s.p = &Pusher{Store: s.st, GitHub: gh, Mirrors: mirrors, BranchPattern: func(run *core.Run) *regexp.Regexp {
-		return regexp.MustCompile(`jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number))
+		return regexp.MustCompile(`jingles/issue-` + strconv.Itoa(ghclient.RefOf(run.Subject).Number))
 	}}
 	return s
 }

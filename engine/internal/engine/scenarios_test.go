@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
-var codecovRed = github.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
+var codecovRed = ghclient.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
 
 func managed(posting string) func(*string, map[string]string) {
 	return func(cfg *string, _ map[string]string) {
@@ -183,8 +183,8 @@ func TestScenarios(t *testing.T) {
 			// A first deploy or a lost store: an empty database, and the head already has a marked review.
 			name: "first sight of a head with a marked review gives a baseline",
 			run: func(t *testing.T, h *harness) {
-				h.gh.marked[1] = []github.Posted{{Kind: github.PostedReview, ID: 3, State: "COMMENTED", CommitID: shaA,
-					Marker: policy.Marker{Agent: "pr-reviewer", Draft: 1, SHA: shaA}}}
+				h.gh.marked[1] = []ghclient.Posted{{Kind: ghclient.PostedReview, ID: 3, State: "COMMENTED", CommitID: shaA,
+					Marker: markers.Marker{Agent: "pr-reviewer", Draft: 1, SHA: shaA}}}
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				h.wantRuns(1)
@@ -212,7 +212,7 @@ func TestScenarios(t *testing.T) {
 				h.wantRuns(2, "reviewer/first_request/running/a")
 				h.finish(2, "CONTINUE", "")
 				// GitHub dropped me from the pending reviewers; requested_ever stays.
-				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *github.PR) { p.RequestedNow = false }))
+				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *ghclient.PR) { p.RequestedNow = false }))
 				h.step()
 				h.wantRuns(2, "reviewer/first_request/succeeded/a")
 				// A re-request does not wait for CI.
@@ -551,7 +551,7 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.finish(1, "READY", "")
 				// A draft toggle reviews the same head again: no second ping.
-				h.gh.set(pr(1, mine, checks(green), func(p *github.PR) { p.Draft = true }))
+				h.gh.set(pr(1, mine, checks(green), func(p *ghclient.PR) { p.Draft = true }))
 				h.step()
 				h.finish(1, "READY", "")
 				if got := h.pings.kinds(); !slices.Equal(got, []string{"ready"}) {
@@ -707,9 +707,9 @@ func TestScenarios(t *testing.T) {
 			// reviewing.dismiss_stale_approvals
 			name: "a non-READY review of a newer head dismisses Jingles' older approvals",
 			run: func(t *testing.T, h *harness) {
-				h.gh.marked[1] = []github.Posted{
-					{Kind: github.PostedReview, ID: 77, State: "APPROVED", CommitID: shaA, Marker: policy.Marker{Agent: "pr-reviewer", Run: 1, Call: 1, SHA: shaA}},
-					{Kind: github.PostedReview, ID: 78, State: "DISMISSED", CommitID: shaA, Marker: policy.Marker{Agent: "pr-reviewer", Run: 1, Call: 2, SHA: shaA}},
+				h.gh.marked[1] = []ghclient.Posted{
+					{Kind: ghclient.PostedReview, ID: 77, State: "APPROVED", CommitID: shaA, Marker: markers.Marker{Agent: "pr-reviewer", Run: 1, Call: 1, SHA: shaA}},
+					{Kind: ghclient.PostedReview, ID: 78, State: "DISMISSED", CommitID: shaA, Marker: markers.Marker{Agent: "pr-reviewer", Run: 1, Call: 2, SHA: shaA}},
 				}
 				h.gh.set(pr(1, head(shaB), checks(green)))
 				h.gh.set(pr(2, head(shaB), checks(green)))
@@ -723,7 +723,7 @@ func TestScenarios(t *testing.T) {
 				}
 				var body map[string]string
 				json.Unmarshal(h.gh.rest[len(h.gh.rest)-1].Body, &body)
-				m, ok := policy.TrailingMarker(body["message"])
+				m, ok := markers.TrailingMarker(body["message"])
 				if !ok || m.Agent != "pr-reviewer" || m.Run != r.ID || m.SHA != shaB || !strings.HasPrefix(body["message"], "A newer commit (bbbbbbb)") {
 					t.Errorf("message = %q", body["message"])
 				}
@@ -737,7 +737,7 @@ func TestScenarios(t *testing.T) {
 			name:  "manual mode dismisses nothing",
 			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
-				h.gh.marked[1] = []github.Posted{{ID: 77, State: "APPROVED", CommitID: shaA, Marker: policy.Marker{Agent: "pr-reviewer", Run: 1, SHA: shaA}}}
+				h.gh.marked[1] = []ghclient.Posted{{ID: 77, State: "APPROVED", CommitID: shaA, Marker: markers.Marker{Agent: "pr-reviewer", Run: 1, SHA: shaA}}}
 				h.gh.set(pr(1, head(shaB), checks(green)))
 				h.step()
 				h.finish(1, "CONTINUE", "")
@@ -772,7 +772,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(2, checks(green)))
 				h.step()
 				h.wantRuns(2, "reviewer/first_sight/running/a")
-				if !slices.Contains(h.gh.rechecks, github.RefOf(key(1))) || !slices.Contains(h.alerts.kinds(), "github") {
+				if !slices.Contains(h.gh.rechecks, ghclient.RefOf(key(1))) || !slices.Contains(h.alerts.kinds(), "github") {
 					t.Errorf("rechecks %v, alerts %q", h.gh.rechecks, h.alerts.kinds())
 				}
 				delete(h.gh.snapErr, 1)
@@ -787,7 +787,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.setIssue(issue(5))
 				h.step()
 				h.wantRuns(5)
-				if !slices.Contains(h.gh.rechecks, github.RefOf(key(5))) {
+				if !slices.Contains(h.gh.rechecks, ghclient.RefOf(key(5))) {
 					t.Errorf("rechecks = %v", h.gh.rechecks)
 				}
 				h.gh.closedErr = nil
@@ -807,8 +807,8 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "DONE", "")
 				h.gh.set(pr(1, mine, checks(green), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "CONFLICTING" {
-					t.Errorf("mergeable = %q, want the last known value", s.(*github.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*ghclient.PR).Mergeable != "CONFLICTING" {
+					t.Errorf("mergeable = %q, want the last known value", s.(*ghclient.PR).Mergeable)
 				}
 				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
 				h.step()
@@ -816,8 +816,8 @@ func TestScenarios(t *testing.T) {
 				// A new head starts unknown.
 				h.gh.set(pr(1, mine, head(shaB), checks(pending), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "UNKNOWN" {
-					t.Errorf("mergeable on a new head = %q", s.(*github.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*ghclient.PR).Mergeable != "UNKNOWN" {
+					t.Errorf("mergeable on a new head = %q", s.(*ghclient.PR).Mergeable)
 				}
 			},
 		},
@@ -827,7 +827,7 @@ func TestScenarios(t *testing.T) {
 			name:  "a repo whose listing fails alerts and spares the other repos",
 			edits: []func(*string, map[string]string){withConfig("repos: [inference-sim/inference-sim]", "repos: [inference-sim/other, inference-sim/inference-sim]")},
 			run: func(t *testing.T, h *harness) {
-				h.gh.listErr["inference-sim/other"] = &github.StatusError{Method: "GET", Path: "/repos/inference-sim/other/pulls", Status: 403}
+				h.gh.listErr["inference-sim/other"] = &ghclient.StatusError{Method: "GET", Path: "/repos/inference-sim/other/pulls", Status: 403}
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/running/a")
@@ -944,7 +944,7 @@ llm:`, 1)
 	h.step()
 
 	h.wantRuns(1, "reviewer/first_sight/running/a")
-	runs, err := h.st.SubjectRuns(h.ctx, github.Key("github-jgchn", core.KindPR, other, 1), "", 10)
+	runs, err := h.st.SubjectRuns(h.ctx, ghclient.Key("github-jgchn", core.KindPR, other, 1), "", 10)
 	if err != nil || len(runs) != 1 || runs[0].Agent != "jgchn-reviewer" || runs[0].Version != shaB {
 		t.Fatalf("runs on the github-jgchn PR = %v, %v", runs, err)
 	}

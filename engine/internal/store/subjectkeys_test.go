@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // The subject key migration on a database as the engine left it before: the one
@@ -69,8 +69,8 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	pr1 := github.Key("github", core.KindPR, "o/r", 1)
-	issue2 := github.Key("github", core.KindIssue, "o/r", 2)
+	pr1 := ghclient.Key("github", core.KindPR, "o/r", 1)
+	issue2 := ghclient.Key("github", core.KindIssue, "o/r", 2)
 
 	if r, err := s.GetRun(ctx, 7); err != nil || r.Subject != issue2 || r.Status != core.RunRunning {
 		t.Errorf("run 7 = %+v, %v", r, err)
@@ -88,7 +88,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 	}
 
 	snap, err := s.GetSubject(ctx, pr1)
-	if p, ok := snap.(*github.PR); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
+	if p, ok := snap.(*ghclient.PR); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
 		t.Errorf("PR snapshot = %+v, %v", snap, err)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
@@ -104,7 +104,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 			if !c.ClosedAt.Equal(closedAt) || c.Dropped {
 				t.Errorf("closed issue = %+v", c)
 			}
-		case github.Key("github", core.KindIssue, "o/r", 3):
+		case ghclient.Key("github", core.KindIssue, "o/r", 3):
 			if !c.ClosedAt.Equal(fromTS(99)) || !c.Dropped {
 				t.Errorf("dropped issue = %+v", c)
 			}
@@ -118,10 +118,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("agent subject = %+v, %v", a, err)
 	}
 	// Rows no subject or run names: the snapshot's kind, else pr.
-	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", github.Key("github", core.KindIssue, "o/r", 9)); err != nil || a.Snapshot.Key().Kind != core.KindIssue {
+	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", ghclient.Key("github", core.KindIssue, "o/r", 9)); err != nil || a.Snapshot.Key().Kind != core.KindIssue {
 		t.Errorf("agent subject without a subject row = %+v, %v", a, err)
 	}
-	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", github.Key("github", core.KindPR, "o/r", 10)); err != nil {
+	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", ghclient.Key("github", core.KindPR, "o/r", 10)); err != nil {
 		t.Errorf("agent subject without a kind: %v", err)
 	}
 

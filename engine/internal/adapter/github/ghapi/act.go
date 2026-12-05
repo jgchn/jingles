@@ -8,10 +8,10 @@ import (
 	"strconv"
 
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // serveGitHub handles a REST or GraphQL call: classify it, then read or act.
@@ -172,13 +172,13 @@ func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Requ
 }
 
 // begin appends the pending entry, whose seq numbers the marker.
-func (p *API) begin(ctx context.Context, w http.ResponseWriter, c *call) (policy.Marker, bool) {
+func (p *API) begin(ctx context.Context, w http.ResponseWriter, c *call) (markers.Marker, bool) {
 	if err := c.log.Pending(ctx); err != nil {
 		// Nothing was sent, so the core may record it as failed if it can.
 		p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusInternalServerError, reason: "cannot record the call"})
-		return policy.Marker{}, false
+		return markers.Marker{}, false
 	}
-	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.Version}, true
+	return markers.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.Version}, true
 }
 
 func withQuery(req *Request) string {
@@ -229,7 +229,7 @@ func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *
 			b, _ := json.Marshal(found)
 			writeResponse(w, c, &core.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
 			return
-		case onSubject(c.entry.Path, github.RefOf(c.run.Subject).Number):
+		case onSubject(c.entry.Path, ghclient.RefOf(c.run.Subject).Number):
 			c.entry.Outcome = core.AuditFailed
 			c.entry.Reason += "; its marker is not on the subject, so it did not land"
 		}
@@ -264,7 +264,7 @@ func itemID(m map[string]any) (string, string) {
 }
 
 // deliver hands a review to the review-delivery built-in.
-func (p *API) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *Request, m policy.Marker) {
+func (p *API) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *Request, m markers.Marker) {
 	if p.d.Reviews == nil {
 		p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusBadGateway, reason: "review delivery is not running"})
 		return

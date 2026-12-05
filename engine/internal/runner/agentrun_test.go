@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // fakeClaude records its env, argv, cwd, and token file in $FAKE_LOG, then prints
@@ -78,7 +78,7 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 	return &agentRunFixture{m: m, log: log, agent: a, run: &AgentRun{
 		Config: testConfig(t, m.data),
 		Context: core.RunContext{
-			RunID: 5, Agent: "pr-test", Subject: github.Key("github", core.KindPR, testRepo, 7),
+			RunID: 5, Agent: "pr-test", Subject: ghclient.Key("github", core.KindPR, testRepo, 7),
 			Kind: core.KindPR, Trigger: "new_code", Version: m.head, Vars: map[string]string{"posting": "manual"},
 			URL:   "https://github.com/" + testRepo + "/pull/7",
 			Grant: "read: pr.read\nact: pr.review (max 1)",

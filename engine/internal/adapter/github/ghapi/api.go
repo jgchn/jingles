@@ -27,10 +27,11 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -42,7 +43,7 @@ type Snapshots interface {
 	// their scope as well.
 	Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error)
 	// CI is the head's CI state with ignoreChecks left out (DESIGN 4.3).
-	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error)
+	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (ghclient.CI, error)
 }
 
 // Delivery is a review handed to the review-delivery built-in instead of being
@@ -52,7 +53,7 @@ type Delivery struct {
 	Run     *core.Run
 	Mode    ghadapter.Mode // manual: deliver as my pending review, with no event
 	Request *Request
-	Marker  policy.Marker
+	Marker  markers.Marker
 }
 
 // ReviewDelivery is the built-in behind pr.review and pr.approve. Its response goes
@@ -156,7 +157,7 @@ type Conn struct {
 // Open opens connection c with ghadapter.Open, and its API over the same client.
 // d's Conn, GitHub, Snapshots, and (from host.Reviews) Reviews are filled in;
 // pusher, when set, makes d.Pusher from the client and the write token.
-func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps, pusher func(client *github.Client, token string) Pusher) (*Conn, error) {
+func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps, pusher func(client *ghclient.Client, token string) Pusher) (*Conn, error) {
 	conn, err := ghadapter.Open(ctx, c, host)
 	if err != nil {
 		return nil, err

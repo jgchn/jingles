@@ -11,8 +11,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // tests/test_jobs_launcher.py's cases about starting and finishing runs that the
@@ -132,7 +132,7 @@ func TestRunLifecycle(t *testing.T) {
 		h.step()
 		var started []string
 		for _, spec := range h.l.launched {
-			started = append(started, fmt.Sprintf("#%d/%s", github.RefOf(spec.Run.Subject).Number, spec.Run.Trigger))
+			started = append(started, fmt.Sprintf("#%d/%s", ghclient.RefOf(spec.Run.Subject).Number, spec.Run.Trigger))
 		}
 		if want := []string{"#5/new_code", "#104/reopened", "#101/first_sight", "#102/first_sight"}; !slices.Equal(started, want) {
 			t.Errorf("started %q, want %q", started, want)

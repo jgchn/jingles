@@ -1,4 +1,4 @@
-package github
+package ghclient
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // TeamsTTL is how long my team memberships are cached.
@@ -148,11 +148,11 @@ func (c *Client) mine(u *user) bool { return u != nil && strings.EqualFold(u.Log
 
 // marker is the Jingles marker of a body I posted, as policy's marked() reads it:
 // only api-proxy writes markers, and Jingles posts as me.
-func (c *Client) marker(u *user, body string) (policy.Marker, bool) {
+func (c *Client) marker(u *user, body string) (markers.Marker, bool) {
 	if !c.mine(u) {
-		return policy.Marker{}, false
+		return markers.Marker{}, false
 	}
-	return policy.TrailingMarker(body)
+	return markers.TrailingMarker(body)
 }
 
 // Snapshot snapshots the subject of the given kind.

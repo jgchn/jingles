@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // The scripts read their settings from the context the engine writes, and see the
@@ -35,7 +35,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		}
 		return p
 	}
-	subject := github.Key("", core.KindPR, repo, 10)
+	subject := ghclient.Key("", core.KindPR, repo, 10)
 	ctx, _ := json.Marshal(core.RunContext{Kind: core.KindPR, Subject: subject, Version: strings.Repeat("b", 40), Config: cfg.JSONValues("github")})
 	ctxFile := write("context.json", string(ctx))
 	token := write("token", "run-token")

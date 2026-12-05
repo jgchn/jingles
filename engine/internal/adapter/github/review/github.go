@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -30,7 +30,7 @@ type user struct {
 // reviews lists the PR's reviews with the write token, which alone sees my
 // pending one.
 func (d *Delivery) reviews(ctx context.Context, k core.SubjectKey) ([]ghReview, error) {
-	return github.GetAll[ghReview](ctx, d.GitHub, core.TokenWrite, reviewsPath(github.RefOf(k))+"?per_page=100", "")
+	return ghclient.GetAll[ghReview](ctx, d.GitHub, core.TokenWrite, reviewsPath(ghclient.RefOf(k))+"?per_page=100", "")
 }
 
 func (d *Delivery) mine(r *ghReview) bool {
@@ -49,8 +49,8 @@ func (d *Delivery) myPending(reviews []ghReview) *ghReview {
 
 // carries reports whether r ends with marker as its last line.
 func (d *Delivery) carries(r *ghReview, marker string) bool {
-	want, ok := policy.ParseMarker(marker)
-	got, has := policy.TrailingMarker(r.Body)
+	want, ok := markers.ParseMarker(marker)
+	got, has := markers.TrailingMarker(r.Body)
 	return ok && has && got == want
 }
 
@@ -60,13 +60,13 @@ func (d *Delivery) agents(ctx context.Context, r *ghReview) bool {
 	if _, err := d.Store.ReviewDraftByReviewID(ctx, r.ID); err == nil {
 		return true
 	}
-	_, ok := policy.TrailingMarker(r.Body)
+	_, ok := markers.TrailingMarker(r.Body)
 	return ok
 }
 
 func (d *Delivery) deletePending(ctx context.Context, k core.SubjectKey, id int64) error {
 	resp, err := d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(github.RefOf(k)), id),
+		Token: core.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(ghclient.RefOf(k)), id),
 	})
 	switch {
 	case err != nil:

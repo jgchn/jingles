@@ -15,9 +15,9 @@ import (
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -255,7 +255,7 @@ func (p *API) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars map[
 			return nil, err
 		}
 		// A PR snapshot renders CI for CEL; reusing it keeps one shape for ci.
-		return (&github.PR{CI: ci}).CEL()["ci"], nil
+		return (&ghclient.PR{CI: ci}).CEL()["ci"], nil
 	}
 	return nil, errors.New("empty fetch")
 }

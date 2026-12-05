@@ -1,4 +1,4 @@
-package github
+package ghclient
 
 import (
 	"context"
@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // Kinds of Posted.
@@ -24,7 +24,7 @@ type Posted struct {
 	ID     int64
 	NodeID string
 	URL    string
-	Marker policy.Marker
+	Marker markers.Marker
 	// State and CommitID are a review's (APPROVED, COMMENTED, PENDING, ...; the
 	// commit it is bound to). ReviewID is an inline comment's review.
 	State    string
@@ -38,7 +38,7 @@ type Posted struct {
 // posted with m as its last line, or nil if there is none. It settles a create
 // whose outcome is unknown. Reviews are searched first, since a review's inline
 // comments carry the same marker as the review.
-func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key Ref, m policy.Marker) (*Posted, error) {
+func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key Ref, m markers.Marker) (*Posted, error) {
 	match := func(p []Posted) *Posted {
 		for i := range p {
 			if p[i].Marker == m {
@@ -121,7 +121,7 @@ type Thread struct {
 	IsResolved bool
 	Path       string
 	CommentID  int64 // the first comment's database id, which replies go to
-	Marker     policy.Marker
+	Marker     markers.Marker
 }
 
 const threadsQuery = `

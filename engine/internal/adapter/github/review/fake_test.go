@@ -15,10 +15,10 @@ import (
 	"time"
 
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -31,7 +31,7 @@ var (
 	ctx = context.Background()
 	t0  = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	sha = strings.Repeat("a", 40)
-	key = github.Key("github", core.KindPR, repo, 7)
+	key = ghclient.Key("github", core.KindPR, repo, 7)
 )
 
 // What the fake does with the next create.
@@ -87,9 +87,9 @@ func newHub(t *testing.T) *fakeHub {
 	return h
 }
 
-func (h *fakeHub) client(t *testing.T) *github.Client {
-	c, err := github.New(github.Options{
-		Owner: owner, Tokens: github.Tokens{Write: "w", Read: "r"}, BaseURL: h.srv.URL,
+func (h *fakeHub) client(t *testing.T) *ghclient.Client {
+	c, err := ghclient.New(ghclient.Options{
+		Owner: owner, Tokens: ghclient.Tokens{Write: "w", Read: "r"}, BaseURL: h.srv.URL,
 		Sleep: func(context.Context, time.Duration) error { return nil },
 	})
 	if err != nil {
@@ -299,31 +299,31 @@ func comment(path string, line int, body string) map[string]any {
 
 // deliver hands Deliver a review the way api-proxy does: with a pending audit
 // entry whose seq numbers the marker, and every body marked.
-func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*core.Response, policy.Marker, error) {
+func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*core.Response, markers.Marker, error) {
 	t.Helper()
 	entry := &core.AuditEntry{RunID: e.run.ID, At: e.clock.Now(), Agent: e.run.Agent, Subject: key,
-		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Outcome: core.AuditPending}
+		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(key)), Outcome: core.AuditPending}
 	if event == "APPROVE" {
 		entry.Action = "pr.approve"
 	}
 	if err := e.st.AppendAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
-	m := policy.Marker{Agent: e.run.Agent, Run: e.run.ID, Call: entry.Seq, SHA: sha}
+	m := markers.Marker{Agent: e.run.Agent, Run: e.run.ID, Call: entry.Seq, SHA: sha}
 	entry.Marker = m.String()
 	if err := e.st.SettleAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	cs := []any{}
 	for _, c := range comments {
-		c["body"] = policy.WithMarker(c["body"].(string), m)
+		c["body"] = markers.WithMarker(c["body"].(string), m)
 		cs = append(cs, c)
 	}
-	b := map[string]any{"body": policy.WithMarker(body, m), "comments": cs, "commit_id": sha}
+	b := map[string]any{"body": markers.WithMarker(body, m), "comments": cs, "commit_id": sha}
 	if event != "" {
 		b["event"] = event
 	}
-	req := &ghapi.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Repo: repo, Number: 7, Body: b}
+	req := &ghapi.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(key)), Repo: repo, Number: 7, Body: b}
 	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: mode, Request: req, Marker: m})
 	return resp, m, err
 }

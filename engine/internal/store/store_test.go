@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 var (
 	ctx    = context.Background()
 	t0     = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	prRepo = "inference-sim/inference-sim"
-	pr     = github.Key("github", core.KindPR, prRepo, 42)
+	pr     = ghclient.Key("github", core.KindPR, prRepo, 42)
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -136,8 +136,8 @@ func TestSubjects(t *testing.T) {
 	if _, err := s.GetSubject(ctx, pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing subject: %v", err)
 	}
-	snap := &github.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc", Author: "jgchn", State: "open",
-		CI:              github.CI{State: github.CIAwaitingApproval, HeldRuns: []github.HeldRun{{ID: 7, Name: "CI", Path: ".github/workflows/ci.yml"}}},
+	snap := &ghclient.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc", Author: "jgchn", State: "open",
+		CI:              ghclient.CI{State: ghclient.CIAwaitingApproval, HeldRuns: []ghclient.HeldRun{{ID: 7, Name: "CI", Path: ".github/workflows/ci.yml"}}},
 		LastRequestedAt: t0}
 	if err := s.PutSubject(ctx, snap, t0); err != nil {
 		t.Fatal(err)
@@ -147,16 +147,16 @@ func TestSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.GetSubject(ctx, pr)
-	p, ok := got.(*github.PR)
+	p, ok := got.(*ghclient.PR)
 	if err != nil || !ok || p.Version() != "def" || p.CI.HeldRuns[0].ID != 7 || !p.LastRequestedAt.Equal(t0) {
 		t.Errorf("GetSubject = %+v, %v", got, err)
 	}
 
-	issue := github.Key("github", core.KindIssue, prRepo, 43)
-	if err := s.PutSubject(ctx, &github.Issue{Origin: "github", Repo: prRepo, Number: 43, State: "open", Labels: []string{"bug"}}, t0); err != nil {
+	issue := ghclient.Key("github", core.KindIssue, prRepo, 43)
+	if err := s.PutSubject(ctx, &ghclient.Issue{Origin: "github", Repo: prRepo, Number: 43, State: "open", Labels: []string{"bug"}}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != core.KindIssue || got.(*github.Issue).Labels[0] != "bug" {
+	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != core.KindIssue || got.(*ghclient.Issue).Labels[0] != "bug" {
 		t.Errorf("issue = %+v", got)
 	}
 }
@@ -166,7 +166,7 @@ func TestAgentSubjects(t *testing.T) {
 	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("first sight: %v", err)
 	}
-	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &github.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc"},
+	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &ghclient.PR{Origin: "github", Repo: prRepo, Number: 42, HeadSHA: "abc"},
 		FirstSeen: t0, HoldSince: t0, HoldVersion: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)

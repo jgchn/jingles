@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -138,7 +138,7 @@ func TestAnOlderAgentPendingReviewIsReplaced(t *testing.T) {
 			e := newEnv(t)
 			var old *store.ReviewDraft
 			if tc.orphan {
-				e.hub.add(owner, "x\n\n"+policy.Marker{Agent: "pr-reviewer", Run: 99, Call: 1}.String(), "PENDING")
+				e.hub.add(owner, "x\n\n"+markers.Marker{Agent: "pr-reviewer", Run: 99, Call: 1}.String(), "PENDING")
 			} else {
 				e.deliver(t, ghadapter.ModeManual, "", "First look.")
 				old = e.drafts(t)[0]
@@ -379,7 +379,7 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	e := newEnv(t)
 	e.hub.add(owner, "Mine.", "PENDING")
 	e.deliver(t, ghadapter.ModeManual, "", "Body.")
-	if err := e.d.Store.PutSubject(ctx, &github.PR{Origin: "github", Repo: repo, Number: 7, State: "open"}, t0); err != nil {
+	if err := e.d.Store.PutSubject(ctx, &ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "open"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	prReads := func() int {
@@ -392,7 +392,7 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	if n := prReads() - before; n != 0 {
 		t.Errorf("read the PR %d times", n)
 	}
-	if err := e.d.Store.PutSubject(ctx, &github.PR{Origin: "github", Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
+	if err := e.d.Store.PutSubject(ctx, &ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	e.tick(t)
@@ -404,9 +404,9 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 func TestApprovingAnExistingReviewIsForwarded(t *testing.T) {
 	e := newEnv(t)
 	rv := e.hub.add(owner, "", "PENDING")
-	m := policy.Marker{Agent: "pr-reviewer", Run: e.run.ID, Call: 1, SHA: sha}
-	req := &ghapi.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)) + "/1/events",
-		Repo: repo, Number: 7, Body: map[string]any{"event": "APPROVE", "body": policy.WithMarker("LGTM", m)}}
+	m := markers.Marker{Agent: "pr-reviewer", Run: e.run.ID, Call: 1, SHA: sha}
+	req := &ghapi.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(key)) + "/1/events",
+		Repo: repo, Number: 7, Body: map[string]any{"event": "APPROVE", "body": markers.WithMarker("LGTM", m)}}
 	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: ghadapter.ModeAuto, Request: req, Marker: m})
 	if err != nil || resp.Status != http.StatusOK || rv.State != "APPROVED" {
 		t.Fatalf("Deliver = %+v, %v; state %s", resp, err, rv.State)

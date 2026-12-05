@@ -25,10 +25,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -39,7 +39,7 @@ const MaxBundleBytes = 100 << 20
 type Pusher struct {
 	Store *store.Store // the run's audit: what it pushed before
 	// GitHub reads the PR and repo with the read token.
-	GitHub *github.Client
+	GitHub *ghclient.Client
 	// Mirrors holds the repos' mirrors; its DataDir holds the run dirs, and its
 	// Remote, when set, is pushed to instead of github.com (tests).
 	Mirrors *mirror.Mirrors
@@ -54,8 +54,8 @@ var _ ghapi.Pusher = (*Pusher)(nil)
 // Push checks the run's bundle and pushes it. Refusals are *ghapi.RefusalError:
 // 409 when GitHub moved under the run, 403 for everything the run did wrong.
 func (p *Pusher) Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
-	if !core.ValidRepo(github.RefOf(run.Subject).Repo) {
-		return nil, deny("repo %q is not owner/name", github.RefOf(run.Subject).Repo)
+	if !core.ValidRepo(ghclient.RefOf(run.Subject).Repo) {
+		return nil, deny("repo %q is not owner/name", ghclient.RefOf(run.Subject).Repo)
 	}
 	if req.Create {
 		return p.create(ctx, run, req)
@@ -83,14 +83,14 @@ func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRe
 		return nil, deny("pr.push needs a PR, and %s is a %s", run.Subject, run.Subject.Kind)
 	}
 	var pr pull
-	if err := p.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", github.RefOf(run.Subject).Repo, github.RefOf(run.Subject).Number), &pr); err != nil {
+	if err := p.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(run.Subject).Repo, ghclient.RefOf(run.Subject).Number), &pr); err != nil {
 		return nil, err
 	}
 	if pr.State != "open" {
 		return nil, notNow("the PR is %s", pr.State)
 	}
-	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, github.RefOf(run.Subject).Repo) || pr.Head.Ref == "" {
-		return nil, deny("the PR branch is not in %s itself (a fork?), so it cannot be pushed to", github.RefOf(run.Subject).Repo)
+	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, ghclient.RefOf(run.Subject).Repo) || pr.Head.Ref == "" {
+		return nil, deny("the PR branch is not in %s itself (a fork?), so it cannot be pushed to", ghclient.RefOf(run.Subject).Repo)
 	}
 	last, err := p.lastPushed(ctx, run.ID)
 	if err != nil {
@@ -104,7 +104,7 @@ func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRe
 		// ancestor meanwhile would still take the fast-forward, undoing that push.
 		// The commit descends from that head, so the lease forces nothing.
 		lease := "--force-with-lease=refs/heads/" + pr.Head.Ref + ":" + pr.Head.SHA
-		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", lease, p.pushURL(github.RefOf(run.Subject).Repo), ref+":refs/heads/"+pr.Head.Ref)
+		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", lease, p.pushURL(ghclient.RefOf(run.Subject).Repo), ref+":refs/heads/"+pr.Head.Ref)
 		if rejected(err) {
 			return notNow("GitHub refused the fast-forward: %s moved since the check", pr.Head.Ref)
 		}
@@ -134,11 +134,11 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	var info struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := p.GitHub.Get(ctx, core.TokenRead, "/repos/"+github.RefOf(run.Subject).Repo, &info); err != nil {
+	if err := p.GitHub.Get(ctx, core.TokenRead, "/repos/"+ghclient.RefOf(run.Subject).Repo, &info); err != nil {
 		return nil, err
 	}
 	def := "refs/heads/" + info.DefaultBranch
-	dir, url := p.Mirrors.Dir(github.RefOf(run.Subject).Repo), p.pushURL(github.RefOf(run.Subject).Repo)
+	dir, url := p.Mirrors.Dir(ghclient.RefOf(run.Subject).Repo), p.pushURL(ghclient.RefOf(run.Subject).Repo)
 	if _, err := mirror.Git(ctx, dir, p.Token, "fetch", "-q", "origin", "+"+def+":"+def); err != nil {
 		return nil, err
 	}
@@ -195,7 +195,7 @@ func (p *Pusher) verified(ctx context.Context, run *core.Run, commit, from, base
 	case st.Size() > MaxBundleBytes:
 		return deny("%s is larger than %d bytes", core.BundleFile, MaxBundleBytes)
 	}
-	dir := p.Mirrors.Dir(github.RefOf(run.Subject).Repo)
+	dir := p.Mirrors.Dir(ghclient.RefOf(run.Subject).Repo)
 	ref := fmt.Sprintf("refs/jingles/push/%d", run.ID)
 	defer func() {
 		// The ref only held the bundle for checking; the objects stay for the next push.

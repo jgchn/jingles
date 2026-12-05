@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"slices"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Request is a call after classification: what `when:` predicates, scopes, and the
@@ -34,8 +34,8 @@ type Request struct {
 // Node is a resolved GraphQL node id.
 type Node struct {
 	ID      string
-	Type    string     // __typename
-	Subject github.Ref // the PR or issue it belongs to; Number 0 for a repository
+	Type    string       // __typename
+	Subject ghclient.Ref // the PR or issue it belongs to; Number 0 for a repository
 }
 
 // CommitID is the commit a request binds to: REST commit_id or GraphQL commitOID.

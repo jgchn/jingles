@@ -14,9 +14,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -54,7 +54,7 @@ cluster: { data_dir: %s }
 func setup(t *testing.T) (*config.Config, *core.Run) {
 	t.Helper()
 	dataDir := t.TempDir()
-	run := &core.Run{ID: 5, Agent: "pr-reviewer", Subject: github.Key("github", core.KindPR, repo, 7),
+	run := &core.Run{ID: 5, Agent: "pr-reviewer", Subject: ghclient.Key("github", core.KindPR, repo, 7),
 		Status: core.RunRunning, AgentsConfigMap: "agents-1"}
 	wt := k8s.WorktreeDir(dataDir, run.Subject)
 	for _, d := range []string{".git", "pkg"} {
