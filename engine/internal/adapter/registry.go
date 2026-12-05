@@ -1,0 +1,99 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+// Capability is one of the four interfaces an adapter may implement.
+type Capability string
+
+const (
+	CapSource    Capability = "source"
+	CapAPI       Capability = "api"
+	CapWorkspace Capability = "workspace"
+	CapUpkeep    Capability = "upkeep"
+)
+
+// Connection is everything one connection of an adapter is opened with: its own
+// settings, secrets, and each agent's grant slice for it, nothing global.
+type Connection struct {
+	Name     string
+	Settings map[string]any
+	Secrets  map[string][]byte // by role, such as write and read
+	Grants   map[string]Grant  // by agent
+}
+
+// EndAction is an action an agent file's ends: do: may name, carried out by the
+// adapter on the run's subject. The grant must list Grant under act:.
+type EndAction struct {
+	Kind  core.SubjectKind // the source kind it applies to
+	Grant string
+}
+
+// Info describes a compiled-in adapter. Adapters are compiled in, not loaded from
+// config, because their code runs next to their connection's secrets.
+type Info struct {
+	Name         string
+	Capabilities []Capability
+	// Kinds is what its Source's Kinds returns, available without opening a
+	// connection, so agent files type-check at load.
+	Kinds []KindSchema
+	// EndActions are keyed by their full name, <adapter>.<action>.
+	EndActions map[string]EndAction
+	// Open starts one connection. Its result implements the interface of each
+	// capability listed. Nil while the adapter's code still lives elsewhere.
+	Open func(ctx context.Context, c Connection) (any, error)
+}
+
+var (
+	mu       sync.RWMutex
+	registry = map[string]*Info{}
+)
+
+// Register adds an adapter; it is meant for init functions, and panics on a
+// duplicate or malformed Info since that is a build mistake.
+func Register(info Info) {
+	if !core.ValidOrigin(info.Name) {
+		panic(fmt.Sprintf("adapter: bad name %q", info.Name))
+	}
+	if slices.Contains(info.Capabilities, CapSource) != (len(info.Kinds) > 0) {
+		panic(fmt.Sprintf("adapter %s: a source must publish kinds, and only a source", info.Name))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if registry[info.Name] != nil {
+		panic(fmt.Sprintf("adapter %s registered twice", info.Name))
+	}
+	registry[info.Name] = &info
+}
+
+// Lookup returns the adapter named name.
+func Lookup(name string) (*Info, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	info, ok := registry[name]
+	return info, ok
+}
+
+// Names lists the registered adapters, sorted.
+func Names() []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return slices.Sorted(maps.Keys(registry))
+}
+
+// Kind returns the schema of one kind of an adapter's source.
+func (info *Info) Kind(kind core.SubjectKind) (KindSchema, bool) {
+	for _, k := range info.Kinds {
+		if k.Kind == kind {
+			return k, true
+		}
+	}
+	return KindSchema{}, false
+}

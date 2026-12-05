@@ -1,0 +1,91 @@
+// Package github is the GitHub adapter. For now it registers only what agent
+// files need at load (the pr and issue schemas and the end actions); the GitHub
+// code in internal/github moves here, behind Open, in a later change.
+package github
+
+import (
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+// Name is the adapter's name, and for now also its one connection's.
+const Name = "github"
+
+func init() {
+	adapter.Register(adapter.Info{
+		Name:         Name,
+		Capabilities: []adapter.Capability{adapter.CapSource},
+		Kinds:        []adapter.KindSchema{PR, Issue},
+		EndActions: map[string]adapter.EndAction{
+			// Jingles' own approvals of older heads still count toward branch
+			// protection, so an end that does not find the PR ready takes them back.
+			"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},
+		},
+	})
+}
+
+// ci is the CI state of a PR's head.
+var ci = adapter.Object(map[string]adapter.Type{
+	"state": adapter.String,
+	"checks": adapter.ListOf(adapter.Object(map[string]adapter.Type{
+		"name": adapter.String, "status": adapter.String, "conclusion": adapter.String,
+	})),
+	"held_runs": adapter.ListOf(adapter.Object(map[string]adapter.Type{
+		"id": adapter.Int, "name": adapter.String, "path": adapter.String,
+	})),
+})
+
+// ask is an agent's newest comment that mentions someone. reactions has every
+// GitHub reaction content as a key, so it is a map rather than an object.
+var ask = adapter.Object(map[string]adapter.Type{
+	"comment_id": adapter.Int,
+	"mentions":   adapter.ListOf(adapter.String),
+	"created_at": adapter.Timestamp,
+	"reactions":  adapter.MapOf(adapter.Int),
+})
+
+// PR is what internal/github's PR.CEL emits.
+var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
+	"kind":              adapter.String,
+	"repo":              adapter.String,
+	"number":            adapter.Int,
+	"node_id":           adapter.String,
+	"title":             adapter.String,
+	"author":            adapter.String,
+	"version":           adapter.String,
+	"head_ref":          adapter.String,
+	"head_repo":         adapter.String,
+	"base":              adapter.String,
+	"state":             adapter.String,
+	"draft":             adapter.Bool,
+	"mergeable":         adapter.String,
+	"ci":                ci,
+	"labels":            adapter.ListOf(adapter.String),
+	"requested_now":     adapter.Bool,
+	"requested_ever":    adapter.Bool,
+	"last_requested_at": adapter.Timestamp,
+	"activity_at":       adapter.Timestamp,
+	"updated_at":        adapter.Timestamp,
+	"closed_at":         adapter.Timestamp,
+}}
+
+// Issue is what internal/github's Issue.CEL emits.
+var Issue = adapter.KindSchema{Kind: core.KindIssue, Fields: map[string]adapter.Type{
+	"kind":         adapter.String,
+	"repo":         adapter.String,
+	"number":       adapter.Int,
+	"node_id":      adapter.String,
+	"title":        adapter.String,
+	"author":       adapter.String,
+	"state":        adapter.String,
+	"state_reason": adapter.String,
+	"labels":       adapter.ListOf(adapter.String),
+	"assignees":    adapter.ListOf(adapter.String),
+	"body_hash":    adapter.String,
+	"asks":         adapter.MapOf(ask), // by agent name
+	"activity_at":  adapter.Timestamp,
+	"created_at":   adapter.Timestamp,
+	"updated_at":   adapter.Timestamp,
+	"closed_at":    adapter.Timestamp,
+	"closed_by":    adapter.String,
+}}

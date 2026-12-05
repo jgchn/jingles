@@ -17,6 +17,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/yamlutil"
@@ -99,12 +101,19 @@ type EndAction struct {
 	Grant      string
 }
 
-// EndActions are the actions do: may name.
-var EndActions = map[string]EndAction{
-	// Jingles' own approvals of older heads still count toward branch
-	// protection, so an end that does not find the PR ready takes them back.
-	"github.dismiss_stale_approvals": {Connection: ConnGitHub, Kind: core.KindPR, Grant: "pr.review.dismiss"},
-}
+// EndActions are the actions do: may name: those every compiled-in adapter
+// declares. Until config.yaml has connections:, a connection is named after its
+// adapter.
+var EndActions = func() map[string]EndAction {
+	out := map[string]EndAction{}
+	for _, name := range adapter.Names() {
+		info, _ := adapter.Lookup(name)
+		for act, ea := range info.EndActions {
+			out[act] = EndAction{Connection: name, Kind: ea.Kind, Grant: ea.Grant}
+		}
+	}
+	return out
+}()
 
 // FirstSight is the name hold.for uses for the first_sight expression.
 const FirstSight = "first_sight"
@@ -349,14 +358,26 @@ func Parse(file, text string) (*Agent, error) {
 	}
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
+	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
 	if w := fm.Source; w != nil {
 		a.Source = &Source{Connection: w.Connection, Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
 			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
 		if w.Connection != ConnGitHub {
 			bad("source.connection must be %s, got %q", ConnGitHub, w.Connection)
 		}
-		if a.Source.Kind != core.KindPR && a.Source.Kind != core.KindIssue {
-			bad("source.kind must be pr or issue, got %q", w.Kind)
+		// old, new, and subject are checked against the kind's schema; without a
+		// known kind they stay unchecked, and the bad source is reported instead.
+		if info, ok := adapter.Lookup(w.Connection); ok {
+			if schema, ok := info.Kind(a.Source.Kind); ok {
+				t := schema.Type()
+				fields = map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+			} else {
+				kinds := make([]string, len(info.Kinds))
+				for i, k := range info.Kinds {
+					kinds[i] = string(k.Kind)
+				}
+				bad("source.kind must be %s, got %q", strings.Join(kinds, " or "), w.Kind)
+			}
 		}
 		if w.Every != nil {
 			a.Source.Every = w.Every.D()
@@ -381,7 +402,7 @@ func Parse(file, text string) (*Agent, error) {
 		if !triggerRE.MatchString(t.Name) || t.Name == FirstSight {
 			bad("trigger name %q: lowercase identifier other than %s", t.Name, FirstSight)
 		}
-		if err := t.Value.Compile(watchEnv, true); err != nil {
+		if err := t.Value.CompileFields(watchEnv, true, fields); err != nil {
 			bad("triggers.%s: %w", t.Name, err)
 		}
 	}
@@ -390,7 +411,7 @@ func Parse(file, text string) (*Agent, error) {
 	}
 	if !a.FirstSight.IsZero() {
 		needsSource("first_sight")
-		if err := a.FirstSight.Compile(watchEnv, true); err != nil {
+		if err := a.FirstSight.CompileFields(watchEnv, true, fields); err != nil {
 			bad("first_sight: %w", err)
 		}
 	}
@@ -410,7 +431,7 @@ func Parse(file, text string) (*Agent, error) {
 		}
 		if h.Until.IsZero() {
 			bad("hold.until is required")
-		} else if err := a.Hold.Until.Compile(watchEnv, true); err != nil {
+		} else if err := a.Hold.Until.CompileFields(watchEnv, true, fields); err != nil {
 			bad("hold.until: %w", err)
 		}
 		if ack := h.Ack; ack != nil {
@@ -441,14 +462,14 @@ func Parse(file, text string) (*Agent, error) {
 			bad("ends.%s.ping: %q is not a ping kind", it.Name, end.Ping)
 		}
 		if !end.If.IsZero() {
-			if err := end.If.Compile(watchEnv, true); err != nil {
+			if err := end.If.CompileFields(watchEnv, true, fields); err != nil {
 				bad("ends.%s.if: %w", it.Name, err)
 			}
 		}
 		if !end.Until.IsZero() {
 			if end.Ping == "" {
 				bad("ends.%s.until: holds back a ping, and there is none", it.Name)
-			} else if err := end.Until.Compile(watchEnv, true); err != nil {
+			} else if err := end.Until.CompileFields(watchEnv, true, fields); err != nil {
 				bad("ends.%s.until: %w", it.Name, err)
 			}
 		}

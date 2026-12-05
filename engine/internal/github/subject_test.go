@@ -1,9 +1,13 @@
 package github
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -39,5 +43,19 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	back, err := core.DecodeSnapshot(js)
 	if err != nil || back.Key() != Key("github-jgchn", core.KindPR, "jgchn/jingles", 3) || !back.Open() || back.Version() != "abc" {
 		t.Errorf("round trip = %+v, %v", back, err)
+	}
+}
+
+// The adapter's schemas, which agent files are checked against, list exactly the
+// fields the snapshots emit.
+func TestSnapshotsMatchSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		snap   core.Snapshot
+		schema adapter.KindSchema
+	}{{&PR{}, ghadapter.PR}, {&Issue{}, ghadapter.Issue}} {
+		got := slices.Sorted(maps.Keys(tc.snap.CEL()))
+		if want := tc.schema.Type().FieldNames(); !slices.Equal(got, want) {
+			t.Errorf("%s: CEL emits %v, schema has %v", tc.schema.Kind, got, want)
+		}
 	}
 }

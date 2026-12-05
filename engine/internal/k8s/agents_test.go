@@ -24,7 +24,7 @@ description: "Reviews a PR."
 tools: [Read]
 source: { connection: github, kind: pr }
 triggers:
-  new_code: old.head != new.head
+  new_code: old.version != new.version
 result_line: VERDICT
 ends:
   READY: {}

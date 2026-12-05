@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -382,5 +383,29 @@ func TestLoadDirKubeletLayout(t *testing.T) {
 	}
 	if len(s.Agents) != 3 || len(s.Files) != len(validSet(t)) {
 		t.Errorf("agents %d, files %d", len(s.Agents), len(s.Files))
+	}
+}
+
+// CEL over old, new, and subject is checked against the source kind's schema
+// when the file loads, so a field the kind lacks fails at deploy.
+func TestSnapshotFieldsChecked(t *testing.T) {
+	for _, tc := range []struct{ trigger, err string }{
+		{`new.draft != old.draft`, ""},
+		{`new.ci.state == "success" && subject.author == me`, ""},
+		{`new.assignees.size() > 0`, `pr-fixer.md: triggers.ci_failed: CEL "new.assignees.size() > 0": new has no field assignees (it has activity_at,`},
+		{`new.ci.colour == "red"`, `CEL "new.ci.colour == \"red\"": new.ci has no field colour (it has checks, held_runs, state)`},
+	} {
+		files := validSet(t)
+		files["pr-fixer.md"] = strings.Replace(fixer, `new.ci.state == "failure" && old.ci.state != "failure"`, tc.trigger, 1)
+		s, err := Load(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.IndexFunc(s.Problems, func(p Problem) bool { return p.Agent == "pr-fixer" }); i >= 0 {
+			err = s.Problems[i]
+		}
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: err = %v, want %q", tc.trigger, err, tc.err)
+		}
 	}
 }

@@ -11,17 +11,16 @@ import (
 // The real config/agents/ directory, as deploy builds the agents ConfigMap from it.
 const repoAgentsDir = "../../../config/agents"
 
-// TestRepoAgentsLoad keeps the script agents valid as the engine reads them, and makes
-// sure no other agent file in the repo is disabled.
+// TestRepoAgentsLoad keeps every agent file in the repo valid as the engine reads
+// it, its CEL checked against its source kind's schema, and the script agents as
+// they run.
 func TestRepoAgentsLoad(t *testing.T) {
 	s, err := LoadDir(repoAgentsDir)
 	if err != nil {
 		t.Fatalf("LoadDir: %v", err)
 	}
 	for _, p := range s.Problems {
-		if p.Agent == "pr-assigner" || p.Agent == "pr-ci-approver" {
-			t.Errorf("%v", p)
-		}
+		t.Errorf("%v", p)
 	}
 	for _, want := range []struct {
 		name, run string

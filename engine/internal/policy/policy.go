@@ -21,6 +21,8 @@ import (
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Variables the engine provides. Fetch results and let bindings of a scope are
@@ -171,19 +173,22 @@ type Program struct {
 func (p *Program) String() string { return p.src }
 
 // Compile compiles src to a program returning any type.
-func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false) }
+func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false, nil) }
 
 // CompileBool compiles src and requires it to return a bool (or dyn, checked when
 // it runs).
-func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true) }
+func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true, nil) }
 
-func (e *Env) compile(src string, wantBool bool) (*Program, error) {
+func (e *Env) compile(src string, wantBool bool, fields map[string]adapter.Type) (*Program, error) {
 	if strings.TrimSpace(src) == "" {
 		return nil, &CompileError{Expr: src, Detail: "empty expression"}
 	}
 	checked, iss := e.env.Compile(src)
 	if iss.Err() != nil {
 		return nil, &CompileError{Expr: src, Detail: iss.Err().Error()}
+	}
+	if err := checkFields(checked, fields); err != nil {
+		return nil, &CompileError{Expr: src, Detail: err.Error()}
 	}
 	if wantBool {
 		t := checked.OutputType()
@@ -282,7 +287,18 @@ func (e *Expr) IsZero() bool { return e == nil || e.Source == "" }
 
 // Compile compiles the expression in env; wantBool requires a predicate.
 func (e *Expr) Compile(env *Env, wantBool bool) error {
-	p, err := env.compile(e.Source, wantBool)
+	p, err := env.compile(e.Source, wantBool, nil)
+	if err != nil {
+		return err
+	}
+	e.prog = p
+	return nil
+}
+
+// CompileFields is Compile, also requiring every field the expression selects on
+// a variable of fields (old, new, subject) to be in that variable's schema.
+func (e *Expr) CompileFields(env *Env, wantBool bool, fields map[string]adapter.Type) error {
+	p, err := env.compile(e.Source, wantBool, fields)
 	if err != nil {
 		return err
 	}
