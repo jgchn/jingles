@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -60,25 +60,25 @@ func TestPendingPings(t *testing.T) {
 func TestOpenSnapshots(t *testing.T) {
 	s, _ := open(t)
 	for _, snap := range []core.Snapshot{
-		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 2, HeadSHA: "b", State: "open"},
-		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 1, HeadSHA: "a", State: "open"},
-		&ghclient.PR{Origin: "github", Repo: prRepo, Number: 5, HeadSHA: "e", State: "closed"},
-		&ghclient.Issue{Origin: "github", Repo: prRepo, Number: 3, State: "open"},
-		&ghclient.Issue{Origin: "github", Repo: prRepo, Number: 6, State: "closed"},
-		&ghclient.PR{Origin: "github", Repo: "o/other", Number: 4, State: "open"},
+		&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "2", Ver: "b"},
+		&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "1", Ver: "a"},
+		&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "5", Ver: "e", ClosedAt: t0},
+		&adaptertest.Subject{Kind: adaptertest.KindNote, ID: "3"},
+		&adaptertest.Subject{Kind: adaptertest.KindNote, ID: "6", ClosedAt: t0},
+		&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "4"},
 	} {
 		if err := s.PutSubject(ctx, snap, t0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.OpenSnapshots(ctx, "github", core.KindPR)
+	got, err := s.OpenSnapshots(ctx, adaptertest.Name, adaptertest.KindItem)
 	if err != nil || len(got) != 3 || got[0].Version() != "a" || got[1].Version() != "b" {
 		t.Errorf("OpenSnapshots = %v, %v", got, err)
 	}
-	if got, err := s.OpenSnapshots(ctx, "github", core.KindIssue); err != nil || len(got) != 1 || ghclient.RefOf(got[0].Key()).Number != 3 {
+	if got, err := s.OpenSnapshots(ctx, adaptertest.Name, adaptertest.KindNote); err != nil || len(got) != 1 || got[0].Key().ID != "3" {
 		t.Errorf("OpenSnapshots of issues = %v, %v", got, err)
 	}
-	if got, err := s.OpenSnapshots(ctx, "github-other", core.KindPR); err != nil || len(got) != 0 {
+	if got, err := s.OpenSnapshots(ctx, "fake-other", adaptertest.KindItem); err != nil || len(got) != 0 {
 		t.Errorf("another origin's = %v, %v", got, err)
 	}
 }
@@ -137,7 +137,7 @@ func TestProduced(t *testing.T) {
 			t.Errorf("Produced(%q) = %v, %v", sha, got, err)
 		}
 	}
-	if got, _ := s.Produced(ctx, ghclient.Key("github", core.KindPR, prRepo, 7), "pushed"); got {
+	if got, _ := s.Produced(ctx, adaptertest.Key(adaptertest.KindItem, prRepo+"#7"), "pushed"); got {
 		t.Error("Produced matched another subject")
 	}
 }

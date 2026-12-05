@@ -8,11 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
-
-var _ ghapi.Judge = Judge{}
 
 type call struct {
 	auth, version string
@@ -35,10 +33,7 @@ func server(t *testing.T, status int, reply string) (*Client, *[]call) {
 	t.Cleanup(srv.Close)
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-connections:
-  github:
-    adapter: github
-    repos: [o/r]
+connections: { fake: { adapter: fake } }
 llm: { base_url: "` + srv.URL + `/", litellm_aliases: { cheap: litellm-cheap } }
 models: { default: big, agents: { gate: cheap } }
 images: { agent: a, sandbox: s }

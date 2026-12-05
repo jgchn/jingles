@@ -98,8 +98,8 @@ func testConfig(t *testing.T, dataDir string) *config.Config {
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
 connections:
-  github:
-    adapter: github
+  fake:
+    adapter: fake
     repos: [` + testRepo + `]
 llm: { base_url: "https://litellm.test" }
 models: { default: opus-internal }

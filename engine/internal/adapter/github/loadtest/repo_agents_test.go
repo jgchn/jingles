@@ -1,21 +1,21 @@
-package agentfile
+package loadtest
 
 import (
+	"github.com/jgchn/jingles/engine/internal/agentfile"
+	"github.com/jgchn/jingles/engine/internal/core"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // The real config/agents/ directory, as deploy builds the agents ConfigMap from it.
-const repoAgentsDir = "../../../config/agents"
+const repoAgentsDir = "../../../../../config/agents"
 
 // TestRepoAgentsLoad keeps every agent file in the repo valid as the engine reads
 // it, its CEL checked against its source kind's schema, and the script agents as
 // they run.
 func TestRepoAgentsLoad(t *testing.T) {
-	s, err := LoadDir(repoAgentsDir)
+	s, err := agentfile.LoadDir(repoAgentsDir)
 	if err != nil {
 		t.Fatalf("LoadDir: %v", err)
 	}

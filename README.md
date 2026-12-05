@@ -52,6 +52,6 @@ make fmt           # auto-fix lint and formatting
 make test          # go-test and test-agents
 ```
 
-The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/internal/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/internal/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
+The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/internal/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/internal/adapter/github/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
 
 The controller only runs in-cluster; `make engine-deploy-config` renders the manifests to deploy it, and `make engine-image-check` builds the image and checks it as the cluster runs pods, as described in [engine/deploy/README.md](engine/deploy/README.md).

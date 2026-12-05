@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
@@ -35,8 +35,8 @@ func testConfig(t *testing.T, dataDir string) *config.Config {
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 owner: jgchn
 connections:
-  github:
-    adapter: github
+  fake:
+    adapter: fake
     repos: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: ghcr.io/jgchn/jingles-sandbox:main }
@@ -50,7 +50,7 @@ cluster: { data_dir: %s }
 
 func claudeSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 17, Agent: "pr-reviewer", Subject: ghclient.Key("github", core.KindPR, repo, 1234),
+		Run: core.Run{ID: 17, Agent: "pr-reviewer", Subject: adaptertest.Key(adaptertest.KindItem, repo+"#1234"),
 			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeClaude, Image: "ghcr.io/jgchn/jingles:main", Model: "opus-internal",
 		Checkout: core.CheckoutRead, Sandbox: true, Token: "run-token-secret",
@@ -59,7 +59,7 @@ func claudeSpec() core.LaunchSpec {
 
 func scriptSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 18, Agent: "pr-assigner", Subject: ghclient.Key("github", core.KindPR, repo, 1234),
+		Run: core.Run{ID: 18, Agent: "pr-assigner", Subject: adaptertest.Key(adaptertest.KindItem, repo+"#1234"),
 			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeScript, Image: "ghcr.io/jgchn/jingles-sandbox:main", Script: "assigner.py",
 		Checkout: core.CheckoutRead, Token: "run-token-secret",
@@ -126,12 +126,12 @@ func TestJobName(t *testing.T) {
 	if got := JobName(run); got != "jingles-pr-reviewer-inference-sim-1234-ab12cd3-17" {
 		t.Errorf("JobName = %s", got)
 	}
-	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: ghclient.Key("github", core.KindIssue, "o/x", 1)}
+	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: adaptertest.Key(adaptertest.KindNote, "o/x#1")}
 	if got := JobName(issue); got != "jingles-issue-reviewer-x-1-tip-2" {
 		t.Errorf("JobName(issue) = %s", got)
 	}
 	long := core.Run{ID: 123456, Agent: "pr-reviewer", Version: strings.Repeat("f", 40),
-		Subject: ghclient.Key("github", core.KindPR, "org/My_Very.Long"+strings.Repeat("-repo", 20), 98765)}
+		Subject: adaptertest.Key(adaptertest.KindItem, "org/My_Very.Long"+strings.Repeat("-repo", 20)+"#98765")}
 	name := JobName(long)
 	if len(name) > 63 || !strings.HasSuffix(name, "-fffffff-123456") || strings.Contains(name, "--") ||
 		strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
@@ -201,7 +201,7 @@ func TestClaudeJobSpec(t *testing.T) {
 	noGitHubToken(t, pod)
 
 	mounts := pvcMounts(t, dataDir, c)
-	wantMounts := map[string]bool{"worktrees/github/pr/" + url.PathEscape(repo+"#1234"): false, "runs/17": false, "mirrors/" + repo + ".git": true}
+	wantMounts := map[string]bool{"worktrees/fake/item/" + url.PathEscape(repo+"#1234"): false, "runs/17": false, "mirrors/" + repo + ".git": true}
 	if fmt.Sprint(mounts) != fmt.Sprint(wantMounts) {
 		t.Errorf("PVC mounts = %v, want %v", mounts, wantMounts)
 	}
@@ -542,7 +542,7 @@ func TestReconcileAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	busy, idle := ghclient.Key("github", core.KindPR, repo, 1), ghclient.Key("github", core.KindPR, repo, 2)
+	busy, idle := adaptertest.Key(adaptertest.KindItem, repo+"#1"), adaptertest.Key(adaptertest.KindItem, repo+"#2")
 	for _, key := range []core.SubjectKey{busy, idle} {
 		if err := os.MkdirAll(WorktreeDir(dataDir, key), 0o755); err != nil {
 			t.Fatal(err)

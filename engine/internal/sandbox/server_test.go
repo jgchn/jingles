@@ -58,7 +58,7 @@ name: pr-reviewer
 description: "Reviews a PR."
 tools: [` + tools + `]
 checkout: read
-source: { connection: github, kind: pr }
+source: { connection: fake, kind: item }
 triggers:
   new_code: old.version != new.version
 result_line: VERDICT

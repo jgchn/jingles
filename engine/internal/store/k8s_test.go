@@ -1,11 +1,12 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -22,7 +23,7 @@ func TestPinnedConfigMaps(t *testing.T) {
 		{core.RunFailed, "agents-d"},
 		{core.RunQueued, ""},
 	} {
-		run := &core.Run{Agent: "x", Subject: ghclient.Key("github", core.KindPR, "o/r", i+1),
+		run := &core.Run{Agent: "x", Subject: adaptertest.Key(adaptertest.KindItem, fmt.Sprintf("o/r#%d", i+1)),
 			Status: r.status, AgentsConfigMap: r.cm, CreatedAt: t0}
 		if err := s.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)

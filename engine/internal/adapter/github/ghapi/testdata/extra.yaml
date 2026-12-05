@@ -1,4 +1,4 @@
-# Merged over config's testdata (base.yaml and the design doc's grants, actions,
+# Merged over loadtest's testdata (base.yaml and the design doc's grants, actions,
 # and scopes): the rest of the vocabulary the proxy tests use, and test agents.
 connections:
   github:

@@ -1,4 +1,7 @@
 package config
 
-// The compiled-in adapters, which the binaries register by importing them.
-import _ "github.com/jgchn/jingles/engine/internal/adapter/all"
+// A fake adapter, so these tests need no real one, and Slack for its connection.
+import (
+	_ "github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/slack"
+)

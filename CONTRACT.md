@@ -41,7 +41,9 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/llm` | One Messages call with no tools, for gates and `judge:` scopes. |
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |
 | `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots, holds, pings, the audit log, review drafts and feedback, script agents' state. |
-| `internal/scopetest` | Tests only: the shipped agent files and grants, loaded as deploy loads them, run through the real api-proxy against recorded GitHub answers. |
+| `internal/adapter/github/loadtest` | Tests only: the design doc's GitHub config and agent file examples and the shipped `config/agents`, loaded by `config` and `agentfile` with the real adapters, and the GitHub adapter's settings checks at load. |
+| `internal/adapter/adaptertest` | Test helper only: a fake adapter (`fake`, kinds `item` and `note`, one end action) and its snapshot, so the core packages' tests load config and agent files and store subjects without a real adapter. |
+| `internal/adapter/github/scopetest` | Tests only: the shipped agent files and grants, loaded as deploy loads them, run through the real api-proxy against recorded GitHub answers. |
 | `internal/e2e` | Tests only: the real engine, api-proxy, store, shipped config and agent files, and in-pod runner with the real helpers, together in one process; only GitHub, the Job launcher, the LLM, and claude are fakes. |
 | `internal/yamlutil` | Strict YAML decoding, ordered maps, and durations shared by `config` and `agentfile`. |
 | `deploy/configure` | The renderer behind `make engine-deploy-config`: `jingles.env`, `settings.yaml`, and `config/agents/` into the kustomize overlays in `engine/deploy/generated/`; client-side only. |

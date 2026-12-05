@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
-	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -27,9 +26,6 @@ func testConfig(t *testing.T, alerts string) *config.Config {
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
 connections:
-  github:
-    adapter: github
-    repos: [inference-sim/inference-sim]
   slack-alerts:
     adapter: slack
     secrets: { alerts: jingles-slack-alerts }
@@ -53,29 +49,20 @@ func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// open opens connection name of cfg as the controller does, with secrets.
-func open(t *testing.T, cfg *config.Config, name string, secrets map[string][]byte, client *http.Client, api ghadapter.API) adapter.Notifier {
+// open opens Slack connection name of cfg as the controller does, with secrets.
+func open(t *testing.T, cfg *config.Config, name string, secrets map[string][]byte, client *http.Client) adapter.Notifier {
 	t.Helper()
 	adp, c, _ := cfg.AdapterConnection(name)
 	c.Secrets = secrets
-	var (
-		n   adapter.Notifier
-		err error
-	)
-	if adp == slack.Name {
-		var sc *slack.Conn
-		sc, err = slack.Open(c, client)
-		if sc != nil {
-			sc.Sleep = func(context.Context, time.Duration) error { return nil }
-		}
-		n = sc
-	} else {
-		n, err = ghadapter.New(c, api, ghadapter.Host{})
+	if adp != slack.Name {
+		t.Fatalf("%s is a connection of %s", name, adp)
 	}
+	sc, err := slack.Open(c, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n
+	sc.Sleep = func(context.Context, time.Duration) error { return nil }
+	return sc
 }
 
 func TestPingsGoThroughTheSlackConnection(t *testing.T) {
@@ -91,7 +78,7 @@ func TestPingsGoThroughTheSlackConnection(t *testing.T) {
 	defer srv.Close()
 	cfg := testConfig(t, "{ connection: slack-alerts, webhook: alerts }")
 	n := open(t, cfg, "slack-alerts", map[string][]byte{"alerts": []byte("https://hooks.slack.com/triggers/secret\n")},
-		&http.Client{Transport: toServer{srv}}, nil)
+		&http.Client{Transport: toServer{srv}})
 	s := &Sink{Config: func() *config.Config { return cfg }, Notifier: func(_ context.Context, conn string) (adapter.Notifier, error) {
 		if conn != "slack-alerts" {
 			t.Errorf("notified through %s", conn)
@@ -103,30 +90,6 @@ func TestPingsGoThroughTheSlackConnection(t *testing.T) {
 	}
 	if want := "/triggers/secret Ready to merge https://github.com/o/r/pull/1"; len(got) != 2 || got[1] != want {
 		t.Errorf("posts = %q, want a retry and then %q", got, want)
-	}
-}
-
-type fakeGitHub struct {
-	ghadapter.API // only REST is called
-	reqs          []core.RESTRequest
-}
-
-func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {
-	f.reqs = append(f.reqs, r)
-	return &core.Response{Status: 201}, nil
-}
-
-func TestPingsGoThroughTheGitHubConnection(t *testing.T) {
-	cfg := testConfig(t, `{ connection: github, issue: "jgchn/jingles#1" }`)
-	gh := &fakeGitHub{}
-	n := open(t, cfg, "github", nil, nil, gh)
-	s := &Sink{Config: func() *config.Config { return cfg }, Notifier: func(context.Context, string) (adapter.Notifier, error) { return n, nil }}
-	if err := s.Send(ctx, core.Alert{Kind: "blocked", Text: "Fixer blocked"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.reqs) != 1 || gh.reqs[0].Path != "/repos/jgchn/jingles/issues/1/comments" ||
-		gh.reqs[0].Token != core.TokenWrite || !strings.Contains(string(gh.reqs[0].Body), "Fixer blocked") {
-		t.Errorf("requests = %+v", gh.reqs)
 	}
 }
 

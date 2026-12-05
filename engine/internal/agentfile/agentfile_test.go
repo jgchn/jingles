@@ -1,7 +1,6 @@
 package agentfile
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,14 +12,46 @@ import (
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
-func docReviewer(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "doc-pr-reviewer.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b) + "\nYou review one PR.\n"
-}
+// reviewer is the design doc's reviewer (adapter/github/loadtest checks the
+// doc's own) on the fake adapter.
+const reviewer = `---
+kind: agent
+name: pr-reviewer
+description: "Reviews one item and says what the author must act on. Ends with a VERDICT line."
+model: inherit
+tools: Bash, Read, Grep, Glob, Write
+checkout: read
+source:
+  connection: fake
+  kind: item
+  every: 1m
+  ignore_checks: review.ignore_checks    # a key of config.yaml
+triggers:
+  new_code: old.version != new.version || old.state != new.state || old.draft != new.draft
+  requested: new.last_requested_at > old.last_requested_at
+  human: new.activity_at > old.activity_at
+first_sight: new.version != last_version
+hold:
+  for: [new_code, first_sight]
+  until: >
+    new.ci.state == "success" ||
+    (new.ci.state == "none" && held_for >= duration("5m"))
+  ack:
+    match: '(?i)\b(ptal|re-?review)\b'
+    reaction: eyes
+result_line: VERDICT
+ends:
+  CONTINUE: { next: pr-fixer, if: subject.author == me, do: fake.close }
+  READY:
+    ping: ready
+    if: subject.author == me
+    until: new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
+  REJECT: { ping: rejected, if: subject.author == me, do: fake.close }
+  CLOSED: {}
+---
+
+You review one PR.
+`
 
 const fixer = `---
 kind: agent
@@ -29,7 +60,7 @@ description: "Keeps one of my PRs moving."
 model: inherit
 tools: [Bash, Read, Grep, Glob, Edit, Write]
 checkout: write
-source: { connection: github, kind: pr }
+source: { connection: fake, kind: item }
 triggers:
   ci_failed: new.ci.state == "failure" && old.ci.state != "failure"
 result_line: STATUS
@@ -49,74 +80,15 @@ name: pr-assigner
 runtime: script
 run: assigner.py
 checkout: read
-source: { connection: github, kind: pr, every: 5m }
+source: { connection: fake, kind: item, every: 5m }
 triggers:
   new_pr: old == null
 ---
 # When a PR needs my review
 `
 
-func TestDesignDocReviewer(t *testing.T) {
-	a, err := Parse("pr-reviewer.md", docReviewer(t))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if a.Name != "pr-reviewer" || a.Runtime != core.RuntimeClaude || a.Checkout != core.CheckoutRead || a.Model != "inherit" {
-		t.Errorf("agent = %+v", a)
-	}
-	if strings.Join(a.Tools, ",") != "Bash,Read,Grep,Glob,Write" {
-		t.Errorf("tools = %v", a.Tools)
-	}
-	if src := a.Source; src.Connection != "github" || src.Kind != core.KindPR || src.Every != time.Minute || src.IgnoreChecks != "review.ignore_checks" {
-		t.Errorf("source = %+v", src)
-	}
-	if strings.Join(a.Triggers.Names(), ",") != "new_code,requested,human" {
-		t.Errorf("triggers = %v", a.Triggers.Names())
-	}
-	if strings.Join(a.Hold.For, ",") != "new_code,first_sight" || a.Hold.Ack.Reaction != "eyes" {
-		t.Errorf("hold = %+v", a.Hold)
-	}
-	for text, want := range map[string]bool{"PTAL please": true, "can you re-review?": true, "Rereview": true, "ptally": false} {
-		if a.Hold.Ack.Match.MatchString(text) != want {
-			t.Errorf("ack match %q != %v", text, want)
-		}
-	}
-	if a.ResultLine != "VERDICT" || strings.Join(a.EndStates(), ",") != "CLOSED,CONTINUE,READY,REJECT" {
-		t.Errorf("ends = %v", a.EndStates())
-	}
-	if c := a.Ends["CONTINUE"]; c.Next != "pr-fixer" || c.If.Program() == nil {
-		t.Errorf("CONTINUE = %+v", c)
-	}
-	if r := a.Ends["READY"]; r.Ping != "ready" || r.Until.Program() == nil || r.Do != "" {
-		t.Errorf("READY = %+v", r)
-	}
-	if a.Ends["REJECT"].Do != "github.dismiss_stale_approvals" {
-		t.Error("REJECT should dismiss stale approvals")
-	}
-	if !a.UsesSandbox() {
-		t.Error("a reviewer with Bash and a checkout gets the sandbox")
-	}
-
-	// The compiled expressions run.
-	ctx := context.Background()
-	held := map[string]any{
-		"new": map[string]any{"ci": map[string]any{"state": "none"}}, "held_for": 6 * time.Minute, "me": "jgchn",
-	}
-	if ok, err := a.Hold.Until.Bool(ctx, held); !ok || err != nil {
-		t.Errorf("hold.until after 5m without checks = %v, %v", ok, err)
-	}
-	held["new"] = map[string]any{"ci": map[string]any{"state": "awaiting_approval"}}
-	if ok, _ := a.Hold.Until.Bool(ctx, held); ok {
-		t.Error("awaiting_approval must keep the hold shut")
-	}
-	mine := map[string]any{"subject": map[string]any{"author": "jgchn"}, "me": "jgchn"}
-	if ok, err := a.Ends["CONTINUE"].If.Bool(ctx, mine); !ok || err != nil {
-		t.Errorf("CONTINUE if on my PR = %v, %v", ok, err)
-	}
-}
-
 func TestInstallForm(t *testing.T) {
-	a, err := Parse("pr-reviewer.md", docReviewer(t))
+	a, err := Parse("pr-reviewer.md", reviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +98,7 @@ func TestInstallForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "name: pr-reviewer\n" +
-		"description: Reviews a GitHub PR on the Jingles cluster and posts what the author must act on as one review. Ends with a VERDICT line.\n" +
+		"description: Reviews one item and says what the author must act on. Ends with a VERDICT line.\n" +
 		"tools: Bash, Read, Grep, Glob, Write\n" +
 		"model: inherit\n"
 	if head != strings.TrimSuffix(want, "\n") {
@@ -162,21 +134,21 @@ func TestParseErrors(t *testing.T) {
 		{"bad runtime", "model: inherit", "model: inherit\nruntime: python", "runtime must be"},
 		{"run on claude", "model: inherit", "model: inherit\nrun: x.py", "run: is for runtime: script"},
 		{"bad checkout", "checkout: write", "checkout: all", "checkout must be"},
-		{"bad kind", "kind: pr }", "kind: discussion }", "source.kind"},
-		{"connection of no adapter", "connection: github", "connection: gitlab", "source.connection must name a connection of an adapter"},
-		{"no connection", "connection: github, ", "", "source.connection must name a connection of an adapter"},
-		{"fast source", "kind: pr }", "kind: pr, every: 1s }", "at least 10s"},
-		{"unknown source key", "kind: pr }", "kind: pr, cron: '0 8 * * *' }", "field cron not found"},
-		{"schedule with a connection", "kind: pr }", "kind: pr, schedule: '0 8 * * *', tz: UTC }", "source.schedule takes no connection"},
-		{"bad cron", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * *', tz: America/New_York }", "want 5 cron fields"},
-		{"cron with seconds", "source: { connection: github, kind: pr }", "source: { schedule: '0 0 8 * * *', tz: America/New_York }", "want 5 cron fields"},
-		{"unknown tz", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * * *', tz: Mars/Olympus }", "unknown time zone"},
-		{"tz abbreviation", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * * *', tz: EST }", "an IANA time zone"},
-		{"no tz", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * * *' }", "tz is required"},
-		{"catch_up under every", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * * *', tz: UTC, every: 5m, catch_up: 1m }", "must be at least source.every"},
-		{"schedule with triggers", "source: { connection: github, kind: pr }", "source: { schedule: '0 8 * * *', tz: UTC }", "takes no triggers or first_sight"},
-		{"schedule as a connection", "connection: github", "connection: schedule", "schedule is built in"},
-		{"old watch key", "source: { connection: github, kind: pr }", "watch: { subject: pr }", "watch: is now source:"},
+		{"bad kind", "kind: item }", "kind: discussion }", "source.kind"},
+		{"connection of no adapter", "connection: fake", "connection: gitlab", "source.connection must name a connection of an adapter"},
+		{"no connection", "connection: fake, ", "", "source.connection must name a connection of an adapter"},
+		{"fast source", "kind: item }", "kind: item, every: 1s }", "at least 10s"},
+		{"unknown source key", "kind: item }", "kind: item, cron: '0 8 * * *' }", "field cron not found"},
+		{"schedule with a connection", "kind: item }", "kind: item, schedule: '0 8 * * *', tz: UTC }", "source.schedule takes no connection"},
+		{"bad cron", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * *', tz: America/New_York }", "want 5 cron fields"},
+		{"cron with seconds", "source: { connection: fake, kind: item }", "source: { schedule: '0 0 8 * * *', tz: America/New_York }", "want 5 cron fields"},
+		{"unknown tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: Mars/Olympus }", "unknown time zone"},
+		{"tz abbreviation", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: EST }", "an IANA time zone"},
+		{"no tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *' }", "tz is required"},
+		{"catch_up under every", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, every: 5m, catch_up: 1m }", "must be at least source.every"},
+		{"schedule with triggers", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC }", "takes no triggers or first_sight"},
+		{"schedule as a connection", "connection: fake", "connection: schedule", "schedule is built in"},
+		{"old watch key", "source: { connection: fake, kind: item }", "watch: { subject: pr }", "watch: is now source:"},
 		{"trigger syntax", `old.ci.state != "failure"`, `old.ci.state !=`, "triggers.ci_failed"},
 		{"trigger uses request", `old.ci.state != "failure"`, `request.body == null`, "undeclared reference to 'request'"},
 		{"trigger not bool", `new.ci.state == "failure" && old.ci.state != "failure"`, `new.ci.state + "x"`, "must be a bool"},
@@ -188,11 +160,11 @@ func TestParseErrors(t *testing.T) {
 		{"bad ping", "ping: blocked", "ping: Blocked!", "not a ping kind"},
 		{"end if syntax", "DONE: {}", "DONE: { if: 'subject.author ==' }", "ends.DONE.if"},
 		{"unknown end key", "DONE: {}", "DONE: { then: x }", "field then not found"},
-		{"unknown end action", "DONE: {}", "DONE: { do: github.merge }", `ends.DONE.do: "github.merge" is not an end action`},
+		{"unknown end action", "DONE: {}", "DONE: { do: fake.merge }", `ends.DONE.do: "fake.merge" is not an end action`},
 		{"until without ping", "DONE: {}", "DONE: { until: 'true' }", "ends.DONE.until: holds back a ping"},
 		{"stuck not an end", "stuck: BLOCKED", "stuck: GIVE_UP", "not one of ends"},
 		{"rounds without stuck", "stuck: BLOCKED\n", "", "rounds needs stuck"},
-		{"triggers without source", "source: { connection: github, kind: pr }\n", "", "triggers needs source:"},
+		{"triggers without source", "source: { connection: fake, kind: item }\n", "", "triggers needs source:"},
 		{"hold of unknown trigger", "result_line: STATUS", "hold: { for: [pushed], until: 'true' }\nresult_line: STATUS", `"pushed" is not a trigger`},
 		{"hold of undefined first_sight", "result_line: STATUS", "hold: { for: [first_sight], until: 'true' }\nresult_line: STATUS", "first_sight is not defined"},
 		{"hold without until", "result_line: STATUS", "hold: { for: [ci_failed] }\nresult_line: STATUS", "hold.until is required"},
@@ -217,26 +189,26 @@ func TestParseErrors(t *testing.T) {
 // An end action is checked against the source when the file loads and against
 // the grant at deploy, so an agent file cannot do what its grant does not allow.
 func TestEndActionRules(t *testing.T) {
-	text := strings.Replace(fixer, "DONE: {}", "DONE: { do: github.dismiss_stale_approvals }", 1)
+	text := strings.Replace(fixer, "DONE: {}", "DONE: { do: fake.close }", 1)
 	a, err := Parse("pr-fixer.md", text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.CheckGrant(func(act string) bool { return act == "pr.review.dismiss" }); err != nil {
+	if err := a.CheckGrant(func(act string) bool { return act == "item.close" }); err != nil {
 		t.Errorf("granted: %v", err)
 	}
 	err = a.CheckGrant(func(string) bool { return false })
-	if err == nil || !strings.Contains(err.Error(), "ends.DONE.do: github.dismiss_stale_approvals needs pr.review.dismiss") {
+	if err == nil || !strings.Contains(err.Error(), "ends.DONE.do: fake.close needs item.close") {
 		t.Errorf("not granted: err = %v", err)
 	}
-	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: pr }", "kind: issue }", 1))
-	if err == nil || !strings.Contains(err.Error(), "needs a source of kind pr on a github connection") {
+	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: item }", "kind: note }", 1))
+	if err == nil || !strings.Contains(err.Error(), "needs a source of kind item on a fake connection") {
 		t.Errorf("on issues: err = %v", err)
 	}
-	// A second GitHub connection is a github source too, without config.yaml.
-	b, err := Parse("pr-fixer.md", strings.Replace(text, "connection: github", "connection: github-jgchn", 1))
-	if err != nil || b.Source.Connection != "github-jgchn" || b.Source.Adapter != "github" {
-		t.Errorf("github-jgchn: %+v, %v", b, err)
+	// A second fake connection is a fake source too, without config.yaml.
+	b, err := Parse("pr-fixer.md", strings.Replace(text, "connection: fake", "connection: fake-jgchn", 1))
+	if err != nil || b.Source.Connection != "fake-jgchn" || b.Source.Adapter != "fake" {
+		t.Errorf("fake-jgchn: %+v, %v", b, err)
 	}
 }
 
@@ -266,7 +238,7 @@ func validSet(t *testing.T) map[string]string {
 	return map[string]string{
 		"CLAUDE.md":           "# Writing rules\n",
 		"cluster-prompt.md":   "You are running headless.\n",
-		"pr-reviewer.md":      docReviewer(t),
+		"pr-reviewer.md":      reviewer,
 		"pr-fixer.md":         fixer,
 		"pr-assigner.md":      assigner,
 		"assigner.py":         "import sys\n@decorator_lines_are_fine_in_code\n",
@@ -407,7 +379,7 @@ func TestSnapshotFieldsChecked(t *testing.T) {
 		{`new.draft != old.draft`, ""},
 		{`new.ci.state == "success" && subject.author == me`, ""},
 		{`new.assignees.size() > 0`, `pr-fixer.md: triggers.ci_failed: CEL "new.assignees.size() > 0": new has no field assignees (it has activity_at,`},
-		{`new.ci.colour == "red"`, `CEL "new.ci.colour == \"red\"": new.ci has no field colour (it has checks, held_runs, state)`},
+		{`new.ci.colour == "red"`, `CEL "new.ci.colour == \"red\"": new.ci has no field colour (it has checks, state)`},
 	} {
 		files := validSet(t)
 		files["pr-fixer.md"] = strings.Replace(fixer, `new.ci.state == "failure" && old.ci.state != "failure"`, tc.trigger, 1)

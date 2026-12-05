@@ -38,7 +38,7 @@ const (
 )
 
 var (
-	agentsDir = filepath.Join("..", "..", "..", "config", "agents")
+	agentsDir = filepath.Join("..", "..", "..", "..", "..", "config", "agents")
 	t0        = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 )
 

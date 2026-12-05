@@ -23,6 +23,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/llm"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -38,14 +39,14 @@ var (
 	prKey = ghclient.Key("github", core.KindPR, repo, 42)
 )
 
-// testConfig is config's testdata (the design doc's YAML) with testdata/extra.yaml
+// testConfig is loadtest's testdata (the design doc's YAML) with testdata/extra.yaml
 // merged over it.
 func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	var root *yaml.Node
 	for _, f := range []string{
-		"../../../config/testdata/base.yaml", "../../../config/testdata/doc-grants.yaml",
-		"../../../config/testdata/doc-actions-scopes.yaml", "../../../config/testdata/doc-verify-consented.yaml",
+		"../loadtest/testdata/base.yaml", "../loadtest/testdata/doc-grants.yaml",
+		"../loadtest/testdata/doc-actions-scopes.yaml", "../loadtest/testdata/doc-verify-consented.yaml",
 		"testdata/extra.yaml",
 	} {
 		b, err := os.ReadFile(filepath.FromSlash(f))
@@ -221,6 +222,9 @@ func (f *fakePusher) Push(_ context.Context, _ *core.Run, req core.PushRequest) 
 	}
 	return &core.PushResult{Pushed: req.Commit, Branch: "fix"}, nil
 }
+
+// The controller judges with the LLM client.
+var _ Judge = llm.Judge{}
 
 type fakeJudge struct {
 	inputs [][]string

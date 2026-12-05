@@ -2,12 +2,13 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -69,8 +70,8 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	pr1 := ghclient.Key("github", core.KindPR, "o/r", 1)
-	issue2 := ghclient.Key("github", core.KindIssue, "o/r", 2)
+	pr1 := ghKey(core.KindPR, "o/r#1")
+	issue2 := ghKey(core.KindIssue, "o/r#2")
 
 	if r, err := s.GetRun(ctx, 7); err != nil || r.Subject != issue2 || r.Status != core.RunRunning {
 		t.Errorf("run 7 = %+v, %v", r, err)
@@ -88,7 +89,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 	}
 
 	snap, err := s.GetSubject(ctx, pr1)
-	if p, ok := snap.(*ghclient.PR); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
+	if p, ok := snap.(*ghRow); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
 		t.Errorf("PR snapshot = %+v, %v", snap, err)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
@@ -104,7 +105,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 			if !c.ClosedAt.Equal(closedAt) || c.Dropped {
 				t.Errorf("closed issue = %+v", c)
 			}
-		case ghclient.Key("github", core.KindIssue, "o/r", 3):
+		case ghKey(core.KindIssue, "o/r#3"):
 			if !c.ClosedAt.Equal(fromTS(99)) || !c.Dropped {
 				t.Errorf("dropped issue = %+v", c)
 			}
@@ -118,10 +119,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("agent subject = %+v, %v", a, err)
 	}
 	// Rows no subject or run names: the snapshot's kind, else pr.
-	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", ghclient.Key("github", core.KindIssue, "o/r", 9)); err != nil || a.Snapshot.Key().Kind != core.KindIssue {
+	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", ghKey(core.KindIssue, "o/r#9")); err != nil || a.Snapshot.Key().Kind != core.KindIssue {
 		t.Errorf("agent subject without a subject row = %+v, %v", a, err)
 	}
-	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", ghclient.Key("github", core.KindPR, "o/r", 10)); err != nil {
+	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", ghKey(core.KindPR, "o/r#10")); err != nil {
 		t.Errorf("agent subject without a kind: %v", err)
 	}
 
@@ -161,3 +162,43 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("foreign key violations: %d, %v", bad, err)
 	}
 }
+
+// ghRow reads the GitHub snapshots the migration writes (types github.pr and
+// github.issue) without the GitHub adapter, which the store's tests do not link.
+type ghRow struct {
+	kind     core.SubjectKind
+	Origin   string
+	Repo     string
+	Number   int
+	HeadSHA  string
+	State    string
+	Author   string
+	ClosedAt time.Time
+}
+
+func init() {
+	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
+		core.RegisterSnapshot("github."+string(kind), func(b []byte) (core.Snapshot, error) {
+			r := &ghRow{kind: kind}
+			return r, json.Unmarshal(b, r)
+		})
+	}
+}
+
+// ghKey is the key of a subject on the github connection.
+func ghKey(kind core.SubjectKind, id string) core.SubjectKey {
+	return core.SubjectKey{Origin: "github", Kind: kind, ID: id}
+}
+
+func (r *ghRow) Key() core.SubjectKey {
+	return core.SubjectKey{Origin: r.Origin, Kind: r.kind, ID: fmt.Sprintf("%s#%d", r.Repo, r.Number)}
+}
+func (r *ghRow) Type() string          { return "github." + string(r.kind) }
+func (r *ghRow) Version() string       { return r.HeadSHA }
+func (r *ghRow) ActivityAt() time.Time { return time.Time{} }
+func (r *ghRow) Open() bool            { return r.State == "open" }
+func (r *ghRow) ClosedTime() time.Time { return r.ClosedAt }
+func (r *ghRow) Label() string         { return r.Key().ID }
+func (r *ghRow) URL() string           { return "" }
+func (r *ghRow) Scope() string         { return r.Repo }
+func (r *ghRow) CEL() map[string]any   { return nil }

@@ -1,4 +1,4 @@
-package config
+package loadtest
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -24,13 +25,13 @@ images: { agent: agent-img, sandbox: sandbox-img }
 
 // scriptGrants is scriptCluster with every config/agents/grants/*.yaml merged in, as
 // deploy assembles config.yaml, plus extra settings.
-func scriptGrants(t *testing.T, extra string) *Config {
+func scriptGrants(t *testing.T, extra string) *config.Config {
 	t.Helper()
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(scriptCluster), &root); err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob(filepath.Join("..", "..", "..", "config", "agents", "grants", "*.yaml"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "..", "..", "config", "agents", "grants", "*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no grants files: %v", err)
 	}
@@ -54,7 +55,7 @@ func scriptGrants(t *testing.T, extra string) *Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mustParse(t, b)
+	return parse(t, b)
 }
 
 // replaceMerge merges mappings key by key; any other value replaces the one before.
@@ -81,10 +82,10 @@ func replaceMerge(dst, src *yaml.Node) {
 
 func TestScriptAgentGrantsLoad(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	if g := cfg.Grant("pr-assigner", "github"); g == nil || g.Act[0] != (GrantEntry{Action: "pr.review.request", Scope: "me-once", Max: 1}) {
+	if g := cfg.Grant("pr-assigner", "github"); g == nil || g.Act[0] != (config.GrantEntry{Action: "pr.review.request", Scope: "me-once", Max: 1}) {
 		t.Errorf("pr-assigner grant = %+v", g)
 	}
-	if g := cfg.Grant("pr-ci-approver", "github"); g == nil || g.Act[0] != (GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
+	if g := cfg.Grant("pr-ci-approver", "github"); g == nil || g.Act[0] != (config.GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
 		t.Errorf("pr-ci-approver grant = %+v", g)
 	}
 	// The digest's schedule subject has no connection, so every grant is off it.
@@ -99,7 +100,7 @@ func TestScriptAgentGrantsLoad(t *testing.T) {
 }
 
 // eval runs a scope's allow over vars, with config and me filled in.
-func eval(t *testing.T, cfg *Config, e *policy.Expr, vars map[string]any) bool {
+func eval(t *testing.T, cfg *config.Config, e *policy.Expr, vars map[string]any) bool {
 	t.Helper()
 	vars[policy.VarMe], vars[policy.VarConfig] = cfg.Owner, cfg.Values("github")
 	ok, err := e.Bool(context.Background(), vars)
