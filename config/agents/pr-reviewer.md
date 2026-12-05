@@ -116,12 +116,12 @@ Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's m
 - **No repeats:** count unfixed findings as still open instead of re-posting them. You can't reply in threads, so answer author replies briefly in the body.
 - **Fixed is silent:** never write "X is fixed". Resolve the thread instead.
 - **Posting nothing is valid:** with no new findings and no author reply to answer, post no review (resolving and reacting alone is fine). Never post a review that is only a verdict, unless the verdict changed since your last review: then post a one-line body with the new verdict.
-- **Body** (keep it brief; findings outside the diff go here). Lead with what the author must do, for example "1 blocking issue; the 3 nits are optional":
+- **Body** (keep it brief). Lead with what the author must do, for example "1 blocking issue; the 3 nits are optional". Don't restate an inline comment: the count covers it. List only findings that have no inline comment (outside the diff, or across the whole PR):
   ```
   **Verdict:** <Continue | Ready to merge | Recommend rejecting> (one-sentence reason)
 
   **Summary:** <what the author must do>
-  - <one line per main problem, most severe first>
+  - <one line per finding with no inline comment, most severe first; none if all are inline>
   ```
 - Never add HTML comments or markers; Jingles adds its own.
 
