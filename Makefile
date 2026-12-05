@@ -3,7 +3,7 @@ PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
 .PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check \
-	engine-deploy-config engine-image engine-image-check
+	engine-deploy-config engine-image engine-image-check runtime-image runtime-image-check
 
 venv: $(STAMP)
 
@@ -29,10 +29,10 @@ fmt: venv
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
 
-# Every Go module: adapterkit/, what the engine and adapters share, and the engine in
-# engine/. Each is checked against its own go.mod (GOWORK=off), as its image builds it;
-# the root go.work is for editors.
-GO_MODULES := adapterkit engine
+# Every Go module: adapterkit/, what the engine and adapters share, the engine in
+# engine/, and the adapter runtime's supervisor in runtime/. Each is checked against its
+# own go.mod (GOWORK=off), as its image builds it; the root go.work is for editors.
+GO_MODULES := adapterkit engine runtime
 
 go-test:
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go test ./...); done
@@ -58,6 +58,16 @@ engine-image:
 
 engine-image-check: engine-image
 	DOCKER=$(DOCKER) scripts/engine-image-check.sh $(ENGINE_IMAGE)
+
+# Build the adapter runtime's image (the Go toolchain and the supervisor), and check that
+# it builds and runs an adapter as the cluster runs adapter pods.
+RUNTIME_IMAGE ?= jingles-adapter-runtime:local
+
+runtime-image:
+	$(DOCKER) build -t $(RUNTIME_IMAGE) -f runtime/Dockerfile .
+
+runtime-image-check: runtime-image
+	DOCKER=$(DOCKER) scripts/runtime-image-check.sh $(RUNTIME_IMAGE)
 
 clean:
 	rm -rf $(VENV) .pytest_cache .ruff_cache

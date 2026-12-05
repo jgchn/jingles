@@ -33,6 +33,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `engine/internal/adapter/github/client`, `store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`), settings, verify Jobs, `transcript.sh <run-id>` |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |
+| `runtime/` | The adapter runtime: the supervisor that builds and runs a connection's adapter from its ConfigMap, and its image (`make runtime-image`) |
 | `config/agents/` | The agent files, the script agents' code (`assigner.py`, `ci_approver.py`, `handoff.py`), `CLAUDE.md`, `cluster-prompt.md` |
 | `config/agents/grants/` | Each agent's grant, the action vocabulary, and scopes |
 | `tests/agents/` | The script agents' tests |
