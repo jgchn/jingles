@@ -148,6 +148,31 @@ func TestRunLifecycle(t *testing.T) {
 		h.wantRuns(103, "issue-reviewer/human/queued/-")
 	})
 
+	t.Run("startup carries out an end a crash cut short, and only that", func(t *testing.T) {
+		h := newHarness(t)
+		h.gh.set(pr(1, mine, checks(green)))
+		h.gh.set(pr(2, mine, checks(green)))
+		h.step()
+		h.finish(1, "CONTINUE", "")
+		h.finish(1, "DONE", "")
+		// #2's run was recorded as ended, then the controller died.
+		r := h.running(2)
+		r.Status, r.EndState, r.EndedAt = core.RunSucceeded, "CONTINUE", h.clock.Now()
+		if err := h.st.UpdateRun(h.ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		h.e = New(h.deps)
+		if err := h.e.Start(h.ctx); err != nil {
+			t.Fatal(err)
+		}
+		h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a")
+		h.wantRuns(2, "reviewer/first_sight/succeeded/a", "fixer/next/queued/a")
+		if err := h.e.Start(h.ctx); err != nil {
+			t.Fatal(err)
+		}
+		h.wantRuns(2, "reviewer/first_sight/succeeded/a", "fixer/next/queued/a")
+	})
+
 	t.Run("a claude run without a cost alerts once a day", func(t *testing.T) {
 		// test_missing_cost_alerts_once_per_day
 		h := newHarness(t)

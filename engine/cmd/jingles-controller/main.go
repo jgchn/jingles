@@ -198,7 +198,9 @@ func serve(ctx context.Context, o options) error {
 		}, func(err error) { sendAlert("config", err.Error()) })
 		died <- loopEnded(ctx, "config watcher")
 	}()
+	engineDone := make(chan struct{})
 	go func() {
+		defer close(engineDone)
 		err := eng.Run(ctx, engine.Tick)
 		if !errors.Is(err, context.Canceled) {
 			died <- fmt.Errorf("engine loop: %w", err)
@@ -223,6 +225,13 @@ func serve(ctx context.Context, o options) error {
 	defer done()
 	for _, s := range servers {
 		s.Shutdown(shutdown)
+	}
+	// The step in flight finishes runs it collected (under WithoutCancel), so
+	// their ends are carried out before the process goes.
+	select {
+	case <-engineDone:
+	case <-shutdown.Done():
+		log.Warn("the engine loop did not stop in time; Start carries out any end it left")
 	}
 	return failure
 }

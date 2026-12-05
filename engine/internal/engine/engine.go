@@ -157,8 +157,8 @@ func (e *Engine) Step(ctx context.Context) {
 
 // Start is the startup reconcile, before the first Step: api-proxy settles calls a
 // crash left unknown, the built-ins settle their own work, running runs a crash
-// left are finished when their Job ended or is gone, and stale agents
-// ConfigMaps are pruned.
+// left are finished when their Job ended or is gone, ends a crash cut short are
+// carried out, and stale agents ConfigMaps are pruned.
 func (e *Engine) Start(ctx context.Context) error {
 	cfg := e.d.Config()
 	if e.d.ReconcileProxy != nil {
@@ -189,6 +189,9 @@ func (e *Engine) Start(ctx context.Context) error {
 		case r.Status == core.RunRunning && (phase == core.JobSucceeded || phase == core.JobFailed):
 			e.finish(ctx, cfg, r, phase, "")
 		}
+	}
+	if err := e.applyMissedEnds(ctx, cfg); err != nil {
+		return err
 	}
 	active := map[int64]core.SubjectKey{}
 	if runs, err = e.d.Store.ActiveRuns(ctx); err != nil {

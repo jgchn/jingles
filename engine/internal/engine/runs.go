@@ -102,7 +102,10 @@ func readResult(cfg *config.Config, runID int64, phase core.JobPhase) (core.RunR
 
 // finish records how a run ended and carries out what its end state says.
 // timedOut, when set, fails the run with that reason whatever its result says.
+// It runs to the end even when the controller is shutting down: a run recorded
+// as ended whose end is not carried out loses its hand-off and ping until Start.
 func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, phase core.JobPhase, timedOut string) {
+	ctx = context.WithoutCancel(ctx)
 	if fresh, err := e.d.Store.GetRun(ctx, r.ID); err == nil {
 		r = fresh // api-proxy may have marked it pushed
 	}
@@ -146,9 +149,44 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	if r.CostUSD == 0 && a.Runtime == core.RuntimeClaude {
 		e.costUnknown(ctx, cfg, r)
 	}
+	e.applyRunEnd(ctx, cfg, p, a, r)
+}
+
+// applyRunEnd carries out a succeeded run's end and records that it did. An end
+// that fails is logged and not tried again, as any engine step; only one a crash
+// cut short is, by Start.
+func (e *Engine) applyRunEnd(ctx context.Context, cfg *config.Config, p pinned, a *agentfile.Agent, r *core.Run) {
 	if err := e.ended(ctx, cfg, p, a, r); err != nil {
 		e.d.Log.Error("acting on a run's end", "run", r.ID, "err", err)
 	}
+	if err := e.d.Store.MarkEndApplied(ctx, r.ID); err != nil {
+		e.d.Log.Error("recording a run's end as carried out", "run", r.ID, "err", err)
+	}
+}
+
+// applyMissedEnds carries out the ends of succeeded runs a crash left undone.
+func (e *Engine) applyMissedEnds(ctx context.Context, cfg *config.Config) error {
+	runs, err := e.d.Store.EndsToApply(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		p := e.setFor(r)
+		var a *agentfile.Agent
+		if p.set != nil {
+			a = p.set.Agents[r.Agent]
+		}
+		if a == nil || a.Ends[r.EndState] == nil {
+			e.d.Log.Warn("a missed end whose agent or end state is gone", "run", r.ID, "agent", r.Agent)
+			if err := e.d.Store.MarkEndApplied(ctx, r.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		e.d.Log.Info("carrying out a missed end", "run", r.ID, "agent", r.Agent, "subject", r.Subject, "end", r.EndState)
+		e.applyRunEnd(ctx, cfg, p, a, r)
+	}
+	return nil
 }
 
 // failureAlert tells me a run failed, why, and what the retry will do.

@@ -45,7 +45,26 @@ CREATE TABLE script_keys (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (agent, key)
 );
+`,
+		// 5: whether a succeeded run's end was carried out, so a crash between
+		// recording the run and carrying out its end is made good at startup. Runs
+		// that ended before this migration count as carried out.
+		`
+ALTER TABLE runs ADD COLUMN end_applied INTEGER NOT NULL DEFAULT 0;
+UPDATE runs SET end_applied = 1 WHERE status NOT IN ('queued', 'running');
 `)
+}
+
+// MarkEndApplied records that the run's end state was carried out.
+func (s *Store) MarkEndApplied(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE runs SET end_applied = 1 WHERE id = ?", id)
+	return err
+}
+
+// EndsToApply are the succeeded runs whose end was not carried out, oldest first.
+func (s *Store) EndsToApply(ctx context.Context) ([]*core.Run, error) {
+	return s.queryRuns(ctx, "SELECT "+runCols+" FROM runs WHERE status = ? AND end_applied = 0 ORDER BY id",
+		string(core.RunSucceeded))
 }
 
 // Marks are the engine's per agent and subject times that agent_subjects lacks.

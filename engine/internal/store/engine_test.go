@@ -137,3 +137,24 @@ func TestScriptKeys(t *testing.T) {
 		t.Error("stored invalid JSON")
 	}
 }
+
+func TestEndsToApply(t *testing.T) {
+	s, _ := open(t)
+	mk := func(st core.RunStatus) *core.Run {
+		r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code", Status: st, CreatedAt: t0}
+		if err := s.CreateRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	ended, applied := mk(core.RunSucceeded), mk(core.RunSucceeded)
+	mk(core.RunFailed)
+	mk(core.RunRunning)
+	if err := s.MarkEndApplied(ctx, applied.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.EndsToApply(ctx)
+	if err != nil || len(got) != 1 || got[0].ID != ended.ID {
+		t.Errorf("EndsToApply = %v, %v", got, err)
+	}
+}
