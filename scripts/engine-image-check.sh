@@ -3,10 +3,12 @@
 # problems that only show up on the cluster fail CI instead: an arbitrary UID in group
 # 0, a read-only root filesystem, a memory limit with no swap, and (JINGLES_UNOWNED_DIR)
 # a root-owned writable mount standing in for an emptyDir root. First the tools and the
-# script agents, under the controller's limit; then the engine's tests, under a sandbox
-# pod's limit, since tmpfs counts toward it and Go's caches live there. JINGLES_IMAGE_TEST
-# turns on the tests that only mean something here (internal/sandbox and internal/adapter/github/mirror
-# image_test.go: copies into an unowned mount root, real npm and go, git's memory).
+# script agents, under the controller's limit; then the image-only tests, under a sandbox
+# pod's limit, since tmpfs counts toward it and Go's caches live there. Those are the
+# packages whose tests JINGLES_IMAGE_TEST turns on, the ones that only mean something here
+# (internal/sandbox and internal/adapter/github/mirror image_test.go: copies into an
+# unowned mount root, real npm and go, git's memory); ci.yml runs the whole suite. A
+# package that gates a test on JINGLES_IMAGE_TEST joins the list below.
 # Usage: scripts/engine-image-check.sh IMAGE. Needs docker (or DOCKER=podman) and
 # network for Go module downloads. JINGLES_GOCACHE names a directory that seeds the
 # tests' Go build cache and gets what they add, so CI compiles only what changed; the
@@ -67,13 +69,13 @@ run 2g '
 
 # cluster.sandbox_resources limits.memory (engine/internal/config)
 run 8g '
-  echo "== engine tests as UID $(id -u)"
+  echo "== image-only tests as UID $(id -u)"
   # A copy this UID owns: git refuses to work in a checkout another user owns, which
   # the cluster never asks of it.
   mkdir -p /tmp/repo
   cp -r /src/engine /src/config /tmp/repo/
   export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
   if [ -d /gocache ]; then mkdir -p "$GOCACHE" && cp -r --preserve=timestamps /gocache/. "$GOCACHE"/; fi
-  (cd /tmp/repo/engine && go test -count=1 ./...)
+  (cd /tmp/repo/engine && go test -count=1 ./internal/sandbox/... ./internal/adapter/github/mirror/...)
   if [ -d /gocache ]; then cp -ru "$GOCACHE"/. /gocache/; fi
 '
