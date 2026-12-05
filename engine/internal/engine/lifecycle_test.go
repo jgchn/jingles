@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -72,6 +73,36 @@ func TestRunLifecycle(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("PR work starts first, then issue changes, then a backfill in half the slots", func(t *testing.T) {
+		// test_queue_serves_pr_runs_then_issue_updates_then_a_capped_backfill
+		h := newHarness(t, withConfig("limits: { agent_jobs: 8 }", "limits: { agent_jobs: 4 }"))
+		h.st.SetKV(h.ctx, KVPaused, "true", t0)
+		for n := 101; n <= 103; n++ {
+			h.gh.setIssue(issue(n)) // first sight: issues.backfill
+		}
+		h.gh.setIssue(issue(104, closed))
+		h.gh.set(pr(5, checks(green), state("closed")))
+		h.step()
+		h.gh.setIssue(issue(104)) // reopened
+		h.gh.set(pr(5, checks(green)))
+		h.step()
+		h.st.SetKV(h.ctx, KVPaused, "false", t0)
+		h.step()
+		var started []string
+		for _, spec := range h.l.launched {
+			started = append(started, fmt.Sprintf("#%d/%s", spec.Run.Subject.Number, spec.Run.Trigger))
+		}
+		if want := []string{"#5/new_code", "#104/reopened", "#101/first_sight", "#102/first_sight"}; !slices.Equal(started, want) {
+			t.Errorf("started %q, want %q", started, want)
+		}
+		h.wantRuns(103, "issue-reviewer/first_sight/queued/-")
+
+		// test_an_update_promotes_a_queued_backfill_run
+		h.gh.setIssue(issue(103, commentAt(h.clock.Now())))
+		h.step()
+		h.wantRuns(103, "issue-reviewer/human/queued/-")
+	})
 
 	t.Run("a claude run without a cost alerts once a day", func(t *testing.T) {
 		// test_missing_cost_alerts_once_per_day

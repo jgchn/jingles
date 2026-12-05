@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -219,9 +220,12 @@ func (e *Engine) costUnknown(ctx context.Context, cfg *config.Config, r *core.Ru
 	e.alert(ctx, "cost_unknown", fmt.Sprintf("Run %d (%s on %s) reported no cost; today's spend undercounts.", r.ID, r.Agent, r.Subject), nil)
 }
 
-// startReady starts queued runs, oldest first, while the global cap allows: one
-// running run per subject, nothing while paused. A mirror that cannot sync keeps
-// its repo's runs queued; a launch the API refuses stops this pass.
+// startReady starts queued runs while the global cap allows: one running run per
+// subject, nothing while paused. PR work goes first, then issues, and within each
+// a first-sight run after the others; an issue's first-sight run (the backfill)
+// takes at most half the cap, as today's queue gave it. Otherwise oldest first. A mirror
+// that cannot sync keeps its repo's runs queued; a launch the API refuses stops
+// this pass.
 func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	if e.paused(ctx, cfg) {
 		return
@@ -233,18 +237,24 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	}
 	busy := map[core.SubjectKey]bool{}
 	free := cfg.Limits.AgentJobs
+	firstSight := max(cfg.Limits.AgentJobs/2, 1)
 	for _, r := range runs {
 		if r.Status == core.RunRunning {
 			busy[r.Subject] = true
 			free--
+			if isBackfill(r) {
+				firstSight--
+			}
 		}
 	}
+	slices.SortStableFunc(runs, func(a, b *core.Run) int { return startRank(a) - startRank(b) })
 	synced := map[string]bool{}
 	for _, r := range runs {
 		if free <= 0 {
 			return
 		}
-		if r.Status != core.RunQueued || busy[r.Subject] {
+		backfill := isBackfill(r)
+		if r.Status != core.RunQueued || busy[r.Subject] || (backfill && firstSight <= 0) {
 			continue
 		}
 		started, stop := e.start(ctx, cfg, r, synced)
@@ -254,8 +264,26 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		if started {
 			busy[r.Subject] = true
 			free--
+			if backfill {
+				firstSight--
+			}
 		}
 	}
+}
+
+func isBackfill(r *core.Run) bool { return r.Kind != core.KindPR && r.Trigger == agentfile.FirstSight }
+
+// startRank orders queued runs: PRs before issues, and a first-sight run after
+// the other runs of its kind.
+func startRank(r *core.Run) int {
+	rank := 0
+	if r.Kind != core.KindPR {
+		rank += 2
+	}
+	if r.Trigger == agentfile.FirstSight {
+		rank++
+	}
+	return rank
 }
 
 // start launches one queued run. It reports whether the run started, and whether

@@ -72,7 +72,7 @@ A straight replace: the two never run at once. The Go controller keeps its state
 
 1. **Render** with `POSTING=manual` (the default) and `ISSUES_BACKFILL=false`, and review the overlay (section 3):
    - In manual mode the assigner's candidates wait (its `hold:` opens once `posting.others_prs` is `auto`), and a request api-proxy refuses for the mode records no decision, so nothing is lost by leaving the assigner on.
-   - The issue reviewer's first sight is `issues.backfill`: on an empty store, every open issue gets a run. The Python controller already triaged them, and in manual mode those runs could post nothing, so turn it off. With it on, expect that burst, at most `limits.agent_jobs` at once behind PR work.
+   - The issue reviewer's first sight is `issues.backfill`: on an empty store, every open issue gets a run. The Python controller already triaged them, and in manual mode those runs could post nothing, so turn it off. With it on, expect that burst, at most half of `limits.agent_jobs` at once, behind PR work and issue changes.
 2. **Stop the Python controller** and wait for its pod to go:
    ```bash
    oc scale deployment/jingles-controller --replicas=0

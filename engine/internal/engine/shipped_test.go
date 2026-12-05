@@ -170,6 +170,38 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
+			// test_without_backfill_old_issues_wait_for_a_change
+			name:  "without backfill an issue waits for a change",
+			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(120))
+				h.step()
+				h.wantRuns(120)
+				h.gh.setIssue(issue(120, commentAt(h.clock.Now())))
+				h.step()
+				h.wantRuns(120, "issue-reviewer/human/running/-")
+			},
+		},
+		{
+			// test_asks_on_an_issue_closed_meanwhile_lapse
+			name: "an ask on an issue closed meanwhile lapses",
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(121))
+				h.step()
+				h.finish(121, "ACTED", "")
+				at := h.clock.Now()
+				h.gh.setIssue(issue(121, asked(5, at, nil)))
+				h.step()
+				h.gh.setIssue(issue(121, asked(5, at, map[string]int{"+1": 1}), closedBy("frank", h.clock.Now())))
+				h.step()
+				h.step()
+				h.wantRuns(121, "issue-reviewer/first_sight/succeeded/-")
+				if st := h.agentSubject("issue-reviewer", 121); !st.HoldSince.IsZero() {
+					t.Errorf("the hold outlived the close: %+v", st)
+				}
+			},
+		},
+		{
 			// test_issue_watcher: a comment on an issue Jingles closed may ask to
 			// reopen it; nothing else on a closed issue starts a run
 			name: "a comment on an issue I closed in the last 14 days brings the reviewer back",

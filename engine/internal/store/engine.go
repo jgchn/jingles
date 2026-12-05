@@ -159,6 +159,13 @@ func (s *Store) PushedBy(ctx context.Context, key core.SubjectKey, sha string) (
 	return n > 0, err
 }
 
+// SetRunTrigger changes a queued run's trigger, when a change promotes a waiting
+// first-sight run.
+func (s *Store) SetRunTrigger(ctx context.Context, id int64, trigger string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE runs SET trigger = ? WHERE id = ? AND status = ?", trigger, id, string(core.RunQueued))
+	return err
+}
+
 // FailedRunsSince are the runs that failed at or after since, newest first: what
 // the engine's retry looks at.
 func (s *Store) FailedRunsSince(ctx context.Context, since time.Time) ([]*core.Run, error) {

@@ -297,7 +297,9 @@ func dropHold(st *store.AgentSubject) {
 // comments.
 func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) error {
 	now := e.now()
-	if a.Hold == nil { // the agent file changed under the hold
+	// The agent file changed under the hold, or the subject closed: a hold waits
+	// on an open subject only, even for a watch that sees closed ones.
+	if a.Hold == nil || !isOpen(snap.CEL()) {
 		dropHold(st)
 		return nil
 	}

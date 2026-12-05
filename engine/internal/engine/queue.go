@@ -24,7 +24,12 @@ func (e *Engine) queue(ctx context.Context, cfg *config.Config, p pinned, a *age
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(runs, func(r *core.Run) bool { return r.Status == core.RunQueued }) {
+	if i := slices.IndexFunc(runs, func(r *core.Run) bool { return r.Status == core.RunQueued }); i >= 0 {
+		// A change to a subject whose first-sight run still waits makes it the
+		// change's run, which starts sooner (startRank), as today's queue promoted it.
+		if q := runs[i]; q.Trigger == agentfile.FirstSight && trigger != agentfile.FirstSight {
+			return e.d.Store.SetRunTrigger(ctx, q.ID, trigger)
+		}
 		return nil
 	}
 	if a.Rounds > 0 && st.Rounds >= a.Rounds {

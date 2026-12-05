@@ -2,9 +2,7 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 499 mapped so far: 411 covered, 88 dropped on purpose, 0 open.
-
-Still to map: `test_fixing.py`, `test_issues.py`, `test_shared.py`.
+569 tests in 34 files: 469 covered, 99 dropped on purpose, 1 open.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
@@ -439,6 +437,29 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 |---|---|---|
 | `test_team_request_to_submitted_pending_review` | covered | `engine/internal/e2e/scenarios_test.go:TestMyPRLoop` (the whole loop in one process; team requests in engine/internal/github/snapshot_test.go:TestReviewRequests, a submitted pending review in engine/internal/builtin/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback) |
 
+## test_fixing.py
+
+16 tests: 15 covered, 1 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_pushes_the_fixers_commits_and_replies_once` | covered | `engine/internal/builtin/push/push_test.go:TestFastForwardIsPushed` (replies once: proxy_test.go:TestSameBodyTwice; together: e2e/scenarios_test.go:TestMyPRLoop) |
+| `test_merge_of_the_base_branch_is_pushed` | covered | `engine/internal/builtin/push/push_test.go:TestMergeOfTheBaseBranchIsPushed` |
+| `test_head_moved_during_the_run_is_not_pushed_or_alerted` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (head moved)` (a 409 the fixer sees, no alert) |
+| `test_non_fast_forward_push_is_refused` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (non-fast-forward)` |
+| `test_fork_branch_is_refused` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (fork)` |
+| `test_commit_not_matching_the_bundle_is_refused` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (bundle does not end at the commit)` |
+| `test_rewritten_history_is_refused` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (rewritten history)` |
+| `test_continue_without_any_change_becomes_blocked` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a hand-off that changed nothing ends stuck)` |
+| `test_rerun_requested_without_a_push` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOnce` |
+| `test_rerun_disabled_by_config` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOnce` (fixer.rerun_flaky_once off) |
+| `test_closed_pr_is_left_alone` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (PR closed)` (a closed subject's queued run is canceled: engine/runs.go start) |
+| `test_failed_or_reviewer_runs_are_untouched` | dropped | there is no fix to apply after a run; a failed run's calls are already in the audit log |
+| `test_write_ci_logs` | covered | `engine/internal/proxy/proxy_test.go:TestReads` (the fixer reads job logs through actions.logs.read, the last 64 KiB, as it needs them) |
+| `test_commit_with_a_tool_trailer_is_not_pushed` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (tool trailer)` |
+| `test_base_branch_commits_are_not_checked` | covered | `engine/internal/builtin/push/push_test.go:TestMergeOfTheBaseBranchIsPushed` (a base commit with a tool trailer is pushed) |
+| `test_commit_policy` | covered | `engine/internal/builtin/push/push_test.go:TestTrailerProblems` |
+
 ## test_handoff.py
 
 6 tests: 6 covered, 0 dropped, 0 open.
@@ -462,6 +483,46 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_worktree_copy_fails_on_an_unreadable_entry` | covered | `engine/internal/sandbox/image_test.go:TestImageCopyFailsOnAnUnreadableEntry` (gated on JINGLES_IMAGE_TEST) |
 | `test_deps_prefetch_with_real_npm_and_go` | covered | `engine/internal/sandbox/image_test.go:TestImageDepsPrefetchWithRealNpmAndGo` (gated on JINGLES_IMAGE_TEST) |
 | `test_mirror_clone_of_a_large_repo_stays_small` | covered | `engine/internal/mirror/image_test.go:TestImageMirrorCloneOfALargeRepoStaysSmall` (gated on JINGLES_IMAGE_TEST) |
+
+## test_issues.py
+
+33 tests: 28 covered, 4 dropped, 1 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_parse_triage_accepts_a_full_decision` | dropped | $TRIAGE_OUT and $IMPL_OUT go; the issue agents call GitHub through api-proxy, whose scopes keep the rules |
+| `test_parse_triage_refuses_bad_decisions` | dropped | $TRIAGE_OUT and $IMPL_OUT go; the issue agents call GitHub through api-proxy, whose scopes keep the rules |
+| `test_parse_impl` | dropped | $TRIAGE_OUT and $IMPL_OUT go; the issue agents call GitHub through api-proxy, whose scopes keep the rules |
+| `test_first_poll_backfills_open_issues_without_fetching_them` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen)` (first_sight is issues.backfill; the engine snapshots each issue, closed ones get a baseline only) |
+| `test_backfill_never_counts_reopens_from_before_jingles_watched` | open | scope stale counts every person's reopen on the timeline, including those from before Jingles watched the issue, so it may refuse a close today's Python makes; stricter, never looser |
+| `test_without_backfill_old_issues_wait_for_a_change` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (without backfill an issue waits for a change)` |
+| `test_new_issue_and_human_comments_start_the_reviewer_but_jingles_comments_dont` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen)` (marked comments are not human activity: github/snapshot_test.go:TestIssueSnapshot) |
+| `test_edits_and_reopens_by_people_start_the_reviewer` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen)` |
+| `test_a_comment_on_an_issue_jingles_closed_starts_the_reviewer` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a comment on an issue I closed in the last 14 days brings the reviewer back)` |
+| `test_assigning_me_starts_the_implementer_once` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` |
+| `test_an_old_assignment_doesnt_start_the_implementer` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` (the assigned trigger compares with the baseline, so an assignment from before first sight starts nothing) |
+| `test_an_answer_to_the_implementers_question_brings_it_back` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` |
+| `test_a_thumbs_up_on_the_ask_assigns_them_without_a_run` | covered | `engine/internal/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (the thumbs-up releases the held ask into a run that assigns them (scope consented), rather than the controller assigning) |
+| `test_a_declined_or_unanswered_ask_brings_the_reviewer_back` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unanswered ask lapses after the timeout, not at dormancy)` (a thumbs-down: (a thumbs-down on an ask releases it)) |
+| `test_context_says_what_jingles_did_and_skips_runs_no_longer_needed` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (what Jingles did is on the issue as marked comments the agent reads) |
+| `test_close_posts_the_evidence_then_closes` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeStale` (the close needs this run's comment first) |
+| `test_a_duplicate_closes_as_not_planned` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeStale` (not planned) |
+| `test_a_decision_on_an_issue_that_moved_is_dropped_and_rerun` | dropped | the agent acts during its run on the issue as it is, and a change during the run queues the next run (engine/internal/engine/scenarios_test.go: one active run per subject, queued once) |
+| `test_decisions_breaking_the_rules_fail_the_run` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeFewMentions` (each rule is a scope that refuses the call, which the agent sees) |
+| `test_ask_then_assign_on_their_reply` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeConsented` (a reply from them, judged a yes) |
+| `test_someone_elses_comment_isnt_consent` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeConsented` |
+| `test_assigning_me_needs_an_unowned_issue` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeUnowned` |
+| `test_jingles_never_closes_an_issue_people_reopened_twice` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeStale` (reopened twice; Jingles' own reopens do not count) |
+| `test_a_reopen_request_reopens_what_jingles_closed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeJinglesClosed` (the trigger: engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a comment on an issue I closed in the last 14 days brings the reviewer back)) |
+| `test_implementer_pushes_a_new_branch_and_opens_a_draft_pr` | covered | `engine/internal/e2e/scenarios_test.go:TestImplementerOpensADraft` |
+| `test_implementer_never_overwrites_a_branch_or_breaks_trailer_policy` | covered | `engine/internal/builtin/push/push_test.go:TestCreateRefIsRefused` (branch exists, trailer policy) |
+| `test_implementer_publishes_nothing_once_im_unassigned` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeIssueDraft` (unassigned since) |
+| `test_implementer_question_is_posted_and_blocked_pings_me` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a blocked implementer pings)` (the question: (the implementer starts when I'm assigned and comes back for an answer)) |
+| `test_queue_serves_pr_runs_then_issue_updates_then_a_capped_backfill` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (PR work starts first, then issue changes, then a backfill in half the slots)` |
+| `test_an_update_promotes_a_queued_backfill_run` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (PR work starts first, then issue changes, then a backfill in half the slots)` (a change turns the waiting first-sight run into the change's run) |
+| `test_each_reopen_counts_once_even_before_its_run` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeStale` (reopens are counted from the timeline when a close is asked for) |
+| `test_asks_on_an_issue_closed_meanwhile_lapse` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an ask on an issue closed meanwhile lapses)` |
+| `test_issue_runs_link_to_the_issue` | covered | `engine/internal/engine/pings_test.go:TestPingsCarryTheDetail (a failure alert on an issue links the issue)` |
 
 ## test_jobs_agent_run.py
 
@@ -724,3 +785,31 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_a_newer_head_that_isnt_ready_dismisses_our_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` |
 | `test_ready_or_closed_keeps_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (READY and CLOSED dismiss nothing (engine/pings.go dismissStale)) |
 | `test_someone_elses_approval_is_never_dismissed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwnApproval` (the hook dismisses only marked reviews: engine/pings.go) |
+
+## test_shared.py
+
+21 tests: 15 covered, 6 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_example_config_parses` | covered | `engine/internal/config/config_test.go:TestDefaultsAndHelpers` (engine/deploy/settings.yaml renders and loads: deploy/configure/configure_test.go:TestRender) |
+| `test_model_aliases` | covered | `engine/internal/config/config_test.go:TestDefaultsAndHelpers` (ModelFor) |
+| `test_config_rejects_typos` | covered | `engine/internal/config/config_test.go:TestInvalidConfigs` (unknown top-level key) |
+| `test_load_config_from_env` | covered | `engine/internal/runner/proxyclient_test.go:TestMain` (the helpers read $JINGLES_CONFIG; config.Load falls back to it) |
+| `test_parse_result_line` | covered | `engine/internal/runner/result_test.go:TestParseResultLine` |
+| `test_parse_result_line_rejects_wrong_kind` | covered | `engine/internal/runner/result_test.go:TestParseResultLine` (another keyword or an unknown state is skipped) |
+| `test_split_agent_marker` | covered | `engine/internal/policy/policy_test.go:TestTrailingMarker` |
+| `test_run_result_round_trip` | covered | `engine/internal/store/store_test.go:TestRuns` (core.RunResult is plain JSON: runner/result.go WriteResult) |
+| `test_fake_github_satisfies_interface` | dropped | a check of the Python test fake itself |
+| `test_pr_round_trip` | covered | `engine/internal/store/store_test.go:TestSubjects` (the snapshot round trip; snooze is dropped) |
+| `test_connect_adds_config_sha_to_an_old_runs_table` | covered | `engine/internal/store/store_test.go:TestMigrations` (the Go store's own migrations; the Python schema's go with it) |
+| `test_connect_adds_fix_columns_to_a_v3_runs_table` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store) |
+| `test_failed_or_reviewer_runs_have_no_pending_fix` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store); no pending fixes exist |
+| `test_run_lifecycle` | covered | `engine/internal/store/store_test.go:TestRuns` |
+| `test_schema_6_migration_retires_waiting_on_ci` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store) |
+| `test_latest_review_counts_silent_runs_only_if_they_succeeded` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (last_head and last_end come from successful runs only (engine/subject.go lastEnd)) |
+| `test_parse_review_requests` | dropped | $REVIEW_OUT's resolve and react lists go; the reviewer calls GitHub through api-proxy |
+| `test_drafts_supersede` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |
+| `test_draft_pending_review_lifecycle` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |
+| `test_issues_feedback_summaries_kv_teams` | covered | `engine/internal/store/store_test.go:TestScriptStateAndKV` (feedback: store/builtin_test.go:TestReviewFeedback; summaries go with the digest) |
+| `test_naive_datetime_rejected` | dropped | Go times carry their zone; the store keeps Unix nanoseconds |
