@@ -50,6 +50,16 @@ func newIssuesAtFirstSight(_ *string, files map[string]string) {
 		"\nfirst_sight: config.issues.backfill || new.created_at > watched_since\n", 1)
 }
 
+// asksAtFirstSight gives issue-reviewer.md the first sight that holds an ask it
+// finds open (one Python made before the cutover) until it is answered or times
+// out, until the shipped file carries it; once it does, this changes nothing.
+func asksAtFirstSight(_ *string, files map[string]string) {
+	f := strings.Replace(files["issue-reviewer.md"],
+		"\nfirst_sight: config.issues.backfill\n",
+		"\nfirst_sight: config.issues.backfill || new.created_at > watched_since || (new.state == \"open\" && \"issue-reviewer\" in new.asks)\n", 1)
+	files["issue-reviewer.md"] = strings.Replace(f, "\n  for: [asked]\n", "\n  for: [asked, first_sight]\n", 1)
+}
+
 func TestShippedAgentScenarios(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -211,6 +221,35 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.gh.setIssue(issue(123, func(is *core.Issue) { is.CreatedAt = t0.Add(-time.Minute) }))
 				h.step()
 				h.wantRuns(123)
+			},
+		},
+		{
+			// The cutover: Python's open asks are not imported, so the first sight of
+			// an issue with an ask holds it as the asked trigger would have.
+			name:  "an ask open at first sight is held until it is answered",
+			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {"), asksAtFirstSight},
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(130, asked(9, t0.Add(-time.Hour), nil)))
+				h.gh.setIssue(issue(131))
+				h.step()
+				h.wantRuns(130)
+				h.wantRuns(131)
+				if st := h.agentSubject("issue-reviewer", 130); st.HoldSince.IsZero() {
+					t.Fatalf("the ask is not held: %+v", st)
+				}
+				h.gh.quietIssue(issue(130, asked(9, t0.Add(-time.Hour), map[string]int{"heart": 1})))
+				h.step()
+				h.wantRuns(130, "issue-reviewer/first_sight/running/-")
+			},
+		},
+		{
+			// With backfill, an issue without an ask still runs at first sight.
+			name:  "first sight without an ask is not held",
+			edits: []func(*string, map[string]string){asksAtFirstSight},
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(131))
+				h.step()
+				h.wantRuns(131, "issue-reviewer/first_sight/running/-")
 			},
 		},
 		{
