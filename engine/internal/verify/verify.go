@@ -1,4 +1,4 @@
-// Package verify runs a verify: scope's script (generic-agents.md Part 5) in a
+// Package verify runs a verify: scope's script in a
 // sandbox-style Job: the source the adapter names (the GitHub adapter's mirror of
 // the run's repo) mounted read-only, no network (the sandbox role's
 // NetworkPolicy), no token, and no service account token. The

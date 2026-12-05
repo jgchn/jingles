@@ -1,5 +1,5 @@
 // Package push is the push built-in behind pr.push and its create-ref variant
-// repo.branch.create (generic-agents.md Part 4, DESIGN 4.4 and 4.9). An agent
+// repo.branch.create (DESIGN 4.4 and 4.9). An agent
 // never holds a token that can write: jingles-push bundles the commits HEAD
 // gained into the run dir, and this package checks the bundle and pushes it with
 // the write token.

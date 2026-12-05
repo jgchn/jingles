@@ -1,5 +1,5 @@
-# The settings and the rest of the vocabulary the design doc's grants, actions,
-# and scopes (doc-*.yaml, copied verbatim from generic-agents.md) refer to.
+# The settings and the rest of the vocabulary the example grants, actions,
+# and scopes (doc-*.yaml) refer to.
 owner: jgchn
 llm:
   base_url: https://litellm.example.internal

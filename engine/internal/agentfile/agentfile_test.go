@@ -13,8 +13,8 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
-// reviewer is the design doc's reviewer (engine/adaptertests/loadtest checks the
-// doc's own) on the fake adapter.
+// reviewer is the example reviewer (engine/adaptertests/loadtest checks its
+// testdata/doc-pr-reviewer.md) on the fake adapter.
 const reviewer = `---
 kind: agent
 name: pr-reviewer

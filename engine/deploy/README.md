@@ -49,7 +49,7 @@ Agent pods hold no GitHub token and have no route to GitHub: they reach GitHub t
 
 All fine-grained PATs, resource owner of the watched repos, only those repos selected:
 
-- `GITHUB_TOKEN` (write): Metadata read; Contents, Pull requests, Issues, and Actions read and write; Organization members read (team review requests); Workflows read and write only if a fix may touch `.github/workflows`. This covers every action the grants can name; the grants and api-proxy decide which are used. Blast radius: see `generic-agents.md`, Part 3.
+- `GITHUB_TOKEN` (write): Metadata read; Contents, Pull requests, Issues, and Actions read and write; Organization members read (team review requests); Workflows read and write only if a fix may touch `.github/workflows`. This covers every action the grants can name; the grants and api-proxy decide which are used. Blast radius: see `DESIGN.md`, section 8 (GitHub tokens).
 - `GITHUB_READ_TOKEN`: Metadata, Contents, Pull requests, Issues, and Actions read, and Organization members read. api-proxy makes agent reads and scope fetches with it. A private watched repo needs both of the last two: without Actions read its CI runs, jobs, and logs can't be read, and without Organization members read `/user/teams` answers 403, so the assigner runs as if I were on no team (with a warning) and fails a PR that requested a team's review.
 - `GITHUB_PUBLIC_TOKEN` (optional): Public repositories, read-only, for reads beyond the watched repos.
 - `GITHUB_ALERTS_TOKEN` (only with `ALERT_SINK=github`): Issues write on the repo of `ALERT_ISSUE`.

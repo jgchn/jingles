@@ -1,5 +1,5 @@
 // Package review is the review-delivery built-in behind pr.review and pr.approve
-// (generic-agents.md Part 4, DESIGN 4.6). api-proxy hands it a review that is
+// (DESIGN 4.6). api-proxy hands it a review that is
 // already classified, bound, counted, scoped, and marked; it puts the review on
 // GitHub with the write token the way the subject's posting mode says.
 //

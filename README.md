@@ -17,7 +17,7 @@ The agents it ships:
 
 Agents never hold a GitHub token: they reach GitHub only through api-proxy in the controller, which checks every call against the agent's grant, marks what it posts, and audits it. Tests run in network-isolated sandbox Jobs with no secrets. Each adapter runs in its own pod per connection, built from a ConfigMap and holding only that connection's secrets, so an adapter change is an apply of its ConfigMap, not a new controller. Nothing on the cluster accepts inbound traffic but the kubelet probes, the controller's two ports for run pods and its host API for adapter pods, and the adapter pods' RPC port for the controller. Pings (ready to merge, blocked, the CI approver's verdicts) go to a Slack workflow webhook or a GitHub issue; **Chime** is the name for that Slack side.
 
-- Design: [DESIGN.md](DESIGN.md), and the engine's: [generic-agents.md](generic-agents.md)
+- Design: [DESIGN.md](DESIGN.md)
 - Packages and the agents' contract: [CONTRACT.md](CONTRACT.md)
 - Deploying: [engine/deploy/README.md](engine/deploy/README.md)
 

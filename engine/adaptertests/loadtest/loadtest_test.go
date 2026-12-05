@@ -1,5 +1,5 @@
 // Package loadtest checks config.yaml and agent files written for GitHub, the
-// design doc's examples and the shipped config/agents, as the core loaders read
+// examples in testdata and the shipped config/agents, as the core loaders read
 // them with the real adapters. The core packages' own tests use a fake adapter.
 package loadtest
 

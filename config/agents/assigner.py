@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pr-assigner, a runtime: script agent: requests my review on others' PRs that need me.
 
-DESIGN.md 4.7 and generic-agents.md Part 2. The engine runs this once per candidate PR,
+DESIGN.md 4.7. The engine runs this once per candidate PR,
 with the repo's mirror mounted read-only at $JINGLES_MIRROR. It gathers evidence from the
 mirror and from reads through api-proxy, applies the hard rules in order, and only when
 none decides asks the model (through the LLM sidecar) to judge against the criteria in

@@ -48,7 +48,7 @@ var (
 	prKey = ghclient.Key("github", core.KindPR, repo, 42)
 )
 
-// testConfig is loadtest's testdata (the design doc's YAML) with testdata/extra.yaml
+// testConfig is loadtest's testdata (the example YAML) with testdata/extra.yaml
 // merged over it.
 func testConfig(t *testing.T) *config.Config {
 	t.Helper()

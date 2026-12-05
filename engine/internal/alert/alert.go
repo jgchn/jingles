@@ -1,5 +1,4 @@
-// Package alert is the engine's alert sink (generic-agents.md, "Alerts and
-// Slack"): alerts and pings go to the connection config.yaml's alerts: names,
+// Package alert is the engine's alert sink: alerts and pings go to the connection config.yaml's alerts: names,
 // through its adapter's Notifier (a Slack webhook, a GitHub issue comment), or
 // nowhere. The sink holds no credential: the connection does. When a ping goes
 // out (once per head, after quiet hours) is the engine's rule; how often an

@@ -25,7 +25,7 @@ connections:
     repos: [o/r]
 `
 
-// docConfig is base.yaml with the design doc's examples merged in, keeping key
+// docConfig is base.yaml with the example grants (doc-*.yaml) merged in, keeping key
 // order (lets and fetches depend on it).
 func docConfig(t *testing.T) []byte {
 	t.Helper()
