@@ -18,6 +18,9 @@ const (
 	agentsName    = "jingles-agents"
 	agentsLabel   = "jingles.io/agents"
 	agentSA       = "jingles-agent"
+	// The DNS rules' namespace in base/networkpolicies.yaml, and where it is.
+	baseDNSNamespace = "kube-system"
+	dnsSelectorPath  = "/spec/egress/0/to/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name"
 )
 
 // The alerts connection ALERT_SINK makes: a Slack webhook (the role alerts) or

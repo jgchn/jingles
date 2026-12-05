@@ -9,7 +9,7 @@
 #                     also runs the script agents (config/agents/*.py, stdlib only)
 #   Node 22           the web tests of accuracy-dashboard and blis-config-search; also runs Claude Code
 #
-# OpenShift runs the container with an arbitrary UID in GID 0, so every path the tools write is
+# The cluster may run the container as any non-root UID in GID 0, so every path the tools write is
 # owned by group 0 and group-writable. Build for the cluster with `--platform linux/amd64`.
 #
 # Layers are ordered for the cache, so a change to the engine's code rebuilds only what it

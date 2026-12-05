@@ -231,15 +231,22 @@ func render(out, deployDir string, v *values, cfg *config.Config, configYAML []b
 	for i, c := range v.depsCIDRs {
 		peers[i] = map[string]any{"ipBlock": map[string]any{"cidr": c}}
 	}
+	agentOps := []op{{"add", "/spec/egress/-", map[string]any{
+		"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": v.litellmCIDR}}},
+		"ports": []any{map[string]any{"protocol": "TCP", "port": v.litellmPort}},
+	}}}
+	depsOps := []op{{"add", "/spec/egress/-", map[string]any{
+		"to":    peers,
+		"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
+	}}}
+	if v.dnsNamespace != baseDNSNamespace {
+		// The first egress rule of both policies is DNS.
+		dns := op{"replace", dnsSelectorPath, v.dnsNamespace}
+		agentOps, depsOps = append(agentOps, dns), append(depsOps, dns)
+	}
 	main.Patches = []patch{
-		jsonPatch("NetworkPolicy", "jingles-agent-egress", op{"add", "/spec/egress/-", map[string]any{
-			"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": v.litellmCIDR}}},
-			"ports": []any{map[string]any{"protocol": "TCP", "port": v.litellmPort}},
-		}}),
-		jsonPatch("NetworkPolicy", "jingles-deps-egress", op{"add", "/spec/egress/-", map[string]any{
-			"to":    peers,
-			"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
-		}}),
+		jsonPatch("NetworkPolicy", "jingles-agent-egress", agentOps...),
+		jsonPatch("NetworkPolicy", "jingles-deps-egress", depsOps...),
 		jsonPatch("PersistentVolumeClaim", pvcName, op{"add", "/spec/storageClassName", v.storageClass}),
 	}
 	if p, ok := connectionSecrets(cfg); ok {

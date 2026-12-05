@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -19,7 +20,7 @@ var (
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
 		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN",
-		"SLACK_DIGEST_WEBHOOK_URL"}
+		"SLACK_DIGEST_WEBHOOK_URL", "DNS_NAMESPACE"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -50,6 +51,7 @@ var (
 type values struct {
 	env                         map[string]string
 	namespace, storageClass     string
+	dnsNamespace                string // of the cluster DNS pods, for the DNS egress rules
 	imageName, imageTag, digest string // one of tag and digest
 	repos                       []string
 	litellmCIDR                 string
@@ -131,6 +133,10 @@ func check(env map[string]string) (*values, error) {
 	v := &values{env: env, namespace: env["NAMESPACE"], storageClass: env["STORAGE_CLASS"]}
 	if !dnsLabelRE.MatchString(v.namespace) {
 		bad("NAMESPACE %q is not a namespace name", v.namespace)
+	}
+	v.dnsNamespace = cmp.Or(env["DNS_NAMESPACE"], baseDNSNamespace)
+	if !dnsLabelRE.MatchString(v.dnsNamespace) {
+		bad("DNS_NAMESPACE %q is not a namespace name", v.dnsNamespace)
 	}
 	if !loginRE.MatchString(env["GITHUB_USER"]) {
 		bad("GITHUB_USER %q is not a GitHub login", env["GITHUB_USER"])

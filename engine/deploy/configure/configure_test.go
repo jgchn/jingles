@@ -205,18 +205,12 @@ func mustParseEnv(t *testing.T, text string) map[string]string {
 	return m
 }
 
-// kustomize renders dir client-side with kubectl or oc, or skips.
+// kustomize renders dir client-side with kubectl, or skips.
 func kustomize(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	var tool string
-	for _, c := range []string{"kubectl", "oc"} {
-		if _, err := exec.LookPath(c); err == nil {
-			tool = c
-			break
-		}
-	}
-	if tool == "" {
-		t.Skip("neither kubectl nor oc is installed, so the overlays are not rendered")
+	tool := "kubectl"
+	if _, err := exec.LookPath(tool); err != nil {
+		t.Skip("kubectl is not installed, so the overlays are not rendered")
 	}
 	cmd := exec.Command(tool, "kustomize", dir)
 	var stderr bytes.Buffer
@@ -340,6 +334,11 @@ func TestKustomize(t *testing.T) {
 	if get(deps, "spec", "egress", 1, "to", 1, "ipBlock", "cidr") != "104.16.0.0/13" {
 		t.Errorf("deps egress: %v", get(deps, "spec", "egress"))
 	}
+	for _, p := range []map[string]any{agent, deps} {
+		if ns := get(p, "spec", "egress", 0, "to", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); ns != "kube-system" {
+			t.Errorf("%s DNS namespace = %v, want kube-system", get(p, "metadata", "name"), ns)
+		}
+	}
 
 	cfgMap := find(t, objs, "ConfigMap", "jingles-config")
 	if get(cfgMap, "metadata", "name") != "jingles-config" || get(cfgMap, "immutable") != nil || get(cfgMap, "data", "config.yaml") == nil {
@@ -406,10 +405,11 @@ func TestRenderRepoAgents(t *testing.T) {
 }
 
 // tests/test_deploy_configure.py's per-value cases the table above does not have:
-// a digest image, CI_APPROVER_MODE, and the storage class.
+// a digest image, CI_APPROVER_MODE, the storage class, and DNS_NAMESPACE.
 func TestRenderValues(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("ab", 32)
-	out, log, err := run(t, env(t, map[string]string{"IMAGE": "registry.test:5000/team/jingles@" + digest, "CI_APPROVER_MODE": "auto"}), "testdata/agents")
+	out, log, err := run(t, env(t, map[string]string{"IMAGE": "registry.test:5000/team/jingles@" + digest, "CI_APPROVER_MODE": "auto",
+		"DNS_NAMESPACE": "dns-system"}), "testdata/agents")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, log)
 	}
@@ -433,9 +433,18 @@ func TestRenderValues(t *testing.T) {
 	for name, e := range map[string]string{
 		"no storage class":  env(t, map[string]string{"STORAGE_CLASS": "REPLACE_ME_RWX_STORAGE_CLASS"}),
 		"bad approver mode": env(t, map[string]string{"CI_APPROVER_MODE": "sometimes"}),
+		"bad DNS namespace": env(t, map[string]string{"DNS_NAMESPACE": "Kube_System"}),
 	} {
 		if _, _, err := run(t, e, "testdata/agents"); err == nil {
 			t.Errorf("%s: rendered", name)
+		}
+	}
+	// Last, since it skips without kubectl.
+	objs := kustomize(t, out)
+	for _, name := range []string{"jingles-agent-egress", "jingles-deps-egress"} {
+		p := find(t, objs, "NetworkPolicy", name)
+		if ns := get(p, "spec", "egress", 0, "to", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); ns != "dns-system" {
+			t.Errorf("%s DNS namespace = %v, want dns-system", name, ns)
 		}
 	}
 }

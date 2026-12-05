@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the Go engine's image (engine/Dockerfile) the way OpenShift runs its pods, so
+# Check the Go engine's image (engine/Dockerfile) the way a restricted cluster runs pods, so
 # problems that only show up on the cluster fail CI instead: an arbitrary UID in group
 # 0, a read-only root filesystem, a memory limit with no swap, and (JINGLES_UNOWNED_DIR)
 # a root-owned writable mount standing in for an emptyDir root. First the tools and the
@@ -17,7 +17,7 @@ set -euo pipefail
 image=${1:?usage: $0 IMAGE}
 docker=${DOCKER:-docker}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-uid=1000770000            # an OpenShift-style arbitrary UID with no passwd entry
+uid=1000770000            # an arbitrary non-root UID with no passwd entry
 
 gocache=()
 if [ -n "${JINGLES_GOCACHE:-}" ]; then

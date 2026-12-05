@@ -1,8 +1,8 @@
 # NetworkPolicies for jingles pods. Policies are additive: any other policy in the
 # namespace that selects these pods and allows traffic widens them, so check
-# `oc get networkpolicy` (../README.md, "Review").
-# DNS rules name OpenShift's DNS namespace (its pods listen on 5353; the Service maps
-# 53 to it).
+# `kubectl get networkpolicy` (../README.md, "Review").
+# DNS rules select the cluster DNS namespace, kube-system unless configure sets
+# DNS_NAMESPACE. Ports 53 and 5353: some DNS pods listen on 5353 behind a Service on 53.
 #
 # Sandbox pods (sandbox, copy, and verify Jobs): no ingress, no egress at all, not even
 # DNS. They run untrusted PR code.
@@ -35,7 +35,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: openshift-dns
+              kubernetes.io/metadata.name: kube-system
       ports:
         - { protocol: UDP, port: 5353 }
         - { protocol: TCP, port: 5353 }
@@ -67,7 +67,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: openshift-dns
+              kubernetes.io/metadata.name: kube-system
       ports:
         - { protocol: UDP, port: 5353 }
         - { protocol: TCP, port: 5353 }
@@ -75,9 +75,8 @@ spec:
         - { protocol: TCP, port: 53 }
 ---
 # Controller: the sandbox API and api-proxy, from agent pods only. The kubelet probes on
-# 8080 come from the pod's own node, which OVN-Kubernetes and OpenShift SDN always
-# admit, so they need no rule; on a CNI that applies policies to node traffic, allow the
-# node CIDR to 8080. Egress is not restricted: the controller talks to GitHub, Slack,
+# 8080 come from the pod's own node, which most CNIs admit, so they need no rule; on a
+# CNI that applies policies to node traffic, allow the node CIDR to 8080. Egress is not restricted: the controller talks to GitHub, Slack,
 # LiteLLM, and the API server.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

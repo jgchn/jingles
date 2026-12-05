@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-Always-on personal PR assistant. **Jingles** is a Go controller on OpenShift that runs agents defined by files: each agent is a Markdown file in [`config/agents/`](config/agents/) that says when it runs and how it ends, plus a grant that says what it may do with Jingles' GitHub tokens. Adding an agent needs no controller change.
+Always-on personal PR assistant. **Jingles** is a Go controller on Kubernetes that runs agents defined by files: each agent is a Markdown file in [`config/agents/`](config/agents/) that says when it runs and how it ends, plus a grant that says what it may do with Jingles' GitHub tokens. Adding an agent needs no controller change.
 
 The agents it ships:
 

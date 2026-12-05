@@ -17,5 +17,5 @@ if [ -z "$ns" ] && [ -f "$DEPLOY_DIR/jingles.env" ]; then
 fi
 ns=${ns:-jchen}
 
-exec oc -n "$ns" exec deploy/jingles-controller -c controller -- \
+exec kubectl -n "$ns" exec deploy/jingles-controller -c controller -- \
   cat "$DATA_DIR/runs/$run_id/transcript.jsonl"

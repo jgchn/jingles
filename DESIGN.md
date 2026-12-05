@@ -37,7 +37,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 | R10 | Post as me | Reviews, replies, and fixer pushes use my personal GitHub token, held only by api-proxy in the controller (section 8). |
 | R11 | Fixer handles CI and conflicts | On my PRs, failing CI and merge conflicts with the base branch start the fixer, with no ping unless it gets stuck. |
 | R12 | Ping when my PR is ready to merge | Once per head, when the latest review says READY, CI is green, and GitHub reports no conflict, outside quiet hours. |
-| R13 | Deployment | OpenShift namespace `jchen`, namespace admin only. |
+| R13 | Deployment | Kubernetes namespace `jchen`, namespace admin only. |
 
 ## 3. Architecture
 
@@ -45,7 +45,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
                 GitHub API (poll every 60s, ETag-cached)
                              |
                              v
- +------------------- OpenShift namespace: jchen -------------------+
+ +------------------ Kubernetes namespace: jchen -------------------+
  |                                                                   |
  |  jingles-controller (Deployment, 1 replica)                       |
  |   - engine: watches, snapshots, triggers, holds, runs, ends       |
@@ -400,7 +400,7 @@ Running tests on every PR, including forks and first-time contributors, while po
   - Its NetworkPolicy allows only DNS and HTTPS to `DEPS_EGRESS_CIDRS`.
 - **Per-run caches.** No cache is shared between runs, so one PR can't plant modules or packages for another. The run's agent and sandboxes mount its cache read-only, sandboxes build offline with `GOPROXY=off`, and the cache is deleted when the run finishes.
 - **Run pods** mount only their worktree and run dir read/write, and the repo mirror and their pinned agents ConfigMap read-only; never the database, a dependency cache, or other subjects' worktrees. The controller fetches the mirrors; the run only clones from its read-only mirror.
-- **LiteLLM sidecar.** The LiteLLM key is not in the agent container at all. Each run pod runs `jingles-llm-proxy` as a native sidecar with the key in its own env; it listens on `127.0.0.1:4000` and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, drops any client `Authorization` or `x-api-key` and sets its own, caps request bodies, and streams responses back; anything else is a 404. A prompt-injected agent can use the model but can't read or leak the key. Native sidecars need Kubernetes 1.29+ (OpenShift 4.16+).
+- **LiteLLM sidecar.** The LiteLLM key is not in the agent container at all. Each run pod runs `jingles-llm-proxy` as a native sidecar with the key in its own env; it listens on `127.0.0.1:4000` and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, drops any client `Authorization` or `x-api-key` and sets its own, caps request bodies, and streams responses back; anything else is a 404. A prompt-injected agent can use the model but can't read or leak the key. Native sidecars need Kubernetes 1.29+.
 - **Supply chain.** Every GitHub Actions step is pinned to a full commit SHA (with the version in a comment), and the deploy pins the image to a full commit sha tag or digest (configure rejects `:main` and `:latest`), so neither a moved tag nor a new push changes what runs.
 - **Egress.** Run pods reach only DNS, the controller's two ports, and LiteLLM; no GitHub, no package registries.
 - **DNS exfiltration (accepted risk).** Run and deps pods can resolve names, so a prompt-injected agent could leak what it can read through DNS queries. Accepted unless the cluster has an egress proxy, in which case their egress should go through it and DNS can be limited to cluster names.
