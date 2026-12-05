@@ -1,4 +1,11 @@
-# The image needs go.mod, go.sum, cmd/, internal/, and deploy/image/ only.
-deploy/jingles.env
-deploy/generated/
+# The image needs go.mod, go.sum, cmd/, internal/, and deploy/image/ only, and not their
+# tests, so a change to a test or to anything else here reuses every layer. The check runs
+# the tests from the checkout. image.yml's path filter lists the same inputs.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!deploy/image
 **/testdata
+**/*_test.go
