@@ -1,4 +1,4 @@
-package engine
+package enginetest
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
 // withScripts adds the shipped script agents to the harness's agent files.
@@ -68,7 +69,7 @@ func TestAPingThatFailsDoesNotStopTheOthers(t *testing.T) {
 	h := newHarness(t)
 	sink := &failingFor{n: 1}
 	h.deps.Pings = sink
-	h.e = New(h.deps)
+	h.e = engine.New(h.deps)
 	h.gh.set(pr(1, mine, checks(green)))
 	h.gh.set(pr(2, mine, checks(green)))
 	h.step()

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 // One retention pass over a seeded store, at the edges of each window: runs/<id>/
-// 30d, audit 90d, snapshots past the longest closed_within (issue-reviewer's 14d),
+// 30d, audit 90d, snapshots past the longest closed_within (the watcher's 14d),
 // and agents' state 90d after the close. An active run keeps its dir, its audit,
 // and its subject; unsettled audit entries always stay; and the pass runs once a
 // day, across restarts too.
@@ -24,7 +25,7 @@ func TestRetention(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 
 	run := func(n int, status core.RunStatus, ended time.Time) *core.Run {
-		r := &core.Run{Agent: "pr-reviewer", Subject: key(n), Trigger: "new_code",
+		r := &core.Run{Agent: "watcher", Subject: key(n), Trigger: "changed",
 			Status: status, CreatedAt: ago(100 * day), EndedAt: ended}
 		if err := st.CreateRun(ctx, r); err != nil {
 			t.Fatal(err)
@@ -58,15 +59,12 @@ func TestRetention(t *testing.T) {
 
 	// Subjects: open, closed within 14d, closed past 14d, closed past 90d, and
 	// closed past 90d with the active run on it.
-	closedPR := func(n int, closed time.Duration) {
-		p := pr(n, state("closed"))
-		if closed > 0 {
-			p.ClosedAt = ago(closed)
-		}
+	closedItem := func(n int, closed time.Duration) {
+		p := &item{ID: strconv.Itoa(n), Ver: shaA, ClosedAt: ago(closed)}
 		if err := st.PutSubject(ctx, p, now); err != nil {
 			t.Fatal(err)
 		}
-		as := &store.AgentSubject{Agent: "pr-reviewer", Subject: key(n), Snapshot: p, FirstSeen: ago(200 * day),
+		as := &store.AgentSubject{Agent: "watcher", Subject: key(n), Snapshot: p, FirstSeen: ago(200 * day),
 			Rounds: 2, LastVersion: shaA, UpdatedAt: now}
 		if err := st.PutAgentSubject(ctx, as); err != nil {
 			t.Fatal(err)
@@ -75,11 +73,11 @@ func TestRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st.PutSubject(ctx, pr(10), now)
-	closedPR(11, 14*day-time.Minute)
-	closedPR(12, 14*day+time.Minute)
-	closedPR(13, 90*day+time.Minute)
-	closedPR(3, 90*day+time.Minute) // the active run's
+	st.PutSubject(ctx, &item{ID: "10", Ver: shaA}, now)
+	closedItem(11, 14*day-time.Minute)
+	closedItem(12, 14*day+time.Minute)
+	closedItem(13, 90*day+time.Minute)
+	closedItem(3, 90*day+time.Minute) // the active run's
 
 	h.e.retain(ctx, h.cfg)
 
@@ -115,7 +113,7 @@ func TestRetention(t *testing.T) {
 
 	snapshot := func(n int) (shared, agent bool, as *store.AgentSubject) {
 		_, err := st.GetSubject(ctx, key(n))
-		as, aerr := st.GetAgentSubject(ctx, "pr-reviewer", key(n))
+		as, aerr := st.GetAgentSubject(ctx, "watcher", key(n))
 		if aerr != nil {
 			return err == nil, false, nil
 		}
@@ -129,7 +127,7 @@ func TestRetention(t *testing.T) {
 	if shared, agent, as := snapshot(12); shared || agent || as == nil || as.LastVersion != shaA || as.Rounds != 2 {
 		t.Errorf("#12: shared %v, agent %v, state %+v; want the snapshots dropped and last_version and rounds kept", shared, agent, as)
 	}
-	if _, err := st.GetAgentSubject(ctx, "pr-reviewer", key(13)); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetAgentSubject(ctx, "watcher", key(13)); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("#13: agent state past 90d kept: %v", err)
 	}
 	if first, _ := st.RecordPing(ctx, "ready", key(13), shaA, now); !first {
@@ -155,3 +153,7 @@ func TestRetention(t *testing.T) {
 		t.Error("retention did not run a day later")
 	}
 }
+
+const shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func key(n int) core.SubjectKey { return itemKey(strconv.Itoa(n)) }

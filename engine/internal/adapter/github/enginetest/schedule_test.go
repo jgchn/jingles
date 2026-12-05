@@ -1,10 +1,11 @@
-package engine
+package enginetest
 
 import (
 	"testing"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
 // t0 is 10:00 in New York; the digest is due daily at 10:00 there.
@@ -58,7 +59,7 @@ func TestScheduleRunsADueSlotOnce(t *testing.T) {
 	h.step()
 
 	// A restart reads the store, not memory: the slot is not run again.
-	h.e = New(h.deps)
+	h.e = engine.New(h.deps)
 	for range 3 {
 		h.step()
 	}

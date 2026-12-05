@@ -1,4 +1,4 @@
-package engine
+package enginetest
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -89,7 +90,7 @@ func TestEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(b, &rc); err != nil {
 		t.Fatal(err)
 	}
-	if rc.Trigger != TriggerNext || rc.Version != shaB || rc.LastVersion != shaA || rc.Vars["posting"] != "auto" {
+	if rc.Trigger != engine.TriggerNext || rc.Version != shaB || rc.LastVersion != shaA || rc.Vars["posting"] != "auto" {
 		t.Errorf("second review's context = %+v", rc)
 	}
 	if rc.Config["owner"] != owner || rc.Config["limits"].(map[string]any)["stale_after"] != float64(48*3600) {

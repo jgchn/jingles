@@ -1,4 +1,4 @@
-package engine
+package enginetest
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
 // tests/test_jobs_launcher.py's cases about starting and finishing runs that the
@@ -40,13 +41,13 @@ func TestRunLifecycle(t *testing.T) {
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/queued/a")
 		h.wantRuns(2, "reviewer/first_sight/running/a")
-		h.clock.Advance(LaunchBackoff / 2)
+		h.clock.Advance(engine.LaunchBackoff / 2)
 		h.e.Step(h.ctx)
 		if got := len(h.l.tried); got != 2 {
 			t.Errorf("tried %v during the backoff", h.l.tried)
 		}
-		for range MaxLaunches - 1 {
-			h.clock.Advance(LaunchBackoff)
+		for range engine.MaxLaunches - 1 {
+			h.clock.Advance(engine.LaunchBackoff)
 			h.e.Step(h.ctx)
 		}
 		h.wantRuns(1, "reviewer/first_sight/failed/a")
@@ -99,14 +100,14 @@ func TestRunLifecycle(t *testing.T) {
 		name := map[bool]string{false: "a queued run keeps the agents ConfigMap it pinned", true: "a run whose ConfigMap is gone repins the current"}[gone]
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.st.SetKV(h.ctx, KVPaused, "true", t0)
+			h.st.SetKV(h.ctx, engine.KVPaused, "true", t0)
 			h.gh.set(pr(1, checks(green)))
 			h.step()
 			h.sets.sets["agents-2"], h.sets.name = h.sets.sets["agents-1"], "agents-2" // a newer deploy
 			if gone {
 				delete(h.sets.sets, "agents-1") // pruned
 			}
-			h.st.SetKV(h.ctx, KVPaused, "false", t0)
+			h.st.SetKV(h.ctx, engine.KVPaused, "false", t0)
 			h.step()
 			want := map[bool]string{false: "agents-1", true: "agents-2"}[gone]
 			if r := h.running(1); r.AgentsConfigMap != want {
@@ -118,7 +119,7 @@ func TestRunLifecycle(t *testing.T) {
 	t.Run("PR work starts first, then issue changes, then a backfill in half the slots", func(t *testing.T) {
 		// test_queue_serves_pr_runs_then_issue_updates_then_a_capped_backfill
 		h := newHarness(t, withConfig("limits: { agent_jobs: 8 }", "limits: { agent_jobs: 4 }"))
-		h.st.SetKV(h.ctx, KVPaused, "true", t0)
+		h.st.SetKV(h.ctx, engine.KVPaused, "true", t0)
 		for n := 101; n <= 103; n++ {
 			h.gh.setIssue(issue(n)) // first sight: issues.backfill
 		}
@@ -128,7 +129,7 @@ func TestRunLifecycle(t *testing.T) {
 		h.gh.setIssue(issue(104)) // reopened
 		h.gh.set(pr(5, checks(green)))
 		h.step()
-		h.st.SetKV(h.ctx, KVPaused, "false", t0)
+		h.st.SetKV(h.ctx, engine.KVPaused, "false", t0)
 		h.step()
 		var started []string
 		for _, spec := range h.l.launched {
@@ -151,7 +152,7 @@ func TestRunLifecycle(t *testing.T) {
 		h.reviews = reviews
 		for range 24 { // two minutes of Ticks
 			h.e.Step(h.ctx)
-			h.clock.Advance(Tick)
+			h.clock.Advance(engine.Tick)
 		}
 		if reviews.ticks != 2 {
 			t.Errorf("%d review ticks in two minutes", reviews.ticks)
@@ -171,7 +172,7 @@ func TestRunLifecycle(t *testing.T) {
 		if err := h.st.UpdateRun(h.ctx, r); err != nil {
 			t.Fatal(err)
 		}
-		h.e = New(h.deps)
+		h.e = engine.New(h.deps)
 		if err := h.e.Start(h.ctx); err != nil {
 			t.Fatal(err)
 		}

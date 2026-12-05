@@ -1,4 +1,4 @@
-package engine
+package enginetest
 
 import (
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
@@ -172,7 +173,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				h.finish(1, "READY", "")
-				h.e = New(h.deps)           // a new process on the same database
+				h.e = engine.New(h.deps)    // a new process on the same database
 				h.gh.listed = map[int]int{} // and a new client: everything is listed as changed
 				h.step()
 				h.step()
@@ -269,14 +270,14 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "CONTINUE", "")
 				h.finish(1, "CONTINUE", "", h.pushed(shaB))
 				held := h.agentSubject("pr-reviewer", 1)
-				if held.HoldVersion != shaB || held.HoldTrigger != TriggerNext {
+				if held.HoldVersion != shaB || held.HoldTrigger != engine.TriggerNext {
 					t.Errorf("reviewer hold = %+v", held)
 				}
 				h.gh.set(pr(1, mine, head(shaB), checks(pending)))
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a")
 				// The watch's first sight of the pushed head is no new code: the hold keeps its start.
-				if st := h.agentSubject("pr-reviewer", 1); !st.HoldSince.Equal(held.HoldSince) || st.HoldTrigger != TriggerNext {
+				if st := h.agentSubject("pr-reviewer", 1); !st.HoldSince.Equal(held.HoldSince) || st.HoldTrigger != engine.TriggerNext {
 					t.Errorf("hold after the watch saw the push = %+v, was %v", st, held.HoldSince)
 				}
 				h.gh.quietly(pr(1, mine, head(shaB), checks(green)))
@@ -329,7 +330,7 @@ func TestScenarios(t *testing.T) {
 					t.Fatalf("pings = %+v", h.pings.sent)
 				}
 				n := len(h.runs(1))
-				if active, _ := h.e.busy(h.ctx, key(1)); active || n != 10 || h.agentSubject("pr-fixer", 1).Rounds != 5 {
+				if slices.ContainsFunc(h.runs(1), func(r *core.Run) bool { return r.Status.Active() }) || n != 10 || h.agentSubject("pr-fixer", 1).Rounds != 5 {
 					t.Errorf("after the cap: %q, fixer rounds %d", h.summary(1), h.agentSubject("pr-fixer", 1).Rounds)
 				}
 				// CI failing alone does not reset the rounds.
@@ -449,12 +450,12 @@ func TestScenarios(t *testing.T) {
 			// test_pause_blocks_starting_not_enqueuing
 			name: "pause stops new runs, not queueing",
 			run: func(t *testing.T, h *harness) {
-				h.st.SetKV(h.ctx, KVPaused, "true", t0)
+				h.st.SetKV(h.ctx, engine.KVPaused, "true", t0)
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/queued/a")
-				h.st.SetKV(h.ctx, KVPaused, "false", t0)
+				h.st.SetKV(h.ctx, engine.KVPaused, "false", t0)
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/running/a")
 			},
@@ -465,7 +466,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				id := h.runs(1)[0].ID
-				h.clock.Advance(time.Hour + TimeoutGrace + time.Second)
+				h.clock.Advance(time.Hour + engine.TimeoutGrace + time.Second)
 				h.e.Step(h.ctx)
 				r, _ := h.st.GetRun(h.ctx, id)
 				if r.Status != core.RunFailed || !strings.Contains(r.Error, "timed out") || !slices.Contains(h.l.canceled, id) {
@@ -666,7 +667,7 @@ func TestScenarios(t *testing.T) {
 			// test_sweep_skips_untracked_done_and_active
 			name: "dormancy skips subjects with an active run, untracked, and closed",
 			run: func(t *testing.T, h *harness) {
-				h.st.SetKV(h.ctx, KVPaused, "true", t0)
+				h.st.SetKV(h.ctx, engine.KVPaused, "true", t0)
 				h.gh.set(pr(1, mine, checks(pending)))
 				h.gh.set(pr(2, notRequested, checks(pending)))
 				h.gh.set(pr(3, checks(pending), state("closed")))

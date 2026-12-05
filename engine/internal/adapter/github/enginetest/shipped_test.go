@@ -1,4 +1,4 @@
-package engine
+package enginetest
 
 import (
 	"slices"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
 // Scenarios for what the shipped agent files declare beyond the PR loop: the
@@ -196,7 +197,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.wantRuns(120)
 				h.wantRuns(122, "issue-reviewer/first_sight/running/-")
 				// A restart keeps when the agent first watched the repo.
-				h.e = New(h.deps)
+				h.e = engine.New(h.deps)
 				h.gh.listed = map[int]int{}
 				h.gh.setIssue(issue(123, func(is *ghclient.Issue) { is.CreatedAt = t0.Add(-time.Minute) }))
 				h.step()

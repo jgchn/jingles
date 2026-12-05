@@ -1,9 +1,11 @@
-package engine
+package enginetest
 
 import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
 func TestRetries(t *testing.T) {
@@ -15,7 +17,7 @@ func TestRetries(t *testing.T) {
 		if a := h.alerts.sent[len(h.alerts.sent)-1]; !strings.Contains(a.Text, "retrying in 5m0s") {
 			t.Errorf("alert = %q", a.Text)
 		}
-		for i, wait := range RetryBackoff {
+		for i, wait := range engine.RetryBackoff {
 			h.clock.Advance(wait - 2*time.Minute)
 			h.e.Step(h.ctx)
 			if got := len(h.runs(1)); got != i+1 {
@@ -58,7 +60,7 @@ func TestRetries(t *testing.T) {
 			return n
 		}
 		h.finish(1, "", "")
-		for _, wait := range RetryBackoff {
+		for _, wait := range engine.RetryBackoff {
 			h.clock.Advance(wait)
 			h.e.Step(h.ctx)
 			h.finish(1, "", "")
@@ -68,7 +70,7 @@ func TestRetries(t *testing.T) {
 		}
 		for range 3 {
 			n := len(h.runs(1))
-			h.clock.Advance(RetryEvery - time.Minute)
+			h.clock.Advance(engine.RetryEvery - time.Minute)
 			h.e.Step(h.ctx)
 			if len(h.runs(1)) != n {
 				t.Fatalf("retried before the hour: %q", h.summary(1))
@@ -93,7 +95,7 @@ func TestRetries(t *testing.T) {
 		h.gh.set(pr(1, checks(green)))
 		h.step()
 		h.finish(1, "", "")
-		h.clock.Advance(RetryBackoff[0])
+		h.clock.Advance(engine.RetryBackoff[0])
 		h.e.Step(h.ctx)
 		h.finish(1, "READY", "")
 		h.clock.Advance(3 * time.Hour)
