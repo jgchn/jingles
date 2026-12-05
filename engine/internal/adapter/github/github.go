@@ -1,8 +1,8 @@
 // Package github is the GitHub adapter. Its Source lists and snapshots PRs and
 // issues, its Workspace mounts a repo's mirror for a checkout, its Upkeep runs
 // review delivery, and it carries out its end actions, all through the client
-// in internal/github, which it wraps for now. That package, and the GitHub code
-// api-proxy still calls directly, move here in later changes.
+// in internal/github, which it wraps for now. Its API, the GitHub half of
+// api-proxy, is in ghapi, whose Open opens a connection with it.
 package github
 
 import (

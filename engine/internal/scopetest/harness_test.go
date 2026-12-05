@@ -17,6 +17,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -206,9 +208,9 @@ func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (github.C
 	return f.ci, nil
 }
 
-type fakeReviews struct{ got []proxy.Delivery }
+type fakeReviews struct{ got []ghapi.Delivery }
 
-func (f *fakeReviews) Deliver(_ context.Context, d proxy.Delivery) (*core.Response, error) {
+func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*core.Response, error) {
 	f.got = append(f.got, d)
 	return jsonResp(200, map[string]any{"id": 900, "html_url": "https://github.com/" + repo + "/pull/42#review-900"}), nil
 }
@@ -249,15 +251,25 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 		reviews: &fakeReviews{}, pusher: &fakePusher{},
 	}
 	h.pr("alice")
-	h.p = proxy.New(proxy.Deps{
-		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		Config:    func() *config.Config { return h.cfg },
-		AgentSets: func(string) (*agentfile.Set, error) { return set, nil },
-		Clock:     core.NewFakeClock(t0),
+	cfg := func() *config.Config { return h.cfg }
+	agentSets := func(string) (*agentfile.Set, error) { return set, nil }
+	clock := core.NewFakeClock(t0)
+	api := ghapi.New(ghapi.Deps{
+		Conn: "github", Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+		Config: cfg, AgentSets: agentSets, Clock: clock,
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no network in tests")
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	h.p = proxy.New(proxy.Deps{
+		Store: st, Config: cfg, AgentSets: agentSets, Clock: clock,
+		API: func(_ context.Context, conn string) (adapter.API, error) {
+			if conn != "github" {
+				return nil, fmt.Errorf("no connection %s", conn)
+			}
+			return api, nil
+		},
 	})
 	return h
 }
@@ -316,8 +328,8 @@ func (h *harness) do(token, method, path string, body any) result {
 	} else {
 		rd = bytes.NewReader(nil)
 	}
-	url := core.ProxyGitHubPrefix + path
-	if path == core.ProxyGraphQLPath || path == core.ProxyPushPath {
+	url := "/github" + path
+	if path == "/github/graphql" || path == core.ProxyPushPath {
 		url = path
 	}
 	req := httptest.NewRequest(method, url, rd)
@@ -329,7 +341,7 @@ func (h *harness) do(token, method, path string, body any) result {
 
 func (h *harness) gql(token, query string, vars map[string]any) result {
 	h.t.Helper()
-	return h.do(token, http.MethodPost, core.ProxyGraphQLPath, map[string]any{"query": query, "variables": vars})
+	return h.do(token, http.MethodPost, "/github/graphql", map[string]any{"query": query, "variables": vars})
 }
 
 // last is the run's newest audit entry.

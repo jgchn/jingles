@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/mirror"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -181,7 +181,7 @@ func (s *setup) push(commit string) (*core.PushResult, error) {
 // refused checks err is a refusal with status whose reason contains want.
 func refused(t *testing.T, err error, status int, want string) {
 	t.Helper()
-	var re *proxy.RefusalError
+	var re *ghapi.RefusalError
 	if !errors.As(err, &re) || re.Status != status || !strings.Contains(re.Reason, want) {
 		t.Fatalf("err = %v, want a %d refusal with %q", err, status, want)
 	}

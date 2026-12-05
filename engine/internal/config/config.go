@@ -423,8 +423,9 @@ func (c *Config) Scopes(conn string) map[string]*Scope {
 }
 
 // AdapterGrant is agent's grant on conn as its adapter sees it, with every
-// entry's target and max resolved: the entry's, else the grant's, else (for a
-// write) its scope's.
+// entry's target resolved (the entry's, else the grant's, else for a write its
+// scope's) and every write's max (the entry's, else Limits.CallsPerRun). A read
+// without a max is not counted.
 func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 	g := c.Grant(agent, conn)
 	out := adapter.Grant{Agent: agent}
@@ -433,10 +434,13 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 	}
 	out.Subjects = strings.TrimSpace(g.Subjects.Source)
 	out.Repos = g.Repos
-	conv := func(es []GrantEntry) []adapter.Act {
+	conv := func(es []GrantEntry, write bool) []adapter.Act {
 		l := make([]adapter.Act, len(es))
 		for i, e := range es {
-			l[i] = adapter.Act{Action: e.Action, Scope: e.Scope, Max: c.CallLimit(e), Target: e.Target}
+			l[i] = adapter.Act{Action: e.Action, Scope: e.Scope, Max: e.Max, Target: e.Target}
+			if write {
+				l[i].Max = c.CallLimit(e)
+			}
 			// A write off the subject's connection reaches what its scope names.
 			if s := c.Scopes(conn)[e.Scope]; l[i].Target == "" && s != nil {
 				l[i].Target = s.Target
@@ -444,7 +448,7 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 		}
 		return l
 	}
-	out.Read, out.Act = conv(g.Read), conv(g.Act)
+	out.Read, out.Act = conv(g.Read, false), conv(g.Act, true)
 	return out
 }
 

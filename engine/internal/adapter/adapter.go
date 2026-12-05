@@ -12,7 +12,6 @@ package adapter
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"regexp"
 	"time"
@@ -84,16 +83,44 @@ func (a *Alert) Unwrap() error { return a.Err }
 
 // API handles agents' calls that the proxy routes to the connection.
 type API interface {
-	// Handle classifies the call, binds it to the run's subject, checks it
-	// against grant (the agent's slice for this connection only), marks any
-	// write, and forwards it. A call grant does not allow is refused with a
+	// Handle classifies the call, binds it, checks it against grant (the agent's
+	// slice for this connection only), marks any write, and forwards it. It
+	// fills in call.Log's entry as it goes (the action, the outcome), asks the
+	// log to count the action before it sends anything, and the core writes the
+	// entry once Handle returns. A call grant does not allow is refused with a
 	// Response, not an error; an error means the outcome is unknown, and the
 	// call is left for Settle.
 	Handle(ctx context.Context, call Call, grant Grant) (Response, error)
-	// Settle resolves audit entries whose outcome is unknown (the controller
-	// stopped mid call) by asking the outside system what happened. It must be
+	// Settle resolves audit entries the controller left pending or unknown (it
+	// stopped mid call) by asking the outside system what happened. It sets the
+	// outcome of each entry it resolves, in place, and the core writes those it
+	// changed; an entry it cannot tell about yet keeps its outcome. It must be
 	// safe to run again on the same entries.
-	Settle(ctx context.Context, unknown []AuditEntry) error
+	Settle(ctx context.Context, unknown []*AuditEntry) error
+}
+
+// Ledger is the core's audit log and per-run counts for one call. The adapter
+// fills in Entry; the core owns writing it, so every adapter's calls are logged
+// and counted alike.
+type Ledger interface {
+	// Entry is the call's audit entry. The core has set its run, path, and
+	// method; the adapter sets the action as soon as it has classified the call.
+	Entry() *core.AuditEntry
+	// Count refuses (with a reason for the agent) when the run has already used
+	// its grant's max: of Entry's action, counting the calls that went through
+	// or may have. When there is a max it takes the run's lock and holds it
+	// until Handle returns, so no other call of the run can pass the same count.
+	Count(ctx context.Context) error
+	// Pending writes Entry as pending, before anything is sent, so a crash
+	// leaves a trace for Settle; it gives Entry its Seq. Its error means nothing
+	// may be sent.
+	Pending(ctx context.Context) error
+	// Update writes Entry again after Pending, such as its marker before the
+	// call goes out.
+	Update(ctx context.Context) error
+	// Settle writes an earlier entry of this connection that the adapter
+	// settled while handling the call.
+	Settle(ctx context.Context, e *core.AuditEntry) error
 }
 
 // Workspace prepares a run's pod.
@@ -149,14 +176,20 @@ type Change struct {
 
 // Call is one request an agent sent through the proxy to /<connection>/...
 type Call struct {
-	RunID   string
-	Agent   string
-	Subject core.SubjectKey // the run's subject, which may be on another origin
-	Method  string
-	Path    string // after /<connection>
-	Header  http.Header
-	Body    []byte
+	// Run is the calling run; its subject may be on another connection.
+	Run      *core.Run
+	Method   string
+	Path     string // after /<connection>, unescaped
+	RawPath  string // Path as sent, when it had escapes; else ""
+	RawQuery string
+	Header   http.Header
+	Body     []byte
+	Log      Ledger
 }
+
+// Own reports whether the call's subject is on connection conn, the one
+// connection where a call may be bound to the subject.
+func (c Call) Own(conn string) bool { return c.Run.Subject.Origin == conn }
 
 // Grant is the slice of one agent's grant for one connection.
 type Grant struct {
@@ -180,23 +213,17 @@ type Act struct {
 	Target string
 }
 
-// Response is what the proxy returns to the agent, and what it audits.
+// Response is what the proxy returns to the agent.
 type Response struct {
 	Status int
 	Header http.Header
 	Body   []byte
-	// Action is the action the call was classified as, for the audit log.
+	// Action is the action the call was classified as, "" when it was not.
 	Action string
 }
 
 // AuditEntry is a logged call, as Settle sees it.
-type AuditEntry struct {
-	ID      int64
-	RunID   string
-	Action  string
-	Subject core.SubjectKey
-	Detail  json.RawMessage // what the adapter recorded to settle it later
-}
+type AuditEntry = core.AuditEntry
 
 // Run is a run as Workspace and EndActor see it.
 type Run struct {

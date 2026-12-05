@@ -362,6 +362,7 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		core.EnvRunContext: filepath.Join(runDir, core.RunContextFile),
 		core.EnvRunDir:     runDir,
 		core.EnvProxyURL:   proxyURL,
+		core.EnvConnection: run.Subject.Origin,
 		core.EnvTokenFile:  TokenFile,
 		EnvAgentsDir:       AgentsDir,
 		config.EnvConfig:   filepath.Join(ConfigDir, "config.yaml"),

@@ -8,11 +8,9 @@ import "time"
 
 // Ports and paths of api-proxy, served by jingles-controller on cluster.api_proxy_port.
 const (
-	// ProxyGitHubPrefix forwards a GitHub REST call: METHOD /github/repos/o/r/... with
-	// the same query and body as api.github.com would take.
-	ProxyGitHubPrefix = "/github"
-	// ProxyGraphQLPath takes one GraphQL request body ({"query", "variables"}).
-	ProxyGraphQLPath = "/github/graphql"
+	// Any other path is /<connection>/<rest>, handed to that connection's adapter:
+	// for a GitHub connection, METHOD /<connection>/repos/o/r/... as api.github.com
+	// would take it, and /<connection>/graphql for one GraphQL request body.
 	// ProxyPushPath asks for the built-in push of the run's bundle (PushRequest).
 	ProxyPushPath = "/builtin/push"
 	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord):
@@ -73,7 +71,10 @@ const (
 	EnvRunContext = "JINGLES_RUN_CONTEXT" // path of RunContextFile
 	EnvRunDir     = "JINGLES_RUN_DIR"
 	EnvWorktree   = "JINGLES_WORKTREE"
-	EnvProxyURL   = "JINGLES_PROXY_URL"   // base URL of api-proxy
+	EnvProxyURL   = "JINGLES_PROXY_URL" // base URL of api-proxy
+	// EnvConnection is the run's subject's connection, where jingles-gh and
+	// jingles-gh-get send calls that name no other.
+	EnvConnection = "JINGLES_CONNECTION"
 	EnvSandboxURL = "JINGLES_SANDBOX_URL" // base URL of the sandbox API
 	EnvTokenFile  = "JINGLES_RUN_TOKEN_FILE"
 )

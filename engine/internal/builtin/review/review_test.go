@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -173,7 +173,7 @@ func TestRefusedReviewIsReportedAndAlertedOnce(t *testing.T) {
 			e := newEnv(t)
 			e.hub.onCreate = []string{createRefuse}
 			_, _, err := e.deliver(t, mode, "COMMENT", "Body.", comment("a.go", 999, "Off by one."))
-			var re *proxy.RefusalError
+			var re *ghapi.RefusalError
 			if !errors.As(err, &re) || re.Status != http.StatusForbidden || !strings.Contains(re.Reason, "Line could not be resolved") {
 				t.Fatalf("Deliver error = %v", err)
 			}
@@ -405,17 +405,17 @@ func TestApprovingAnExistingReviewIsForwarded(t *testing.T) {
 	e := newEnv(t)
 	rv := e.hub.add(owner, "", "PENDING")
 	m := policy.Marker{Agent: "pr-reviewer", Run: e.run.ID, Call: 1, SHA: sha}
-	req := &proxy.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)) + "/1/events",
+	req := &ghapi.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)) + "/1/events",
 		Repo: repo, Number: 7, Body: map[string]any{"event": "APPROVE", "body": policy.WithMarker("LGTM", m)}}
-	resp, err := e.d.Deliver(ctx, proxy.Delivery{Run: e.run, Mode: config.ModeAuto, Request: req, Marker: m})
+	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: config.ModeAuto, Request: req, Marker: m})
 	if err != nil || resp.Status != http.StatusOK || rv.State != "APPROVED" {
 		t.Fatalf("Deliver = %+v, %v; state %s", resp, err, rv.State)
 	}
 	if len(e.drafts(t)) != 0 {
 		t.Error("a submit made a draft")
 	}
-	_, err = e.d.Deliver(ctx, proxy.Delivery{Run: e.run, Mode: config.ModeManual, Request: req, Marker: m})
-	var re *proxy.RefusalError
+	_, err = e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: config.ModeManual, Request: req, Marker: m})
+	var re *ghapi.RefusalError
 	if !errors.As(err, &re) || re.Status != http.StatusForbidden {
 		t.Errorf("manual submit: %v", err)
 	}

@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
 var ctx = context.Background()
@@ -202,7 +203,7 @@ func TestCountsSurviveARestart(t *testing.T) {
 			t.Fatalf("comment %d: %d %s", i, res.status, res.body)
 		}
 	}
-	h.p = New(h.p.d) // a restart keeps nothing in memory
+	h.p = proxy.New(h.pdeps) // a restart keeps nothing in memory
 	res := h.do(token, "POST", "/github"+issueComments, map[string]any{"body": "three"})
 	if res.status != 403 || !strings.Contains(res.refused(), "may succeed 2 times") {
 		t.Errorf("third: %d %s", res.status, res.body)
@@ -339,7 +340,7 @@ func TestReconcile(t *testing.T) {
 	seed := []core.AuditEntry{
 		{Action: "pr.comment", Path: "/github" + issueComments, Outcome: core.AuditPending, Marker: landed.String()},
 		{Action: "pr.comment", Path: "/github" + issueComments, Outcome: core.AuditUnknown, Marker: lost.String()},
-		{Action: "reaction.add", Path: core.ProxyGraphQLPath, Outcome: core.AuditPending},
+		{Action: "reaction.add", Path: "/github/graphql", Outcome: core.AuditPending},
 		{Action: "pr.review", Path: "/github/repos/" + repo + "/pulls/42/reviews", Outcome: core.AuditPending, Marker: "<!-- tester run=1 call=4 -->"},
 		{Action: "issue.create", Path: "/github/repos/" + repo + "/issues", Outcome: core.AuditUnknown, Marker: policy.Marker{Agent: "tester", Run: run.ID, Call: 5}.String()},
 	}
@@ -527,7 +528,7 @@ func TestState(t *testing.T) {
 	if res.status != 403 || !strings.Contains(res.refused(), "this run's subject") {
 		t.Errorf("another subject: %d %s", res.status, res.body)
 	}
-	if e := h.audit(run.ID); len(e) != 4 || e[1].Action != ActionStateWrite {
+	if e := h.audit(run.ID); len(e) != 4 || e[1].Action != proxy.ActionStateWrite {
 		t.Errorf("audit = %+v", e)
 	}
 	ltoken, _ := h.newRun("tester")

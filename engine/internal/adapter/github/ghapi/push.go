@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -16,7 +16,7 @@ var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 // servePush handles the built-in push: pr.push, or with Create the create-ref
 // variant. It passes the same checks as any write, then the Pusher runs the push
 // checks and pushes; the proxy never trusts the pod's claim about the bundle.
-func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call) {
+func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call) {
 	if r.Method != http.MethodPost {
 		p.refuse(ctx, w, c, deny("a push is a POST"))
 		return
@@ -37,8 +37,8 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 		builtin = config.BuiltinCreateRef
 	}
 	var actions []string
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
-		if c.cfg.Actions(c.conn())[name].Builtin == builtin {
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
+		if c.cfg.Actions(c.conn)[name].Builtin == builtin {
 			actions = append(actions, name)
 		}
 	}
@@ -64,9 +64,7 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	unlock := p.lockRun(c.run.ID)
-	defer unlock()
-	if ref := p.authorize(ctx, c, req, c.cfg.Actions(c.conn())[req.Action]); ref != nil {
+	if ref := p.authorize(ctx, c, req, c.cfg.Actions(c.conn)[req.Action]); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
 	}
@@ -94,6 +92,5 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 	// The commit is the subject version the run made, so its own push wakes
 	// nothing.
 	c.entry.Outcome, c.entry.Status, c.entry.ResponseID, c.entry.Version = core.AuditOK, http.StatusOK, res.Pushed, res.Pushed
-	p.record(ctx, c)
 	writeJSON(w, http.StatusOK, res)
 }

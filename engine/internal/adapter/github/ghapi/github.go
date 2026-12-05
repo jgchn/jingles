@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -13,13 +13,13 @@ import (
 const maxPages = 10
 
 // getJSON is one GET with the read token, decoded for CEL.
-func (p *Proxy) getJSON(ctx context.Context, path string) (any, error) {
+func (p *API) getJSON(ctx context.Context, path string) (any, error) {
 	v, _, err := p.getPage(ctx, path)
 	return v, err
 }
 
 // getPage is getJSON that also returns the Link header's next page, as a path.
-func (p *Proxy) getPage(ctx context.Context, path string) (any, string, error) {
+func (p *API) getPage(ctx context.Context, path string) (any, string, error) {
 	resp, err := p.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: "GET", Path: path})
 	if err != nil {
 		return nil, "", err
@@ -37,7 +37,7 @@ func (p *Proxy) getPage(ctx context.Context, path string) (any, string, error) {
 
 // getAll follows a list's pages, up to limit of them; more is an error, so a
 // decision never rests on part of a list.
-func (p *Proxy) getAll(ctx context.Context, path string, limit int) ([]any, error) {
+func (p *API) getAll(ctx context.Context, path string, limit int) ([]any, error) {
 	var all []any
 	for page := 1; path != ""; page++ {
 		if page > limit {
@@ -73,7 +73,7 @@ func nextPage(link string) (string, error) {
 }
 
 // graphQLData runs a query and returns its data, treating GraphQL errors as errors.
-func (p *Proxy) graphQLData(ctx context.Context, token core.Token, query string, vars map[string]any) (map[string]any, error) {
+func (p *API) graphQLData(ctx context.Context, token core.Token, query string, vars map[string]any) (map[string]any, error) {
 	resp, err := p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: token, Query: query, Variables: vars})
 	if err != nil {
 		return nil, err

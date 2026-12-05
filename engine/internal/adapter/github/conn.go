@@ -40,9 +40,10 @@ type Mirrors interface {
 type Host struct {
 	Store   *store.Store // audits end actions' writes
 	Mirrors Mirrors      // the Workspace's mirrors
-	// Reviews is review delivery over the connection's client, its Upkeep. It is
-	// built here rather than imported, since builtin/review imports api-proxy,
-	// which imports the adapters. TODO(adapter split 4): move review delivery in.
+	// Reviews is review delivery over the connection's client: its Upkeep, and
+	// (in ghapi) the built-in behind pr.review. It is passed in rather than
+	// imported because builtin/review builds on ghapi, which reads config, which
+	// imports the adapter registry. TODO: goes once ghapi stops reading config.
 	Reviews func(client API) adapter.Upkeep
 	Clock   core.Clock // nil means the system clock
 }
@@ -109,9 +110,8 @@ func secret(c adapter.Connection, role string) string {
 	return strings.TrimSpace(string(c.Secrets[role]))
 }
 
-// Client is the connection's client, for what api-proxy and pushes still call
-// directly; nil when it was opened over something else.
-// TODO(adapter split 4): goes when api-proxy routes calls to the adapter.
+// Client is the connection's client, which ghapi.Open gives the connection's API
+// and pushes; nil when it was opened over something else.
 func (c *Conn) Client() *gh.Client {
 	client, _ := c.api.(*gh.Client)
 	return client

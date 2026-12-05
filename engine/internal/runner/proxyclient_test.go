@@ -48,6 +48,7 @@ func newFakeProxy(t *testing.T) *fakeProxy {
 	writeFile(t, token, "run-token-value\n")
 	t.Setenv(core.EnvProxyURL, srv.URL+"/")
 	t.Setenv(core.EnvTokenFile, token)
+	t.Setenv(core.EnvConnection, "github")
 	// Tokens in the env must never be used.
 	t.Setenv("JINGLES_RUN_TOKEN", "env-token")
 	t.Setenv("GITHUB_TOKEN", "rw-token")

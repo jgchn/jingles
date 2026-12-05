@@ -288,7 +288,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_list_review_comments_falls_back_to_original_line` | covered | `engine/internal/builtin/review/review_test.go:TestFeedbackMatchesByPositionWithoutALine` |
 | `test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit` | covered | `engine/internal/github/client_test.go:TestRateLimitGivesUp` (anonymous with no wait allowed; no token: client_test.go:TestTokens) |
 | `test_reply_and_pr_comment` | covered | `engine/internal/scopetest/scopes_test.go:TestGrantsBindAgents` (the fixer's PR comment, at most one; replies in engine/internal/e2e/scenarios_test.go:TestMyPRLoop) |
-| `test_failed_job_logs_follow_the_redirect_without_the_token` | covered | `engine/internal/proxy/proxy_test.go:TestReads` (redirects only to declared hosts, without a token, the last 64 KiB) |
+| `test_failed_job_logs_follow_the_redirect_without_the_token` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReads` (redirects only to declared hosts, without a token, the last 64 KiB) |
 | `test_rerun_failed_jobs_only_once_per_run` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOnce` |
 | `test_request_review_posts_the_login` | covered | `engine/internal/e2e/scenarios_test.go:TestAssignerRequestsMe` (scope me-once: engine/internal/config/script_grants_test.go) |
 | `test_request_review_raises_when_github_refuses` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
@@ -457,7 +457,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_rerun_disabled_by_config` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOnce` (fixer.rerun_flaky_once off) |
 | `test_closed_pr_is_left_alone` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (PR closed)` (a closed subject's queued run is canceled: engine/runs.go start) |
 | `test_failed_or_reviewer_runs_are_untouched` | dropped | there is no fix to apply after a run; a failed run's calls are already in the audit log |
-| `test_write_ci_logs` | covered | `engine/internal/proxy/proxy_test.go:TestReads` (the fixer reads job logs through actions.logs.read, the last 64 KiB, as it needs them) |
+| `test_write_ci_logs` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReads` (the fixer reads job logs through actions.logs.read, the last 64 KiB, as it needs them) |
 | `test_commit_with_a_tool_trailer_is_not_pushed` | covered | `engine/internal/builtin/push/push_test.go:TestPushIsRefused (tool trailer)` |
 | `test_base_branch_commits_are_not_checked` | covered | `engine/internal/builtin/push/push_test.go:TestMergeOfTheBaseBranchIsPushed` (a base commit with a tool trailer is pushed) |
 | `test_commit_policy` | covered | `engine/internal/builtin/push/push_test.go:TestTrailerProblems` |
@@ -584,7 +584,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_issue_runs_read_more_of_the_watched_repos_for_free` | covered | `engine/internal/runner/ghget_test.go:TestGhGetIssueRunsReadMore` |
 | `test_searches_not_scoped_to_watched_repos_are_public` | covered | `engine/internal/runner/ghget_test.go:TestGhGetSearchesNotScopedToWatchedReposArePublic` |
 | `test_issue_runs_read_public_repos_within_a_budget` | covered | `engine/internal/scopetest/scopes_test.go:TestIssueAgentsReadByNumberAndPublicRepos` (public.read with max 30; proxy_test.go:TestReadsByNumberAndPublicReads) |
-| `test_issue_runs_never_read_private_repos` | covered | `engine/internal/proxy/proxy_test.go:TestReadsByNumberAndPublicReads` (public reads go with the public token, which sees no private repo, and never to a watched repo) |
+| `test_issue_runs_never_read_private_repos` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReadsByNumberAndPublicReads` (public reads go with the public token, which sees no private repo, and never to a watched repo) |
 | `test_pr_agents_keep_the_narrow_list` | covered | `engine/internal/runner/ghget_test.go:TestGhGetPRAgentsKeepTheNarrowList` |
 | `test_issue_runs_are_still_refused_other_shapes` | covered | `engine/internal/runner/ghget_test.go:TestGhGetIssueRunsAreStillRefusedOtherShapes` |
 
@@ -646,7 +646,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_on_finished_runs_without_the_queue_lock` | dropped | Python's launcher and poller threads could deadlock; one goroutine runs the engine's Step |
 | `test_fixer_run_gets_ci_logs_and_its_fix_applied_before_on_finished` | covered | `engine/internal/e2e/scenarios_test.go:TestMyPRLoop` (the fixer reads CI logs through actions.logs.read (proxy_test.go:TestReads) and pushes and replies during its run, so all of it lands before its end is acted on) |
 | `test_invalid_fix_json_fails_the_run_unapplied` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
-| `test_apply_crash_leaves_fix_pending_for_the_next_startup` | covered | `engine/internal/proxy/proxy_test.go:TestReconcile` (calls a crash left unknown are settled by marker at startup; a rerun gets them as Earlier: scenarios_test.go (the run context has the grant, posting mode, last head, and a crashed run's calls)) |
+| `test_apply_crash_leaves_fix_pending_for_the_next_startup` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReconcile` (calls a crash left unknown are settled by marker at startup; a rerun gets them as Earlier: scenarios_test.go (the run context has the grant, posting mode, last head, and a crashed run's calls)) |
 | `test_reviewer_run_never_reaches_apply_fix` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
 | `test_reviewer_run_gets_its_review_context` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (last_version and feedback replace review-context.json) |
 | `test_review_with_nothing_to_post_makes_no_draft` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run; an agent with nothing to say posts nothing |
@@ -734,10 +734,10 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_marker_is_per_draft` | covered | `engine/internal/proxy/proxy_test.go:TestMarkers` (a marker per call: agent, run, call, sha) |
-| `test_body_never_carries_agent_marker_text` | covered | `engine/internal/proxy/proxy_test.go:TestMarkers` (HTML comments stripped, then one marker) |
+| `test_marker_is_per_draft` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestMarkers` (a marker per call: agent, run, call, sha) |
+| `test_body_never_carries_agent_marker_text` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestMarkers` (HTML comments stripped, then one marker) |
 | `test_nested_comment_fragments_never_recombine_into_a_marker` | covered | `engine/internal/policy/policy_test.go:TestStripComments` |
-| `test_inline_comment_markers_are_stripped` | covered | `engine/internal/proxy/proxy_test.go:TestReviewDeliveryMarksEveryBody` (comments[].body too, in both modes) |
+| `test_inline_comment_markers_are_stripped` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReviewDeliveryMarksEveryBody` (comments[].body too, in both modes) |
 | `test_manual_creates_a_pending_review_and_stores_its_id` | covered | `engine/internal/builtin/review/review_test.go:TestManualCreatesMyPendingReview` |
 | `test_an_older_agent_pending_review_is_deleted_and_superseded` | covered | `engine/internal/builtin/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` |
 | `test_an_orphan_marked_pending_review_is_deleted` | covered | `engine/internal/builtin/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` (a marked pending review is the agent's, whatever made it) |
@@ -766,24 +766,24 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_context_without_github_or_reviews` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (first sight of a head with a marked review gives a baseline)` (no marked review: last_version is empty) |
 | `test_resolves_only_open_jingles_threads` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (a Jingles thread only) |
 | `test_requests_are_dropped_once_the_pr_moved` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (the head moved; reactions: TestScopeReactable) |
-| `test_manual_mode_resolves_nothing` | covered | `engine/internal/proxy/proxy_test.go:TestManualMode` (every action but a review is refused) |
+| `test_manual_mode_resolves_nothing` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestManualMode` (every action but a review is refused) |
 | `test_reacts_only_where_allowed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeReactable` |
 | `test_a_token_without_issues_write_skips_comment_reactions` | dropped | the write token covers Issues write (deploy README, section 2); a reaction GitHub refuses is a refusal the agent sees |
 | `test_acknowledges_a_request_for_another_look_once_while_held` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (PTAL gets eyes once while held)` |
 | `test_no_acknowledgment_unless_held_in_auto_mode` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (manual mode skips acks)` |
 | `test_ready_review_posts_as_the_approval` | covered | `engine/internal/e2e/scenarios_test.go:TestOthersPRApproved` (the reviewer posts APPROVE bound to its head; scope when-green: engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen) |
-| `test_resolving_the_last_open_thread_allows_the_approval` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (this run's resolves have happened before the approval's scope reads the threads) |
+| `test_resolving_the_last_open_thread_allows_the_approval` | covered | `engine/internal/adapter/github/ghapi/scope_test.go:TestScopeWhenGreen` (this run's resolves have happened before the approval's scope reads the threads) |
 | `test_anything_short_of_ready_posts_a_comment` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (a refused approval; the same review as a comment needs no scope) |
-| `test_an_unknown_mergeable_is_read_again_before_approving` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (retry_while mergeable is UNKNOWN) |
-| `test_a_mergeable_still_unknown_after_the_retries_posts_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (still UNKNOWN is no MERGEABLE: refused, and the reviewer comments) |
-| `test_a_head_moved_during_the_retries_posts_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (the head moved) |
+| `test_an_unknown_mergeable_is_read_again_before_approving` | covered | `engine/internal/adapter/github/ghapi/scope_test.go:TestScopeWhenGreen` (retry_while mergeable is UNKNOWN) |
+| `test_a_mergeable_still_unknown_after_the_retries_posts_a_comment` | covered | `engine/internal/adapter/github/ghapi/scope_test.go:TestScopeWhenGreen` (still UNKNOWN is no MERGEABLE: refused, and the reviewer comments) |
+| `test_a_head_moved_during_the_retries_posts_a_comment` | covered | `engine/internal/adapter/github/ghapi/scope_test.go:TestScopeWhenGreen` (the head moved) |
 | `test_a_conflict_isnt_read_again` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (a conflict; retry_while only on UNKNOWN) |
 | `test_an_ignored_check_doesnt_block_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (ignored checks hold nothing)` (when-green's ci fetch leaves out review.ignore_checks too (grants/core.yaml)) |
 | `test_an_open_nit_doesnt_block_the_approval` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (an open nit) |
 | `test_the_poller_never_posts_a_held_draft` | dropped | $REVIEW_OUT and review-context.json go; the reviewer reads and acts through api-proxy during its run; a review is posted when the agent sends it |
 | `test_startup_releases_a_draft_a_crash_left_held` | covered | `engine/internal/builtin/review/review_test.go:TestReconcileAfterACrashBetweenSendAndRecord` |
 | `test_one_approval_per_head` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (already approved) |
-| `test_retried_approval_of_a_moved_head_goes_up_as_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (the head moved: refused, and the reviewer comments instead) |
+| `test_retried_approval_of_a_moved_head_goes_up_as_a_comment` | covered | `engine/internal/adapter/github/ghapi/scope_test.go:TestScopeWhenGreen` (the head moved: refused, and the reviewer comments instead) |
 | `test_a_newer_head_that_isnt_ready_dismisses_our_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` |
 | `test_ready_or_closed_keeps_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (READY and CLOSED dismiss nothing: only CONTINUE and REJECT declare do: github.dismiss_stale_approvals in pr-reviewer.md) |
 | `test_someone_elses_approval_is_never_dismissed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwnApproval` (the hook dismisses only marked reviews: engine/pings.go) |

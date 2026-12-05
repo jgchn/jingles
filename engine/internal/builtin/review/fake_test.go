@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -323,8 +323,8 @@ func (e *env) deliver(t *testing.T, mode config.Mode, event, body string, commen
 	if event != "" {
 		b["event"] = event
 	}
-	req := &proxy.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Repo: repo, Number: 7, Body: b}
-	resp, err := e.d.Deliver(ctx, proxy.Delivery{Run: e.run, Mode: mode, Request: req, Marker: m})
+	req := &ghapi.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Repo: repo, Number: 7, Body: b}
+	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: mode, Request: req, Marker: m})
 	return resp, m, err
 }
 

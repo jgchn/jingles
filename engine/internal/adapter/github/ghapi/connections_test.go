@@ -1,0 +1,80 @@
+package ghapi
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
+)
+
+// A run whose subject is on github calling another connection, github-b: nothing
+// there is bound to the subject, so a read reaches only github-b's repos, and only
+// through an entry with target: repo.
+func TestCallsOffTheSubjectsConnection(t *testing.T) {
+	h := newHarness(t)
+	b := *h.cfg.Connections["github"]
+	b.Repos = []string{"other/b"}
+	h.cfg.Connections["github-b"] = &b
+	h.cfg.Agents["tester"]["github-b"] = &config.Grant{Read: []config.GrantEntry{
+		{Action: "pr.read", Target: config.TargetRepo},
+		{Action: "pr.files.read"}, // config.yaml refuses this at load; the proxy does too
+	}}
+	ghB := newFakeGitHub()
+	ghB.on("GET /repos/other/b/pulls/5", 200, map[string]any{"number": 5})
+	ghB.on("GET /repos/other/b/pulls/5/files", 200, []any{})
+	ghB.on("GET /repos/"+repo+"/pulls/42", 200, map[string]any{"number": 42})
+	d := h.deps
+	d.Conn, d.GitHub = "github-b", ghB
+	h.apis["github-b"] = New(d)
+	token, run := h.newRun("tester")
+
+	if res := h.do(token, "GET", "/github-b/repos/other/b/pulls/5", nil); res.status != 200 {
+		t.Errorf("a target: repo read in github-b's repos: %d %s", res.status, res.body)
+	}
+	for path, want := range map[string]string{
+		"/github-b/repos/" + repo + "/pulls/42": "not one of github-b's repos",
+		"/github-b/repos/other/b/pulls/5/files": "needs target: repo",
+	} {
+		if res := h.do(token, "GET", path, nil); res.status != 403 || !strings.Contains(res.refused(), want) {
+			t.Errorf("GET %s: %d %s, want a refusal saying %q", path, res.status, res.body, want)
+		}
+	}
+	if len(ghB.calls) != 1 || len(h.gh.calls) != 0 {
+		t.Errorf("forwarded %d calls to github-b and %d to github, want 1 and 0", len(ghB.calls), len(h.gh.calls))
+	}
+	es := h.audit(run.ID)
+	if len(es) != 3 || es[0].Outcome != core.AuditOK || es[1].Outcome != core.AuditRefused || es[2].Outcome != core.AuditRefused {
+		t.Errorf("audit: %+v", es)
+	}
+}
+
+// A call to a connection config.yaml lacks, or one the agent has no grant on, is
+// refused before any adapter sees it, and audited.
+func TestUnknownAndUngrantedConnections(t *testing.T) {
+	h := newHarness(t)
+	b := *h.cfg.Connections["github"]
+	h.cfg.Connections["github-b"] = &b
+	token, run := h.newRun("tester")
+	for path, want := range map[string]int{
+		"/nowhere/repos/" + repo + "/pulls/42":  404,
+		"/github-b/repos/" + repo + "/pulls/42": 403,
+		"/repos/" + repo + "/pulls/42":          404, // no connection named at all
+	} {
+		if res := h.do(token, "GET", path, nil); res.status != want {
+			t.Errorf("GET %s: %d %s, want %d", path, res.status, res.body, want)
+		}
+	}
+	if len(h.gh.calls) != 0 {
+		t.Errorf("%d calls reached GitHub", len(h.gh.calls))
+	}
+	es := h.audit(run.ID)
+	if len(es) != 3 {
+		t.Fatalf("audit: %+v", es)
+	}
+	for _, e := range es {
+		if e.Outcome != core.AuditRefused {
+			t.Errorf("audit entry %s: %s", e.Path, e.Outcome)
+		}
+	}
+}

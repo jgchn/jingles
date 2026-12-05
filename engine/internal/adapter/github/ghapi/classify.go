@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -89,11 +89,11 @@ func celParams(params map[string]string) map[string]any {
 
 // classifyREST finds the one action a REST call is: by method, path template,
 // when: over the body, and require: fields.
-func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Request, *refusal) {
+func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Request, *refusal) {
 	if r.URL.RawPath != "" {
 		return nil, deny("encoded characters are not allowed in paths")
 	}
-	ghPath := strings.TrimPrefix(r.URL.Path, core.ProxyGitHubPrefix)
+	ghPath := r.URL.Path
 	segs, err := splitPath(ghPath)
 	if err != nil {
 		return nil, deny("%v", err)
@@ -116,8 +116,8 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 	}
 	var cands []*Request
 	var elsewhere string // a repo that only an action of another run's repo matched
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
-		a := c.cfg.Actions(c.conn())[name]
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
+		a := c.cfg.Actions(c.conn)[name]
 		for i := range a.REST {
 			rt := &a.REST[i]
 			if rt.Method != r.Method {
@@ -142,10 +142,10 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
 			if a.Token == config.TokenPublic {
-				if watched(c.cfg.Repos(c.conn()), req.Repo) {
+				if watched(c.cfg.Repos(c.conn), req.Repo) {
 					continue
 				}
-			} else if req.Repo != "" && !strings.EqualFold(req.Repo, github.RefOf(c.run.Subject).Repo) {
+			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, github.RefOf(c.run.Subject).Repo) {
 				elsewhere = req.Repo
 				continue
 			}
@@ -209,7 +209,7 @@ func watched(repos []string, repo string) bool {
 
 // classifyGraphQL finds the one action a GraphQL call is: by operation and field,
 // the declared node ids' types, and when: over the normalized body.
-func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (*Request, *gqlOp, *refusal) {
+func (p *API) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (*Request, *gqlOp, *refusal) {
 	doc, err := readObject(r)
 	if err != nil {
 		return nil, nil, deny("%v", err)
@@ -238,8 +238,8 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 		}
 	}
 	var cands []*Request
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
-		a := c.cfg.Actions(c.conn())[name]
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
+		a := c.cfg.Actions(c.conn)[name]
 		for i := range a.GraphQL {
 			rt := &a.GraphQL[i]
 			if (g.mutation && rt.Mutation != g.field.Name) || (!g.mutation && rt.Query != g.field.Name) {
@@ -253,12 +253,12 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 				continue
 			}
 			req := &Request{
-				Action: name, Method: http.MethodPost, Path: core.ProxyGraphQLPath,
+				Action: name, Method: http.MethodPost, Path: graphQLPath,
 				GraphQL: true, Field: g.field.Name, Body: g.body, Nodes: nodes, Repo: repoRoot,
 			}
 			for _, v := range sortedKeys(nodes) {
 				n := nodes[v]
-				if !strings.EqualFold(n.Subject.Repo, github.RefOf(c.run.Subject).Repo) {
+				if c.own && !strings.EqualFold(n.Subject.Repo, github.RefOf(c.run.Subject).Repo) {
 					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, github.RefOf(c.run.Subject).Repo)
 				}
 				if req.Repo == "" {
@@ -300,7 +300,7 @@ func pick(cands []*Request, what string) (*Request, *refusal) {
 // routeHolds evaluates a route's when: and require:. A when: that errors (a
 // missing field, say) does not hold. Its subject is the request's target, which is
 // the run's subject unless the path names another number in the repo.
-func (p *Proxy) routeHolds(ctx context.Context, c *call, req *Request, when policy.Expr, require []string) (bool, *refusal) {
+func (p *API) routeHolds(ctx context.Context, c *call, req *Request, when policy.Expr, require []string) (bool, *refusal) {
 	for _, f := range require {
 		if v, ok := req.Body[f]; !ok || v == nil {
 			return false, nil
@@ -321,17 +321,22 @@ func (p *Proxy) routeHolds(ctx context.Context, c *call, req *Request, when poli
 // refused right away unless some grant entry may reach the whole repo; then its
 // kind is read from GitHub, so an issue comment on a PR number is still a PR
 // action. Another repo (a public read) has no subject.
-func (p *Proxy) targetSubject(ctx context.Context, c *call, repo string, number int) (map[string]any, *refusal) {
-	if !strings.EqualFold(repo, github.RefOf(c.run.Subject).Repo) && repo != "" {
+func (p *API) targetSubject(ctx context.Context, c *call, repo string, number int) (map[string]any, *refusal) {
+	switch {
+	case !c.own:
+		// No subject here: only a number in the connection's repos has one.
+		if number == 0 || !c.inRepos(repo) {
+			return nil, nil
+		}
+	case !strings.EqualFold(repo, github.RefOf(c.run.Subject).Repo) && repo != "":
 		return nil, nil
-	}
-	if number == 0 || number == github.RefOf(c.run.Subject).Number {
+	case number == 0 || number == github.RefOf(c.run.Subject).Number:
 		return c.subject, nil
 	}
 	if s, ok := c.targets[number]; ok {
 		return s, nil
 	}
-	if !c.grant.RepoWide() {
+	if !c.repoWide() {
 		return nil, deny("#%d is not this run's subject, %s", number, c.run.Subject)
 	}
 	v, err := p.getJSON(ctx, fmt.Sprintf("/repos/%s/issues/%d", repo, number))
@@ -354,7 +359,7 @@ func (p *Proxy) targetSubject(ctx context.Context, c *call, repo string, number 
 
 // resolveNodes resolves the node ids a route declares. ok is false when one is
 // missing or of another type, so the route does not match.
-func (p *Proxy) resolveNodes(ctx context.Context, c *call, decl map[string]string, body map[string]any) (map[string]*Node, bool, *refusal) {
+func (p *API) resolveNodes(ctx context.Context, c *call, decl map[string]string, body map[string]any) (map[string]*Node, bool, *refusal) {
 	nodes := map[string]*Node{}
 	for _, v := range sortedKeys(decl) {
 		id, _ := body[v].(string)
@@ -392,6 +397,6 @@ func (c *call) vars(req *Request, subject map[string]any) map[string]any {
 		policy.VarSubject: subject,
 		policy.VarRun:     runCEL(c.run),
 		policy.VarMe:      c.cfg.Owner,
-		policy.VarConfig:  c.cfg.Values(c.conn()),
+		policy.VarConfig:  c.cfg.Values(c.conn),
 	}
 }

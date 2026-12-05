@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -24,8 +24,8 @@ import (
 // checkScope runs a grant entry's scope: its fetches in order, its lets in order,
 // allow, then verify, then judge unless skip_if holds. Every error refuses, with
 // the reason saying which step failed.
-func (p *Proxy) checkScope(ctx context.Context, c *call, req *Request, name string) error {
-	s := c.cfg.Scopes(c.conn())[name]
+func (p *API) checkScope(ctx context.Context, c *call, req *Request, name string) error {
+	s := c.cfg.Scopes(c.conn)[name]
 	if s == nil {
 		return fmt.Errorf("scope %s is not defined", name)
 	}
@@ -66,7 +66,7 @@ func (p *Proxy) checkScope(ctx context.Context, c *call, req *Request, name stri
 	return nil
 }
 
-func (p *Proxy) judge(ctx context.Context, c *call, j *config.Judge, vars map[string]any) error {
+func (p *API) judge(ctx context.Context, c *call, j *config.Judge, vars map[string]any) error {
 	if !j.SkipIf.IsZero() {
 		skip, err := j.SkipIf.Bool(ctx, vars)
 		if err != nil {
@@ -115,7 +115,7 @@ var shapes = map[string]*regexp.Regexp{
 
 // verify passes the scope's inputs to its script. An input's value is the scope
 // variable of that name (a fetch or let), else the request body's field.
-func (p *Proxy) verify(ctx context.Context, c *call, s *config.Scope, vars map[string]any, req *Request) error {
+func (p *API) verify(ctx context.Context, c *call, s *config.Scope, vars map[string]any, req *Request) error {
 	env := map[string]string{}
 	for _, name := range sortedKeys(s.Inputs) {
 		var v any
@@ -153,7 +153,7 @@ func (p *Proxy) verify(ctx context.Context, c *call, s *config.Scope, vars map[s
 
 // fetch runs one fetch, re-running it while retry_while holds. A GraphQL fetch
 // retries on its first page and pages through its connections once that settles.
-func (p *Proxy) fetch(ctx context.Context, c *call, name string, f *config.Fetch, vars map[string]any) (any, error) {
+func (p *API) fetch(ctx context.Context, c *call, name string, f *config.Fetch, vars map[string]any) (any, error) {
 	var data, gv map[string]any // GraphQL: the first page, and the query's variables
 	if f.GraphQL != "" {
 		var err error
@@ -225,7 +225,7 @@ func unwrap(data map[string]any) any {
 }
 
 // fetchOnce runs a REST, audit, or snapshot fetch.
-func (p *Proxy) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars map[string]any) (any, error) {
+func (p *API) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars map[string]any) (any, error) {
 	switch {
 	case f.REST != "":
 		path, err := interpolate(ctx, strings.TrimPrefix(f.REST, "GET "), vars)
@@ -238,13 +238,15 @@ func (p *Proxy) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars ma
 		return p.getJSON(ctx, path)
 	case f.Audit != nil:
 		return p.fetchAudit(ctx, c, f.Audit, vars)
+	case f.Snapshot != "" && !c.own:
+		return nil, fmt.Errorf("the run's subject is not on %s, so it has no %s snapshot here", c.conn, f.Snapshot)
 	case f.Snapshot == config.SnapshotSubject:
 		return c.subject, nil
 	case f.Snapshot == config.SnapshotCI:
 		var ignore []string
 		if f.IgnoreChecks != "" {
 			var err error
-			if ignore, err = c.cfg.StringList(c.conn(), f.IgnoreChecks); err != nil {
+			if ignore, err = c.cfg.StringList(c.conn, f.IgnoreChecks); err != nil {
 				return nil, err
 			}
 		}
@@ -344,7 +346,7 @@ func scalarString(v any) (string, error) {
 // paginate follows each listed connection's pages up to maxPages, appending their
 // nodes into data. The connection is found by name in the query, and its pages are
 // read by setting its after: argument.
-func (p *Proxy) paginate(ctx context.Context, query string, vars, data map[string]any, conns []string) error {
+func (p *API) paginate(ctx context.Context, query string, vars, data map[string]any, conns []string) error {
 	doc, err := parser.ParseQuery(&ast.Source{Input: query})
 	if err != nil || len(doc.Operations) != 1 {
 		return fmt.Errorf("query does not parse: %v", err)
@@ -357,7 +359,7 @@ func (p *Proxy) paginate(ctx context.Context, query string, vars, data map[strin
 	return nil
 }
 
-func (p *Proxy) pageConnection(ctx context.Context, doc *ast.QueryDocument, vars, data map[string]any, name string) error {
+func (p *API) pageConnection(ctx context.Context, doc *ast.QueryDocument, vars, data map[string]any, name string) error {
 	field, path := findField(doc.Operations[0].SelectionSet, name, nil)
 	if field == nil {
 		return errors.New("no such field in the query")
@@ -444,7 +446,7 @@ func walk(v map[string]any, path []string) (map[string]any, error) {
 // fetchAudit reads the engine's audit log: the agent's successful calls of one
 // action on the run's subject, newest first, optionally only those mentioning one
 // of some logins. With latest it is the newest one, or null.
-func (p *Proxy) fetchAudit(ctx context.Context, c *call, a *config.AuditFetch, vars map[string]any) (any, error) {
+func (p *API) fetchAudit(ctx context.Context, c *call, a *config.AuditFetch, vars map[string]any) (any, error) {
 	v, err := a.Agent.Eval(ctx, vars)
 	if err != nil {
 		return nil, fmt.Errorf("agent: %v", err)

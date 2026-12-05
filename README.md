@@ -28,7 +28,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, `/healthz` |
 | `engine/cmd/jingles-agent-run`, `jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run`, `jingles-llm-proxy` | What runs in a run pod: its entrypoint, the helpers an agent calls, and the LiteLLM sidecar |
 | `engine/internal/engine` | The generic watch and run loop: triggers, holds, runs, ends, pings |
-| `engine/internal/proxy`, `engine/internal/builtin/` | api-proxy, and its two built-ins: review delivery and push |
+| `engine/internal/proxy`, `engine/internal/adapter/github/ghapi`, `engine/internal/builtin/` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
 | `engine/internal/github`, `store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`), settings, verify Jobs, `transcript.sh <run-id>` |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |

@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -20,10 +20,13 @@ const (
 // bind checks that req acts on the run's subject: the number in its path, its
 // nodes' parents, or for a path with an id and no number, what that id names.
 // No mode reaches another repo.
-func (p *Proxy) bind(ctx context.Context, c *call, req *Request, mode bindMode) *refusal {
+func (p *API) bind(ctx context.Context, c *call, req *Request, mode bindMode) *refusal {
 	subj := c.run.Subject
 	if req.Repo == "" {
 		return deny("cannot tell which repo %s acts on; declare its node ids", req.Action)
+	}
+	if !c.own {
+		return bindElsewhere(c, req, mode)
 	}
 	if !strings.EqualFold(req.Repo, github.RefOf(subj).Repo) {
 		return deny("%s acts on a repo that is not this run's repo, %s", req.Action, github.RefOf(subj).Repo)
@@ -73,7 +76,7 @@ var idRoutes = []struct{ prefix, urlField string }{
 }
 
 // resolveID reads the object a path's {id} names, to bind it to a subject.
-func (p *Proxy) resolveID(ctx context.Context, c *call, req *Request) (int, *refusal) {
+func (p *API) resolveID(ctx context.Context, c *call, req *Request) (int, *refusal) {
 	id, _ := req.Params["id"].(int64)
 	for _, r := range idRoutes {
 		if id == 0 || (req.Route != r.prefix && !strings.HasPrefix(req.Route, r.prefix+"/")) {
@@ -118,4 +121,22 @@ func onSubject(path string, number int) bool {
 		}
 	}
 	return false
+}
+
+// bindElsewhere binds a call whose run's subject is on another connection: there
+// is no subject here, so only an entry with target: repo reaches anything, and
+// only the connection's repos.
+func bindElsewhere(c *call, req *Request, mode bindMode) *refusal {
+	if mode != bindRepo {
+		return deny("%s is off the subject's connection (%s), so its grant entry must name a target", req.Action, c.run.Subject.Origin)
+	}
+	if !c.inRepos(req.Repo) {
+		return deny("%s acts on %s, which is not one of %s's repos", req.Action, req.Repo, c.conn)
+	}
+	for _, v := range sortedKeys(req.Nodes) {
+		if n := req.Nodes[v]; !c.inRepos(n.Subject.Repo) {
+			return deny("the node in %s belongs to %s, which is not one of %s's repos", v, n.Subject.Repo, c.conn)
+		}
+	}
+	return nil
 }

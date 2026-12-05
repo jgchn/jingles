@@ -47,7 +47,7 @@ func TestGhGetSendsAGetWithTheRunToken(t *testing.T) {
 			}
 			sent := p.sent()
 			if len(sent) != 1 || sent[0].Method != "GET" || len(sent[0].Body) != 0 ||
-				sent[0].RawPath != core.ProxyGitHubPrefix+"/"+strings.TrimPrefix(path, "/") ||
+				sent[0].RawPath != "/github"+"/"+strings.TrimPrefix(path, "/") ||
 				sent[0].Auth != "Bearer run-token-value" {
 				t.Errorf("sent %+v", sent)
 			}

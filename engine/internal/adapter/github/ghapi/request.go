@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"errors"
@@ -19,7 +19,7 @@ import (
 type Request struct {
 	Action  string
 	Method  string // the HTTP method; POST for GraphQL
-	Path    string // the GitHub path without its query, or core.ProxyGraphQLPath
+	Path    string // the GitHub path without its query, or /graphql
 	Route   string // the matched route's path template, for REST
 	Query   url.Values
 	GraphQL bool

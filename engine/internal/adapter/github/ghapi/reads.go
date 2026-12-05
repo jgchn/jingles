@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -34,7 +34,7 @@ func acceptHeader(c *call) http.Header {
 
 // followRedirect follows a read's redirects, only over https to hosts the action
 // declares, and without any token: the target is a signed URL.
-func (p *Proxy) followRedirect(ctx context.Context, resp *core.Response, hosts []string) (*core.Response, *refusal, error) {
+func (p *API) followRedirect(ctx context.Context, resp *core.Response, hosts []string) (*core.Response, *refusal, error) {
 	client := *p.d.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for hop := 0; resp.Status/100 == 3; hop++ {

@@ -184,6 +184,7 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		core.EnvRunContext: r.ContextFile,
 		core.EnvRunDir:     r.RunDir,
 		core.EnvProxyURL:   r.ProxyURL,
+		core.EnvConnection: os.Getenv(core.EnvConnection),
 		core.EnvSandboxURL: r.SandboxURL,
 		core.EnvTokenFile:  r.TokenFile,
 		EnvCheckout:        string(a.Checkout),

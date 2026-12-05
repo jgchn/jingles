@@ -32,6 +32,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -138,24 +139,6 @@ func serve(ctx context.Context, o options) error {
 			}
 			return adp, c, nil
 		},
-		Open: func(ctx context.Context, adp string, c adapter.Connection) (any, error) {
-			if adp == ghadapter.Name {
-				return ghadapter.Open(ctx, c, ghHost)
-			}
-			return adapter.Open(ctx, adp, c)
-		},
-	}
-
-	// TODO(adapter split 4): api-proxy and pushes still call the github
-	// connection's client directly, through its handle.
-	h, err := conns.Handle(ctx, config.ConnGitHub)
-	if err != nil {
-		return err
-	}
-	gh := h.(*ghadapter.Conn).Client()
-	pushToken, err := connectionSecrets(config.ConnectionSecretsDir, first, config.ConnGitHub)
-	if err != nil {
-		return err
 	}
 
 	kube := o.kube
@@ -177,13 +160,36 @@ func serve(ctx context.Context, o options) error {
 	}
 	launcher := &k8s.Launcher{Client: kube, Namespace: ns, Config: cfg}
 	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
-	reviews := reviewDelivery(gh, st, sendAlert, clock, log)
-	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: strings.TrimSpace(string(pushToken["write"])), BranchPattern: issueBranch}
-	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &proxy.StoredSnapshots{Store: st, GitHub: gh, Config: cfg},
-		Reviews: reviews, Pusher: pusher, Judge: llm.Judge{Client: llmClient},
+	// A github connection opens with its API (the GitHub half of api-proxy) over
+	// the same client as its Source.
+	apiDeps := ghapi.Deps{
+		Store: st, Judge: llm.Judge{Client: llmClient},
 		Verifier: &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+	}
+	// TODO(adapter split 4b): the push built-in moves into the GitHub adapter.
+	pusher := func(client *github.Client, token string) ghapi.Pusher {
+		return &push.Pusher{Store: st, GitHub: client, Mirrors: mirrors, Token: token, BranchPattern: issueBranch}
+	}
+	conns.Open = func(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+		if adp == ghadapter.Name {
+			return ghapi.Open(ctx, c, ghHost, apiDeps, pusher)
+		}
+		return adapter.Open(ctx, adp, c)
+	}
+	px := proxy.New(proxy.Deps{
+		Store: st, Config: cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			h, err := conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			api, ok := h.(adapter.API)
+			if !ok {
+				return nil, fmt.Errorf("connection %s takes no calls", conn)
+			}
+			return api, nil
+		},
 	})
 	eng := engine.New(engine.Deps{
 		Store: st, Sources: conns, Launcher: launcher, Agents: sets, Config: cfg,
@@ -355,8 +361,7 @@ func readSecret(dir string) ([]byte, error) {
 }
 
 // reviewDelivery is review delivery over a github connection's client: the
-// GitHub adapter's Upkeep, and api-proxy's for posting reviews.
-// TODO(adapter split 4): moves into the GitHub adapter.
+// GitHub adapter's Upkeep, and its API's built-in for posting reviews.
 func reviewDelivery(api ghadapter.API, st *store.Store, alert func(kind, text string), clock core.Clock, log *slog.Logger) *review.Delivery {
 	client, _ := api.(*github.Client)
 	return &review.Delivery{Store: st, GitHub: client, Alert: alert, Clock: clock, Log: log}

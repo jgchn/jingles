@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"bytes"
@@ -18,10 +18,12 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
+	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -42,8 +44,8 @@ func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	var root *yaml.Node
 	for _, f := range []string{
-		"../config/testdata/base.yaml", "../config/testdata/doc-grants.yaml",
-		"../config/testdata/doc-actions-scopes.yaml", "../config/testdata/doc-verify-consented.yaml",
+		"../../../config/testdata/base.yaml", "../../../config/testdata/doc-grants.yaml",
+		"../../../config/testdata/doc-actions-scopes.yaml", "../../../config/testdata/doc-verify-consented.yaml",
 		"testdata/extra.yaml",
 	} {
 		b, err := os.ReadFile(filepath.FromSlash(f))
@@ -269,7 +271,10 @@ type harness struct {
 	verify  *fakeVerifier
 	clock   *core.FakeClock
 	http    roundTrip
-	p       *Proxy
+	deps    Deps
+	pdeps   proxy.Deps
+	apis    map[string]*API // by connection
+	p       *proxy.Proxy
 }
 
 func newHarness(t *testing.T) *harness {
@@ -294,8 +299,8 @@ func newHarness(t *testing.T) *harness {
 		reviews: &fakeReviews{}, pusher: &fakePusher{}, judge: &fakeJudge{answer: true},
 		verify: &fakeVerifier{answer: true}, clock: core.NewFakeClock(t0),
 	}
-	h.p = New(Deps{
-		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+	h.deps = Deps{
+		Conn: "github", Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
 		Judge: h.judge, Verifier: h.verify,
 		Config: func() *config.Config { return h.cfg },
 		AgentSets: func(name string) (*agentfile.Set, error) {
@@ -312,7 +317,18 @@ func newHarness(t *testing.T) *harness {
 			return h.http(r)
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
-	})
+	}
+	h.apis = map[string]*API{"github": New(h.deps)}
+	h.pdeps = proxy.Deps{
+		Store: st, Config: h.deps.Config, AgentSets: h.deps.AgentSets, Clock: h.clock,
+		API: func(_ context.Context, conn string) (adapter.API, error) {
+			if a := h.apis[conn]; a != nil {
+				return a, nil
+			}
+			return nil, fmt.Errorf("no connection %s", conn)
+		},
+	}
+	h.p = proxy.New(h.pdeps)
 	return h
 }
 
@@ -329,7 +345,7 @@ func (h *harness) newRun(agent string) (string, *core.Run) {
 	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
 	r := &core.Run{
 		Agent: agent, Subject: s.Key(), Trigger: "new_code", Version: s.Version(),
-		Status: core.RunRunning, AgentsConfigMap: "jingles-agents-abc", TokenHash: HashToken(token),
+		Status: core.RunRunning, AgentsConfigMap: "jingles-agents-abc", TokenHash: core.HashToken(token),
 		CreatedAt: t0,
 	}
 	if err := h.st.CreateRun(context.Background(), r); err != nil {
@@ -376,7 +392,7 @@ func (h *harness) do(token, method, path string, body any) result {
 
 func (h *harness) gql(token, query string, vars map[string]any) result {
 	h.t.Helper()
-	return h.do(token, "POST", core.ProxyGraphQLPath, map[string]any{"query": query, "variables": vars})
+	return h.do(token, "POST", "/github/graphql", map[string]any{"query": query, "variables": vars})
 }
 
 // audit is the run's audit log.

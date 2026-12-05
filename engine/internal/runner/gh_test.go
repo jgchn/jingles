@@ -50,7 +50,7 @@ func TestGhGraphQL(t *testing.T) {
 	p := newFakeProxy(t)
 	r := runMain(ghMain, "graphql", "--query", "@"+query, "-f", "id=PRRT_1", "-F", "n=7", "-F", "draft=false", "-F", "x=null", "-F", "s=word")
 	sent := p.sent()
-	if r.code != 0 || len(sent) != 1 || sent[0].Method != "POST" || sent[0].RawPath != core.ProxyGraphQLPath {
+	if r.code != 0 || len(sent) != 1 || sent[0].Method != "POST" || sent[0].RawPath != "/github/graphql" {
 		t.Fatalf("%+v %+v", r, sent)
 	}
 	var body struct {
@@ -188,6 +188,22 @@ func TestGhReadsOnlyRunFiles(t *testing.T) {
 	} {
 		if _, err := ParseGhArgs(args, strings.NewReader("")); err != nil {
 			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+// A call goes to the run's own connection unless --connection names another.
+func TestGhConnection(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		uri  string
+	}{
+		{[]string{"api", "GET", "/repos/" + testRepo + "/pulls/7"}, "/github/repos/" + testRepo + "/pulls/7"},
+		{[]string{"--connection", "github-jgchn", "graphql", "--query", "{ viewer { login } }"}, "/github-jgchn/graphql"},
+	} {
+		p := newFakeProxy(t)
+		if r := runMain(ghMain, tc.args...); r.code != 0 || len(p.sent()) != 1 || p.sent()[0].RawPath != tc.uri {
+			t.Errorf("%v: %+v %+v", tc.args, r, p.sent())
 		}
 	}
 }

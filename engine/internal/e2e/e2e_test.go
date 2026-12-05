@@ -29,6 +29,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -210,11 +211,35 @@ func newWorld(t *testing.T) *world {
 			}
 			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(r.Subject).Number) + `$`)
 		}}
+	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
+	conns := &adapter.Connections{
+		Connection: func(name string) (string, adapter.Connection, error) {
+			adp, c, _ := w.cfg.AdapterConnection(name)
+			return adp, c, nil
+		},
+		// The connection works through the test's client, which has the fake's
+		// tokens, and shares it with its API as jingles-controller does.
+		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			conn, err := ghadapter.New(c, gh, host)
+			if err != nil {
+				return nil, err
+			}
+			return ghapi.NewConn(conn, ghapi.Deps{
+				Conn: c.Name, Store: st, GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Store: st, GitHub: gh, Config: conf},
+				Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf, AgentSets: agentSets,
+				Clock: w.clock, Log: log,
+			}), nil
+		},
+	}
 	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &proxy.StoredSnapshots{Store: st, GitHub: gh, Config: conf},
-		Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf,
-		AgentSets: func(string) (*agentfile.Set, error) { return w.set, nil },
-		Clock:     w.clock, Log: log,
+		Store: st, Config: conf, AgentSets: agentSets, Clock: w.clock, Log: log,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			h, err := conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			return h.(adapter.API), nil
+		},
 	})
 	proxySrv := httptest.NewServer(px)
 	t.Cleanup(proxySrv.Close)
@@ -222,18 +247,8 @@ func newWorld(t *testing.T) *world {
 	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
 	w.eng = engine.New(engine.Deps{
 		Store: st, Launcher: w.l, Agents: sets{w}, Config: conf,
-		Sources: &adapter.Connections{
-			Connection: func(name string) (string, adapter.Connection, error) {
-				adp, c, _ := w.cfg.AdapterConnection(name)
-				return adp, c, nil
-			},
-			// The connection works through the test's client, which has the fake's
-			// tokens, and shares it with api-proxy as jingles-controller does.
-			Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
-				return ghadapter.New(c, gh, host)
-			},
-		},
-		Gate: fakeLLM{}, ReconcileProxy: px.Reconcile,
+		Sources: conns,
+		Gate:    fakeLLM{}, ReconcileProxy: px.Reconcile,
 		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
 	})
 	if err := w.eng.Start(w.ctx); err != nil {

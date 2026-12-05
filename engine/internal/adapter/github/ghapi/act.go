@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 )
 
 // serveGitHub handles a REST or GraphQL call: classify it, then read or act.
-func (p *Proxy) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, graphql bool) {
+func (p *API) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, graphql bool) {
 	if ref := p.prepare(ctx, c); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
@@ -33,7 +33,7 @@ func (p *Proxy) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	c.entry.Action = req.Action
 	c.entry.Summary = summary(req)
-	a := c.cfg.Actions(c.conn())[req.Action]
+	a := c.cfg.Actions(c.conn)[req.Action]
 	switch {
 	case a.Builtin == config.BuiltinPush || a.Builtin == config.BuiltinCreateRef:
 		p.refuse(ctx, w, c, deny("%s is a push; ask for it at %s", req.Action, core.ProxyPushPath))
@@ -52,17 +52,17 @@ func summary(req *Request) string {
 }
 
 // authorize runs the checks every write passes, in order: granted, posting mode,
-// subject binding, approval binding, count, and scope. The caller holds the run's
-// lock, so the count cannot be raced.
-func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.Action) *refusal {
-	e := c.grant.ActEntry(req.Action)
+// subject binding, approval binding, count, and scope. The count holds the run's
+// lock until the call ends, so it cannot be raced.
+func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Action) *refusal {
+	e := c.actEntry(req.Action)
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
 	}
 	// Posting modes are per PR (by author, per connection): Python enqueued the issue
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(c.conn(), author) == config.ModeManual &&
+	if c.own && c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(c.conn, author) == config.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
@@ -72,6 +72,9 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	}
 	if ref := p.bind(ctx, c, req, mode); ref != nil {
 		return ref
+	}
+	if req.Event() == "APPROVE" && !c.own {
+		return deny("an approval is bound to the run's subject, which is not on %s", c.conn)
 	}
 	if req.Event() == "APPROVE" {
 		// GitHub binds an approval to commit_id, so a push between this check and
@@ -85,12 +88,8 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 			return notNow("the head moved to %s since this run started at %s", c.snap.Version(), c.run.Version)
 		}
 	}
-	used, err := p.used(ctx, c.run.ID, req.Action)
-	if err != nil {
-		return deny("cannot count this run's calls: %v", err)
-	}
-	if limit := c.cfg.CallLimit(*e); used >= limit {
-		return deny("%s may succeed %d times per run, and has", req.Action, limit)
+	if err := c.log.Count(ctx); err != nil {
+		return deny("%v", err)
 	}
 	if e.Scope != "" {
 		if err := p.checkScope(ctx, c, req, e.Scope); err != nil {
@@ -100,27 +99,9 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	return nil
 }
 
-// used counts the run's calls of an action that went through or may have; the
-// audit log is the count, so a restart does not reset it.
-func (p *Proxy) used(ctx context.Context, runID int64, action string) (int, error) {
-	entries, err := p.d.Store.RunAudit(ctx, runID)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, e := range entries {
-		if e.Action == action && (e.Outcome == core.AuditOK || e.Outcome == core.AuditPending || e.Outcome == core.AuditUnknown) {
-			n++
-		}
-	}
-	return n, nil
-}
-
 // act carries out a write: idempotency, the pending audit entry, markers, then
 // GitHub or the review built-in.
-func (p *Proxy) act(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
-	unlock := p.lockRun(c.run.ID)
-	defer unlock()
+func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
 	if ref := p.authorize(ctx, c, req, a); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
@@ -161,7 +142,7 @@ func (p *Proxy) act(ctx context.Context, w http.ResponseWriter, c *call, req *Re
 		}
 		// The marker is on record before anything is sent, so an unknown outcome
 		// can always be settled by looking for it.
-		if err := p.d.Store.SettleAudit(ctx, &c.entry); err != nil {
+		if err := c.log.Update(ctx); err != nil {
 			p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusInternalServerError, reason: "cannot record the call"})
 			return
 		}
@@ -188,10 +169,10 @@ func (p *Proxy) act(ctx context.Context, w http.ResponseWriter, c *call, req *Re
 }
 
 // begin appends the pending entry, whose seq numbers the marker.
-func (p *Proxy) begin(ctx context.Context, w http.ResponseWriter, c *call) (policy.Marker, bool) {
-	if err := p.pending(ctx, c); err != nil {
-		p.d.Log.Error("api-proxy: audit", "run", c.run.ID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, core.Refusal{Refused: "cannot record the call", Action: c.entry.Action})
+func (p *API) begin(ctx context.Context, w http.ResponseWriter, c *call) (policy.Marker, bool) {
+	if err := c.log.Pending(ctx); err != nil {
+		// Nothing was sent, so the core may record it as failed if it can.
+		p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusInternalServerError, reason: "cannot record the call"})
 		return policy.Marker{}, false
 	}
 	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.Version}, true
@@ -227,13 +208,14 @@ func outcome(resp *core.Response, err error, graphql bool) (core.AuditOutcome, s
 // settle records what became of a forwarded write and answers the agent with
 // GitHub's response. A post whose outcome is unknown is looked for by its marker
 // first: found means it landed, and the agent gets what was created.
-func (p *Proxy) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *core.Response, err error, posts, graphql bool) {
+func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *core.Response, err error, posts, graphql bool) {
 	c.entry.Outcome, c.entry.Reason = outcome(resp, err, graphql)
 	if resp != nil {
 		c.entry.Status = resp.Status
 		c.entry.ResponseID, c.entry.ResponseURL = created(resp.Body)
 	}
-	if c.entry.Outcome == core.AuditUnknown && posts && c.entry.Marker != "" {
+	// Off the subject's connection there is no subject to look for it on.
+	if c.entry.Outcome == core.AuditUnknown && posts && c.entry.Marker != "" && c.own {
 		found, ferr := p.findMarker(ctx, c.run, c.cfg.Owner, c.entry.Marker)
 		switch {
 		case ferr != nil:
@@ -241,21 +223,19 @@ func (p *Proxy) settle(ctx context.Context, w http.ResponseWriter, c *call, resp
 		case found != nil:
 			c.entry.Outcome, c.entry.Reason = core.AuditOK, "landed despite: "+c.entry.Reason
 			c.entry.ResponseID, c.entry.ResponseURL = itemID(found)
-			p.record(ctx, c)
 			b, _ := json.Marshal(found)
-			writeResponse(w, &core.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
+			writeResponse(w, c, &core.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
 			return
 		case onSubject(c.entry.Path, github.RefOf(c.run.Subject).Number):
 			c.entry.Outcome = core.AuditFailed
 			c.entry.Reason += "; its marker is not on the subject, so it did not land"
 		}
 	}
-	p.record(ctx, c)
 	if resp == nil {
 		writeJSON(w, http.StatusBadGateway, core.Refusal{Refused: c.entry.Reason, Action: c.entry.Action})
 		return
 	}
-	writeResponse(w, resp)
+	writeResponse(w, c, resp)
 }
 
 // created reads the id and html_url of what a REST create returned.
@@ -281,13 +261,13 @@ func itemID(m map[string]any) (string, string) {
 }
 
 // deliver hands a review to the review-delivery built-in.
-func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *Request, m policy.Marker) {
+func (p *API) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *Request, m policy.Marker) {
 	if p.d.Reviews == nil {
 		p.fail(ctx, w, c, core.AuditFailed, &refusal{status: http.StatusBadGateway, reason: "review delivery is not running"})
 		return
 	}
 	author, _ := c.subject["author"].(string)
-	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.cfg.PostingMode(c.conn(), author), Request: req, Marker: m})
+	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.cfg.PostingMode(c.conn, author), Request: req, Marker: m})
 	if err != nil {
 		ref, refused := fromBuiltin(err)
 		out := core.AuditFailed
@@ -300,17 +280,18 @@ func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req
 	c.entry.Outcome, c.entry.Reason = outcome(resp, nil, false)
 	c.entry.Status = resp.Status
 	c.entry.ResponseID, c.entry.ResponseURL = created(resp.Body)
-	p.record(ctx, c)
-	writeResponse(w, resp)
+	writeResponse(w, c, resp)
 }
 
 // read forwards a read with the read token, or a public read with the public one.
 // A read is bound to the run's subject unless its grant entry has target: repo; a
 // public read to a repo outside the watched ones; a GraphQL repository read to a
 // watched repo. Only a REST read whose entry has target: repo may name no repo
-// (/user/teams, say). A read entry's max counts as an act: entry's does.
-func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
-	e := c.grant.ReadEntry(req.Action)
+// (/user/teams, say). Off the subject's connection a read needs target: repo, and
+// reaches only the connection's repos. A read entry's max counts as an act:
+// entry's does.
+func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
+	e := c.readEntry(req.Action)
 	if e == nil {
 		p.refuse(ctx, w, c, deny("%s is not granted to %s", req.Action, c.run.Agent))
 		return
@@ -318,17 +299,23 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 	token := core.TokenRead
 	var ref *refusal
 	switch {
+	case !c.own:
+		if e.Target != config.TargetRepo {
+			ref = deny("%s is off the subject's connection, so its grant entry needs target: repo", req.Action)
+		} else {
+			ref = p.bind(ctx, c, req, bindRepo)
+		}
 	case req.Repo == "":
 		if req.GraphQL || e.Target != config.TargetRepo {
 			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
 		}
 	case a.Token == config.TokenPublic:
 		token = core.TokenPublic
-		if watched(c.cfg.Repos(c.conn()), req.Repo) {
+		if watched(c.cfg.Repos(c.conn), req.Repo) {
 			ref = deny("%s reads only repos outside the watched ones", req.Action)
 		}
 	case req.GraphQL && req.Field == "repository":
-		if !watched(c.cfg.Repos(c.conn()), req.Repo) {
+		if !watched(c.cfg.Repos(c.conn), req.Repo) {
 			ref = deny("%s reads only the watched repos", req.Action)
 		}
 	case e.Target == config.TargetRepo:
@@ -340,18 +327,9 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 		p.refuse(ctx, w, c, ref)
 		return
 	}
-	if e.Max > 0 {
-		unlock := p.lockRun(c.run.ID)
-		defer unlock()
-		used, err := p.used(ctx, c.run.ID, req.Action)
-		if err != nil {
-			p.refuse(ctx, w, c, deny("cannot count this run's calls: %v", err))
-			return
-		}
-		if used >= e.Max {
-			p.refuse(ctx, w, c, deny("%s may succeed %d times per run, and has", req.Action, e.Max))
-			return
-		}
+	if err := c.log.Count(ctx); err != nil {
+		p.refuse(ctx, w, c, deny("%v", err))
+		return
 	}
 	if _, ok := p.begin(ctx, w, c); !ok {
 		return
@@ -382,10 +360,9 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 	if resp != nil {
 		c.entry.Status = resp.Status
 	}
-	p.record(ctx, c)
 	if resp == nil {
 		writeJSON(w, http.StatusBadGateway, core.Refusal{Refused: c.entry.Reason, Action: c.entry.Action})
 		return
 	}
-	writeResponse(w, resp)
+	writeResponse(w, c, resp)
 }

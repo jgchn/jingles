@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
-var _ proxy.Judge = Judge{}
+var _ ghapi.Judge = Judge{}
 
 type call struct {
 	auth, version string

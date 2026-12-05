@@ -25,17 +25,17 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/mirror"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // MaxBundleBytes caps the bundle a run may hand over.
 const MaxBundleBytes = 100 << 20
 
-// Pusher implements proxy.Pusher.
+// Pusher implements ghapi.Pusher.
 type Pusher struct {
 	Store *store.Store // the run's audit: what it pushed before
 	// GitHub reads the PR and repo with the read token.
@@ -49,9 +49,9 @@ type Pusher struct {
 	BranchPattern func(run *core.Run) *regexp.Regexp
 }
 
-var _ proxy.Pusher = (*Pusher)(nil)
+var _ ghapi.Pusher = (*Pusher)(nil)
 
-// Push checks the run's bundle and pushes it. Refusals are *proxy.RefusalError:
+// Push checks the run's bundle and pushes it. Refusals are *ghapi.RefusalError:
 // 409 when GitHub moved under the run, 403 for everything the run did wrong.
 func (p *Pusher) Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
 	if !core.ValidRepo(github.RefOf(run.Subject).Repo) {
@@ -300,9 +300,9 @@ func short(sha string) string {
 }
 
 func deny(format string, args ...any) error {
-	return &proxy.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf(format, args...)}
+	return &ghapi.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf(format, args...)}
 }
 
 func notNow(format string, args ...any) error {
-	return &proxy.RefusalError{Status: http.StatusConflict, Reason: fmt.Sprintf(format, args...)}
+	return &ghapi.RefusalError{Status: http.StatusConflict, Reason: fmt.Sprintf(format, args...)}
 }

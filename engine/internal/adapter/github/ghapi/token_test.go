@@ -1,4 +1,4 @@
-package proxy
+package ghapi
 
 import (
 	"net/http/httptest"
@@ -28,7 +28,7 @@ func TestRunTokenNeverPassesOn(t *testing.T) {
 		{"in a query", "GET", "/github/repos/" + repo + "/pulls/42?x=" + token, nil, ""},
 		{"in a path", "GET", "/github/repos/" + repo + "/contents/" + token, nil, ""},
 		{"in a header", "GET", "/github/repos/" + repo + "/pulls/42", nil, token},
-		{"in a GraphQL variable", "POST", core.ProxyGraphQLPath,
+		{"in a GraphQL variable", "POST", "/github/graphql",
 			map[string]any{"query": `mutation($id: ID!, $b: String!) { addReaction(input: {subjectId: $id, content: $b}) { clientMutationId } }`,
 				"variables": map[string]any{"id": "IC_1", "b": token}}, ""},
 	}
@@ -64,9 +64,9 @@ func TestRefusalsQuoteNoAgentValues(t *testing.T) {
 		token, method, path string
 		body                any
 	}{
-		{token, "POST", core.ProxyGraphQLPath, map[string]any{"query": `mutation($id: ID!) { addReaction(input: {subjectId: $id, content: EYES}) { clientMutationId } }`, "variables": map[string]any{"id": secret}}},
-		{token, "POST", core.ProxyGraphQLPath, map[string]any{"query": secret + " {"}},
-		{token, "POST", core.ProxyGraphQLPath, map[string]any{"query": `{ x }`, secret: 1}},
+		{token, "POST", "/github/graphql", map[string]any{"query": `mutation($id: ID!) { addReaction(input: {subjectId: $id, content: EYES}) { clientMutationId } }`, "variables": map[string]any{"id": secret}}},
+		{token, "POST", "/github/graphql", map[string]any{"query": secret + " {"}},
+		{token, "POST", "/github/graphql", map[string]any{"query": `{ x }`, secret: 1}},
 		{token, "GET", "/github/repos/" + repo + "/pulls/42?a=1&a=" + secret, nil},
 		{token, "POST", "/github" + issueComments, "{" + secret},
 		{token, "POST", core.ProxyPushPath, map[string]any{secret: 1}},
