@@ -82,7 +82,24 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
 		policy.VarLastHead: st.LastHead, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
+		policy.VarEnds: e.ends(ctx, st.Subject),
 	}
+}
+
+// ends is each agent's newest successful run on the subject, as {end, head}.
+func (e *Engine) ends(ctx context.Context, key core.SubjectKey) map[string]any {
+	out := map[string]any{}
+	runs, err := e.d.Store.SubjectRuns(ctx, key, "", 50)
+	if err != nil {
+		e.d.Log.Warn("reading runs for ends", "subject", key, "err", err)
+		return out
+	}
+	for _, r := range runs {
+		if _, seen := out[r.Agent]; !seen && r.Status == core.RunSucceeded {
+			out[r.Agent] = map[string]any{"end": r.EndState, "head": r.HeadSHA}
+		}
+	}
+	return out
 }
 
 // lastEnd is the end state of the agent's newest successful run on the subject,

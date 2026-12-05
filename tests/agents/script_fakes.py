@@ -69,6 +69,9 @@ class FakeProxy:
     state: dict[str, dict[str, Any]] = field(default_factory=dict)  # head -> value
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)  # keyed records, across PRs
     request_error: tuple[int, dict[str, Any]] | None = None
+    request_errors: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)  # by login
+    issues: dict[int, dict[str, Any]] = field(default_factory=dict)
+    marked_ready: list[dict[str, Any]] = field(default_factory=list)
     approve_error: tuple[int, dict[str, Any]] | None = None
     heads: list[str] = field(default_factory=list)  # PR heads to answer in turn, if set
     calls: list[str] = field(default_factory=list)
@@ -100,6 +103,9 @@ class FakeProxy:
                 return 422, {"message": "No commit found"}, {}
             login = self.commit_logins.get(m[1], "")  # "": GitHub links it to no account
             return 200, {"sha": m[1], "author": {"login": login} if login else None}, {}
+        if method == "GET" and (m := re.match(rf"^/repos/{repo}/issues/(\d+)$", gh)):
+            issue = self.issues.get(int(m[1]))
+            return (200, issue, {}) if issue else (404, {"message": "Not Found"}, {})
         if method == "GET" and gh == "/search/issues":
             assert query["q"] == f"repo:{REPO} is:pr reviewed-by:{OWNER}", query
             items = [{"number": n} for n in self.reviewed]
@@ -123,6 +129,8 @@ class FakeProxy:
         ):
             if self.request_error:
                 return self.request_error[0], self.request_error[1], {}
+            if err := self.request_errors.get(body["reviewers"][0]):
+                return err[0], err[1], {}
             self.review_requests.append({"number": int(m[1]), **body})
             return 201, {"number": int(m[1])}, {}
         if method == "POST" and (m := re.match(rf"^/repos/{repo}/actions/runs/(\d+)/approve$", gh)):
@@ -159,6 +167,13 @@ class FakeProxy:
     def _graphql(self, body: dict[str, Any]):
         v = body["variables"]
         self.graphql_vars.append(v)
+        if "markPullRequestReadyForReview" in body["query"]:
+            self.marked_ready.append(v)
+            return (
+                200,
+                {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}},
+                {},
+            )
         assert "repository(owner: $owner, name: $name)" in body["query"]
         item = self.discussions.get((f"{v['owner']}/{v['name']}", v["number"]))
         doc: dict[str, Any] = {"data": {"repository": {"issueOrPullRequest": item}}}
@@ -357,6 +372,8 @@ class Run:
     llm: FakeLLM = field(default_factory=FakeLLM)
     number: int = 7
     posting: str = "auto"
+    head_sha: str = ""
+    snapshot: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.mirror = Mirror(self.tmp / "mirror")
@@ -375,6 +392,8 @@ class Run:
             "trigger": "first_sight",
             "posting": self.posting,
             "config": self.settings,
+            "head_sha": self.head_sha,
+            "snapshot": self.snapshot,
         }
         (self.tmp / "run-context.json").write_text(json.dumps(ctx))
         token = self.tmp / "token"

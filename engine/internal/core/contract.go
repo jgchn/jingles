@@ -96,6 +96,9 @@ type RunContext struct {
 	// actions, or scopes), with every default filled in and durations in seconds,
 	// so a script reads its settings here rather than parsing config.yaml.
 	Config map[string]any `json:"config,omitempty"`
+	// Snapshot is the subject as the agent's triggers saw it when the run started
+	// (its CI with the agent's ignore_checks left out).
+	Snapshot map[string]any `json:"snapshot,omitempty"`
 	// Earlier lists the audit entries of an earlier run on this head that a crash cut
 	// short, so a rerun knows what is already done.
 	Earlier []AuditEntry `json:"earlier,omitempty"`

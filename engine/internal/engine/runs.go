@@ -366,7 +366,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 	rc := core.RunContext{
 		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Kind, Trigger: r.Trigger, HeadSHA: r.HeadSHA,
 		Grant: RenderGrant(cfg, a.Name), Posting: string(cfg.PostingMode(author(snap))),
-		Config: cfg.JSONValues(),
+		Config: cfg.JSONValues(), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
 	}
 	if st != nil {
 		rc.LastHead = st.LastHead

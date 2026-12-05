@@ -10,7 +10,10 @@ watch:
   every: 1m
   ignore_checks: review.ignore_checks
 triggers:
-  new_code: old.head != new.head || old.state != new.state || old.draft != new.draft
+  # pr-handoff's undraft of a head I found READY is not new code.
+  new_code: >
+    old.head != new.head || old.state != new.state ||
+    (old.draft != new.draft && !("pr-handoff" in ends && ends["pr-handoff"].head == new.head))
   # The first request of my review waits for green CI like new code; a re-request
   # is answered now.
   first_request: '!old.requested_ever && new.requested_ever'
@@ -34,7 +37,7 @@ hold:
 result_line: VERDICT
 ends:
   CONTINUE: { next: pr-fixer, if: subject.author == me }
-  READY: { ping: ready, if: subject.author == me }
+  READY: { ping: ready, if: subject.author == me }   # a draft gets none
   REJECT: { ping: rejected, if: subject.author == me }
   CLOSED: {}
 ---

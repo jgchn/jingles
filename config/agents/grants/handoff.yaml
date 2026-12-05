@@ -1,0 +1,50 @@
+# The grant, action, and scopes of pr-handoff (config/agents/handoff.py), which hands
+# the issue implementer's draft PR to people after a READY self-review, as today's
+# handoff.py does. pr.review.request is defined in assigner-ci-approver.yaml.
+
+agents:
+  pr-handoff:
+    # My PRs from the implementer's branches in the repo itself.
+    subjects: >
+      subject.author.lowerAscii() == me.lowerAscii() && subject.head_repo == subject.repo &&
+      subject.head_ref.matches('^jingles/issue-[1-9][0-9]*$')
+    read:
+      - pr.read
+      - pr.reviews.read                 # the PR as assigner.py reads it
+      - pr.comments.read
+      - issue.timeline.read
+      - commits.read                    # the login behind a commit email
+      - issue.read: { target: repo }    # the issue's author, a candidate of last resort
+    act:
+      - pr.ready: { scope: implementer-draft, max: 1 }
+      - pr.review.request: { scope: handoff-reviewer, max: 10 }
+
+actions:
+  pr.ready:
+    graphql:
+      - { mutation: markPullRequestReadyForReview, node: { pullRequestId: PullRequest } }
+
+scopes:
+  # handoff.is_jingles_draft: an open draft of mine from its jingles/issue-<n>
+  # branch whose body carries the implementer's marker.
+  implementer-draft:
+    fetch:
+      pr:
+        rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
+    allow: >
+      pr.state == "open" && pr.draft && pr.user.login.lowerAscii() == me.lowerAscii() &&
+      pr.head.repo != null && pr.head.repo.full_name == subject.repo &&
+      pr.head.ref.matches('^jingles/issue-[1-9][0-9]*$') && pr.body.contains("<!-- issue-implementer")
+
+  # handoff.hand_off's requests: one person at a time, never me or a bot, on my open
+  # PR from the implementer's branch.
+  handoff-reviewer:
+    fetch:
+      pr:
+        rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
+    allow: >
+      request.body.all(k, k == "reviewers") && request.body.reviewers.size() == 1 &&
+      request.body.reviewers[0].lowerAscii() != me.lowerAscii() &&
+      !request.body.reviewers[0].endsWith("[bot]") &&
+      pr.state == "open" && pr.user.login.lowerAscii() == me.lowerAscii() &&
+      pr.head.ref.matches('^jingles/issue-[1-9][0-9]*$')

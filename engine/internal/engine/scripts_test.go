@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Scenarios for what the shipped script agents' files declare.
@@ -26,6 +28,38 @@ func TestShippedScriptAgents(t *testing.T) {
 		h.cfg = cfg
 		h.step()
 		h.wantRuns(1, "assigner/first_sight/running/a")
+	})
+
+	// tests/test_handoff.py: a READY self-review of the implementer's draft, with
+	// green CI and no conflict, hands it to people, in place of the ready ping, and
+	// the undraft that follows is no new review.
+	t.Run("a READY of the implementer's draft hands it off", func(t *testing.T) {
+		h := newHarness(t)
+		draft := func(opts ...prOpt) *core.PR {
+			return pr(5, append([]prOpt{mine, checks(green), func(p *core.PR) {
+				p.Draft, p.HeadRef, p.HeadRepo = true, "jingles/issue-4", repo
+			}}, opts...)...)
+		}
+		h.gh.set(draft())
+		h.step()
+		h.finish(5, "READY", "clean")
+		h.step() // the ready ping of a draft goes; pr-handoff starts
+		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/running/a")
+		h.finish(5, "READY_FOR_REVIEW", "Marked the draft PR ready for review and requested @erin.")
+		h.gh.set(draft(func(p *core.PR) { p.Draft = false }))
+		h.step()
+		h.step()
+		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/succeeded/a")
+		if got := h.pings.kinds(); !slices.Equal(got, []string{"handed_off"}) || !strings.Contains(h.pings.sent[0].Text, "requested @erin") {
+			t.Errorf("pings = %+v", h.pings.sent)
+		}
+
+		// Not my other PRs: a READY of one pings as ever.
+		h.gh.set(pr(6, mine, checks(green)))
+		h.step()
+		h.finish(6, "READY", "")
+		h.step()
+		h.wantRuns(6, "reviewer/first_sight/succeeded/a")
 	})
 
 	t.Run("the CI approver looks again when I approve its runs on GitHub", func(t *testing.T) {

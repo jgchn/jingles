@@ -137,9 +137,13 @@ type CIApprover struct {
 }
 
 type Issues struct {
-	Backfill   bool                 `yaml:"backfill"`
-	AskTimeout Duration             `yaml:"ask_timeout"`
-	Repos      map[string]IssueRepo `yaml:"repos"`
+	Backfill   bool     `yaml:"backfill"`
+	AskTimeout Duration `yaml:"ask_timeout"`
+	// HandOff marks the implementer's draft ready for review after a READY
+	// self-review, requesting up to Reviewers people (pr-handoff).
+	HandOff   bool                 `yaml:"hand_off"`
+	Reviewers int                  `yaml:"reviewers"`
+	Repos     map[string]IssueRepo `yaml:"repos"`
 }
 
 type IssueRepo struct {
@@ -224,7 +228,7 @@ func defaults() Config {
 				"**/npm-shrinkwrap.json", "**/requirements*.txt", "**/pyproject.toml"},
 			InertPaths: []string{"**/*.md"},
 		},
-		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour)},
+		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour), HandOff: true, Reviewers: 2},
 		Limits: Limits{
 			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20,
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),

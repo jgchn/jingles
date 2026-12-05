@@ -37,6 +37,10 @@ const (
 	VarHeldFor  = "held_for"  // how long the current hold has lasted
 	VarLastEnd  = "last_end"  // end state of this agent's last successful run on the subject, or ""
 	VarNow      = "now"       // when the expression is evaluated, for ages such as an ask's
+	// VarEnds is every agent's last successful run on the subject, by agent name:
+	// {end, head}, so one agent can act on another's verdict (pr-handoff on the
+	// reviewer's READY).
+	VarEnds = "ends"
 )
 
 // Variable sets for each place an expression can appear.
@@ -44,7 +48,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarEnds}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -64,6 +68,7 @@ var builtinTypes = map[string]*cel.Type{
 	VarHeldFor:  cel.DurationType,
 	VarLastEnd:  cel.StringType,
 	VarNow:      cel.TimestampType,
+	VarEnds:     cel.MapType(cel.StringType, cel.DynType),
 }
 
 // IsBuiltinVar reports whether name is one of the engine's variables, which a

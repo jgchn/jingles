@@ -139,6 +139,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 		agentfile.ClaudeMD: "Shared.", agentfile.ClusterPrompt: "Cluster.",
 		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD,
 		"issue-reviewer.md": shipped("issue-reviewer.md"), "issue-implementer.md": shipped("issue-implementer.md"),
+		"pr-handoff.md": shipped("pr-handoff.md"), "handoff.py": shipped("handoff.py"),
 	}
 	for _, e := range edits {
 		e(&cfgYAML, files)

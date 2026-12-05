@@ -571,6 +571,62 @@ func TestScopeIssueDraft(t *testing.T) {
 	}
 }
 
+// handoff.py: only the implementer's open draft of mine is marked ready, and only
+// people other than me and bots are requested on it.
+func TestScopeHandOff(t *testing.T) {
+	pull := func(edit func(map[string]any)) map[string]any {
+		p := map[string]any{"state": "open", "draft": true, "user": usr(owner),
+			"body": "Streams it.\n\nFixes #7\n\n<!-- issue-implementer run=3 call=2 -->",
+			"head": map[string]any{"ref": "jingles/issue-7", "repo": map[string]any{"full_name": repo}}}
+		if edit != nil {
+			edit(p)
+		}
+		return p
+	}
+	ready := `mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }`
+	for _, tc := range []struct {
+		name    string
+		edit    func(map[string]any)
+		refused string
+	}{
+		{name: "the implementer's draft"},
+		{name: "not a draft", edit: func(p map[string]any) { p["draft"] = false }, refused: "scope implementer-draft"},
+		{name: "not the implementer's", edit: func(p map[string]any) { p["body"] = "Mine." }, refused: "scope implementer-draft"},
+		{name: "another branch", edit: func(p map[string]any) { p["head"].(map[string]any)["ref"] = "fix" }, refused: "scope implementer-draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.pr(owner)
+			p.HeadRef, p.HeadRepo, p.Draft = "jingles/issue-7", repo, true
+			h.gh.node("PR_42", "PullRequest", prNum)
+			h.gh.on("GET "+prPath, pull(tc.edit))
+			h.gh.onGraphQL("markPullRequestReadyForReview", map[string]any{"markPullRequestReadyForReview": map[string]any{}})
+			token, _ := h.run("pr-handoff")
+			res := h.gql(token, ready, map[string]any{"id": "PR_42"})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	h := newHarness(t)
+	p := h.pr(owner)
+	p.HeadRef, p.HeadRepo = "jingles/issue-7", repo
+	h.gh.on("GET "+prPath, pull(func(p map[string]any) { p["draft"] = false }))
+	h.gh.on("POST "+prPath+"/requested_reviewers", map[string]any{"number": prNum})
+	token, _ := h.run("pr-handoff")
+	wantOK(t, "erin", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}))
+	for name, who := range map[string][]string{"me": {owner}, "a bot": {"dependabot[bot]"}, "two": {"erin", "gus"}} {
+		wantRefused(t, name, h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": who}), "scope handoff-reviewer")
+	}
+	// Someone else's PR is outside the grant.
+	h = newHarness(t)
+	h.pr("alice")
+	token, _ = h.run("pr-handoff")
+	wantRefused(t, "alice's PR", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}), "outside pr-handoff's grant")
+}
+
 // In manual mode only a review goes up: every scoped write is refused first.
 func TestManualModeRefusesActs(t *testing.T) {
 	h := newHarness(t, func(s string) string {

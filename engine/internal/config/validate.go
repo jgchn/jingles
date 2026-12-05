@@ -89,6 +89,9 @@ func (c *Config) validate() error {
 			e.add(name, "must be at least 1")
 		}
 	}
+	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
+		e.add("issues.reviewers", "must be between 0 and 10")
+	}
 	for repo := range c.Issues.Repos {
 		if !slices.Contains(c.Repos, repo) {
 			e.add("issues.repos."+repo, "not a watched repo")
