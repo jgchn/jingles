@@ -100,7 +100,11 @@ func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRe
 		return nil, notNow("the PR head moved to %s since this run started at %s", short(head), short(run.HeadSHA))
 	}
 	err = p.verified(ctx, run, req.Commit, pr.Head.SHA, pr.Base.Ref, func(dir, ref string) error {
-		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", p.pushURL(run.Subject.Repo), ref+":refs/heads/"+pr.Head.Ref)
+		// The lease is the head checked above: a branch force-pushed back to an
+		// ancestor meanwhile would still take the fast-forward, undoing that push.
+		// The commit descends from that head, so the lease forces nothing.
+		lease := "--force-with-lease=refs/heads/" + pr.Head.Ref + ":" + pr.Head.SHA
+		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", lease, p.pushURL(run.Subject.Repo), ref+":refs/heads/"+pr.Head.Ref)
 		if rejected(err) {
 			return notNow("GitHub refused the fast-forward: %s moved since the check", pr.Head.Ref)
 		}

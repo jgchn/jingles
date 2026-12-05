@@ -266,6 +266,14 @@ func TestPushIsRefused(t *testing.T) {
 			git(t, s.seed, "push", "-q", s.origin, branch)
 			return c
 		}, http.StatusConflict, "moved since the check"},
+		{"force-pushed back", func(t *testing.T, s *setup) string {
+			// Someone force-pushes the branch back to main meanwhile: the fix would
+			// still fast-forward it, so only the lease on the checked head stops
+			// the push from undoing theirs.
+			c := fix(t, s)
+			git(t, s.seed, "push", "-q", "--force", s.origin, "main:"+branch)
+			return c
+		}, http.StatusConflict, "moved since the check"},
 		{"fork", func(t *testing.T, s *setup) string {
 			s.api.headRepo = "jgchn/fork"
 			return fix(t, s)
@@ -301,6 +309,9 @@ func TestPushIsRefused(t *testing.T) {
 			c := tc.setup(t, s)
 			_, err := s.push(c)
 			refused(t, err, tc.status, tc.want)
+			if tc.name == "force-pushed back" {
+				before = git(t, s.origin, "rev-parse", "main")
+			}
 			if tc.name != "non-fast-forward" {
 				if got := s.originRef(t, "refs/heads/"+branch); got != before {
 					t.Errorf("origin branch moved to %s", got)
