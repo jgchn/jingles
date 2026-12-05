@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -28,8 +29,11 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
+	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -139,6 +143,7 @@ type world struct {
 	set     *agentfile.Set
 	eng     *engine.Engine
 	l       *launcher
+	digests digestPosts // what daily-digest posted to slack-digest
 }
 
 func newWorld(t *testing.T) *world {
@@ -221,9 +226,14 @@ func newWorld(t *testing.T) *world {
 			adp, c, _ := w.cfg.AdapterConnection(name)
 			return adp, c, nil
 		},
+		Hosted: map[string]any{jingles.Name: jingles.New(st, w.clock)},
 		// The connection works through the test's client, which has the fake's
 		// tokens, and shares it with its API as jingles-controller does.
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			if c.Name == "slack-digest" {
+				c.Secrets = map[string][]byte{"digest": []byte(slack.WebhookPrefix + "services/test")}
+				return slack.Open(c, &http.Client{Transport: &w.digests})
+			}
 			if c.Name == "github-alerts" {
 				return ghadapter.New(c, alertsGH, ghadapter.Host{Store: st, Clock: w.clock})
 			}
@@ -267,6 +277,21 @@ func newWorld(t *testing.T) *world {
 		w.writePlanFile(agent, "default", line)
 	}
 	return w
+}
+
+// digestPosts is the digest's Slack webhook: it keeps each message's text.
+type digestPosts struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (d *digestPosts) RoundTrip(r *http.Request) (*http.Response, error) {
+	var msg struct{ Text string }
+	_ = json.NewDecoder(r.Body).Decode(&msg)
+	d.mu.Lock()
+	d.texts = append(d.texts, msg.Text)
+	d.mu.Unlock()
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}, Request: r}, nil
 }
 
 // mergeGrants merges every config/agents/grants/*.yaml into cfg.

@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -196,7 +197,7 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 		// Not quoted: it is the agent's value, not a name config.yaml could have.
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves /<connection>/..., and the path names no connection"})
 		return
-	case c.cfg.Connections[conn] == nil:
+	case c.cfg.Connections[conn] == nil && !builtinAPI(conn):
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves no connection " + conn})
 		return
 	}
@@ -243,6 +244,13 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
+}
+
+// builtinAPI reports whether conn is a built-in adapter that takes calls (the
+// jingles API): it has no connection in config.yaml, and the grant alone admits.
+func builtinAPI(conn string) bool {
+	info, ok := adapter.Lookup(conn)
+	return ok && info.Builtin && slices.Contains(info.Capabilities, adapter.CapAPI)
 }
 
 // call is one request's state as it goes through the proxy, and its audit entry.

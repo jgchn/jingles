@@ -38,7 +38,7 @@ func TestShippedAgents(t *testing.T) {
 	// nothing off the source's connection without a target.
 	for name, a := range set.Agents {
 		if a.Source != nil && cfg.Agents[name] != nil {
-			if err := cfg.CheckAgent(name, a.Source.Connection, a.Source.Adapter, a.Source.Kind); err != nil {
+			if err := cfg.CheckAgent(name, a.Source.Conn(), a.Source.Adapter, a.Source.Kind); err != nil {
 				t.Error(err)
 			}
 		}

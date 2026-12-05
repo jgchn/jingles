@@ -19,6 +19,9 @@ type Connections struct {
 	// Open opens a connection; nil means the registered adapter's Info.Open.
 	// Tests replace it to open adapters over fakes.
 	Open func(ctx context.Context, adapter string, c Connection) (any, error)
+	// Hosted are the handles of built-ins the controller opens itself, over its
+	// own state (the jingles API over the store), by adapter name.
+	Hosted map[string]any
 
 	mu   sync.Mutex
 	open map[string]*opened
@@ -55,6 +58,9 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 }
 
 func (cs *Connections) openOne(ctx context.Context, adp string, c Connection) (any, error) {
+	if h, ok := cs.Hosted[adp]; ok && Builtin(adp) {
+		return h, nil
+	}
 	// A built-in has no outside system for a test to fake.
 	if cs.Open != nil && !Builtin(adp) {
 		return cs.Open(ctx, adp, c)

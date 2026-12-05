@@ -18,7 +18,8 @@ var (
 		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
-		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN"}
+		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN",
+		"SLACK_DIGEST_WEBHOOK_URL"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -57,6 +58,7 @@ type values struct {
 	posting, ciApproverMode     string
 	issuesBackfill              bool
 	alertSink                   string
+	slackDigest                 bool // SLACK_DIGEST_WEBHOOK_URL is set: daily-digest is on
 	disabled                    []string
 }
 
@@ -206,6 +208,12 @@ func check(env map[string]string) (*values, error) {
 	case "github":
 		if env["ALERT_ISSUE"] == "" || env["GITHUB_ALERTS_TOKEN"] == "" {
 			bad("ALERT_SINK=github needs ALERT_ISSUE and GITHUB_ALERTS_TOKEN")
+		}
+	}
+	if u := env["SLACK_DIGEST_WEBHOOK_URL"]; u != "" {
+		v.slackDigest = true
+		if !strings.HasPrefix(u, "https://hooks.slack.com/") {
+			bad("SLACK_DIGEST_WEBHOOK_URL must start with https://hooks.slack.com/")
 		}
 	}
 	for _, a := range strings.Split(env["DISABLE_AGENTS"], ",") {

@@ -34,6 +34,7 @@ import (
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -137,6 +138,7 @@ func serve(ctx context.Context, o options) error {
 			}
 			return adp, c, nil
 		},
+		Hosted: map[string]any{jingles.Name: jingles.New(st, clock)},
 	}
 
 	kube := o.kube

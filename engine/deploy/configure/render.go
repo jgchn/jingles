@@ -109,6 +109,9 @@ func secrets(v *values) []secret {
 	case "github":
 		out = append(out, secret{alertsGitHubSecret, []string{"GITHUB_ALERTS_TOKEN"}})
 	}
+	if v.slackDigest {
+		out = append(out, secret{digestSecret, []string{"SLACK_DIGEST_WEBHOOK_URL"}})
+	}
 	return out
 }
 

@@ -30,6 +30,15 @@ const (
 	alertsGitHubSecret = "jingles-github-alerts"
 )
 
+// The digest's connection (grants/digest.yaml), whose Secret is
+// SLACK_DIGEST_WEBHOOK_URL. Without it the grant and the connection are dropped:
+// the controller does not start until every connection's Secret exists.
+const (
+	digestAgent  = "daily-digest"
+	digestConn   = "slack-digest"
+	digestSecret = "jingles-slack-digest"
+)
+
 // source names a file for duplicate key errors.
 const envSource = "jingles.env"
 
@@ -149,6 +158,28 @@ func (a *assembler) set(path string, value any) error {
 	return nil
 }
 
+// hasGrant reports whether some grants file grants agent.
+func (a *assembler) hasGrant(agent string) bool {
+	grants := lookup(a.root, "agents")
+	for j := 0; grants != nil && j+1 < len(grants.Content); j += 2 {
+		if grants.Content[j].Value == agent {
+			return true
+		}
+	}
+	return false
+}
+
+// dropConnection removes connection name, if a file defined it.
+func (a *assembler) dropConnection(name string) {
+	conns := lookup(a.root, "connections")
+	for j := 0; conns != nil && j+1 < len(conns.Content); j += 2 {
+		if conns.Content[j].Value == name {
+			conns.Content = slices.Delete(conns.Content, j, j+2)
+			return
+		}
+	}
+}
+
 // drop removes agents' grants, so they stay disabled.
 func (a *assembler) drop(agents []string) error {
 	grants := lookup(a.root, "agents")
@@ -251,7 +282,14 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 			return nil, nil, err
 		}
 	}
-	if err := a.drop(v.disabled); err != nil {
+	drop := v.disabled
+	if !v.slackDigest && a.hasGrant(digestAgent) {
+		if !slices.Contains(drop, digestAgent) {
+			drop = append(slices.Clone(drop), digestAgent)
+		}
+		a.dropConnection(digestConn)
+	}
+	if err := a.drop(drop); err != nil {
 		return nil, nil, err
 	}
 	// The alias applies to every model config names, so it goes in last.

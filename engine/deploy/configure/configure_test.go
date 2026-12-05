@@ -439,3 +439,34 @@ func TestRenderValues(t *testing.T) {
 		}
 	}
 }
+
+// daily-digest is on only with SLACK_DIGEST_WEBHOOK_URL: configure adds its
+// connection and Secret, and without them drops its grant.
+func TestDigestConnection(t *testing.T) {
+	agents := "../../../config/agents"
+	for _, url := range []string{"", "https://hooks.slack.com/services/digest-secret"} {
+		out, log, err := run(t, env(t, map[string]string{"SLACK_DIGEST_WEBHOOK_URL": url}), agents)
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", url, err, log)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on := url != ""
+		if (cfg.Connections["slack-digest"] != nil) != on || (cfg.Grant("daily-digest", "slack-digest") != nil) != on ||
+			(cfg.Grant("daily-digest", "jingles") != nil) != on {
+			t.Errorf("%q: connection %v, grants %v", url, cfg.Connections["slack-digest"], cfg.Agents["daily-digest"])
+		}
+		if strings.Contains(string(b), "digest-secret") {
+			t.Errorf("config.yaml carries the webhook URL")
+		}
+		if !on && !strings.Contains(log, "SLACK_DIGEST_WEBHOOK_URL") {
+			t.Errorf("no hint to turn it on:\n%s", log)
+		}
+	}
+}

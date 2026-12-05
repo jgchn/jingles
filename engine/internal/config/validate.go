@@ -113,7 +113,7 @@ func (c *Config) validate() error {
 			e.add(path, "empty grant")
 		}
 		for _, conn := range sortedKeys(c.Agents[name]) {
-			if c.Connections[conn] == nil {
+			if c.Connections[conn] == nil && builtinActions(conn) == nil {
 				e.add(path+"."+conn, "no connection %s in connections:", conn)
 				continue
 			}
@@ -236,13 +236,13 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 			e.add(path+".subjects", "only the source's connection (%s) has subjects", orNone(conn))
 		}
 		for i, en := range g.Read {
-			if en.Target != TargetRepo {
+			if en.Target != TargetRepo && !ownTarget(c.Actions(other)[en.Action]) {
 				e.add(fmt.Sprintf("%s.read[%d]", path, i), "%s is off the subject's connection (%s), so it needs target: repo (the connection's repos)", en.Action, orNone(conn))
 			}
 		}
 		for i, en := range g.Act {
-			if a := c.Actions(other)[en.Action]; a != nil && a.Spec != nil && a.Spec.Target != "" {
-				continue // the action's own settings name what it reaches
+			if ownTarget(c.Actions(other)[en.Action]) {
+				continue
 			}
 			if s := c.Scopes(other)[en.Scope]; s == nil || s.Target == "" {
 				e.add(fmt.Sprintf("%s.act[%d]", path, i), "%s is off the subject's connection (%s), so it needs a scope that names its target", en.Action, orNone(conn))
@@ -251,6 +251,12 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 	}
 	return errors.Join(e...)
 }
+
+// ownTarget reports whether an action names what it reaches itself, so a grant
+// of it off the subject's connection needs no target: or scope: a Slack post
+// (its webhooks), or a jingles API read (the engine's own data, which has no
+// repo to bind to and is read whole, bounded by the API's window).
+func ownTarget(a *Action) bool { return a != nil && a.Spec != nil && a.Spec.Target != "" }
 
 func orNone(conn string) string {
 	if conn == "" {

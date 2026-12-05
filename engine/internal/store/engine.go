@@ -233,3 +233,21 @@ func (s *Store) FailedRunsSince(ctx context.Context, since time.Time) ([]*core.R
 	return s.queryRuns(ctx, "SELECT "+runCols+" FROM runs WHERE status = ? AND ended_at >= ? ORDER BY id DESC",
 		string(core.RunFailed), ts(since))
 }
+
+// RunsQueued are the runs queued in [since, until) with an ID above after, by
+// ID, at most limit; agent "" means every agent's. The jingles API pages with
+// it, so a page boundary never skips or repeats a run.
+func (s *Store) RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error) {
+	return s.queryRuns(ctx, "SELECT "+runCols+` FROM runs WHERE created_at >= ? AND created_at < ?
+		AND (? = '' OR agent = ?) AND id > ? ORDER BY id LIMIT ?`,
+		ts(since), ts(until), agent, agent, after, limit)
+}
+
+// AuditBetween are the calls made in [since, until) after (afterRun, afterSeq),
+// by run and seq, at most limit; agent "" means every agent's.
+func (s *Store) AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error) {
+	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE at >= ? AND at < ?
+		AND (? = '' OR agent = ?) AND (run_id > ? OR (run_id = ? AND seq > ?))
+		ORDER BY run_id, seq LIMIT ?`,
+		ts(since), ts(until), agent, agent, afterRun, afterRun, afterSeq, limit)
+}

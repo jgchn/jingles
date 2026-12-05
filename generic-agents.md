@@ -99,7 +99,7 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
 ### Watching and change detection
 
 - **Sources.** An agent's `source:` names a connection (only `github` for now), a subject kind, and how often to look: `source: { connection: github, kind: pr, every: 1m }`, plus `ignore_checks:` and `closed_within:` for GitHub. Unknown keys fail the file at load.
-- **The schedule source.** Built in, so it has no connection in `config.yaml` and no grant entry: `source: { schedule: "0 8 * * *", tz: America/New_York, catch_up: 3h }`. `schedule:` is a 5-field cron, `tz:` an IANA zone (required; `EST` and the like are refused, as they ignore daylight saving), `catch_up:` how late a slot may still run (default `1h`, at least `every:`, at most `7d`), and `every:` how often the engine looks (default `1m`). Each due slot is a subject, `schedule/slot/<agent>@<local time>` such as `schedule/slot/daily-digest@2026-12-05T08:00`, whose `version` is that local time; CEL sees `agent`, `slot` (a timestamp), `tz`, `version`, `state`, and `closed_at`. Each look reports the most recent slot within `catch_up:`, and its first sight queues the run (the agent takes no `triggers:` or `first_sight:`); whether it ran is read from the store, so a 5s loop or a restart runs it once. Only the newest missed slot runs after downtime, and a slot older than `catch_up:` is skipped. The window decides only whether a slot is queued: once it has a run, the slot stays open until that run and its retries are final (a run the global cap holds past the window still starts), then closes, so retention forgets it. The key leaves out the UTC offset, so the hour that repeats when clocks fall back runs once, and a time that spring-forward skips does not run that day. Every grant entry of a schedule agent is off its subject's connection, so reads need `target: repo` and writes a scope that names its target.
+- **The schedule source.** Built in, so it has no connection in `config.yaml` and no grant entry: `source: { schedule: "0 8 * * *", tz: America/New_York, catch_up: 3h }`. `schedule:` is a 5-field cron, `tz:` an IANA zone (required; `EST` and the like are refused, as they ignore daylight saving), `catch_up:` how late a slot may still run (default `1h`, at least `every:`, at most `7d`), and `every:` how often the engine looks (default `1m`). Each due slot is a subject, `schedule/slot/<agent>@<local time>` such as `schedule/slot/daily-digest@2026-12-05T08:00`, whose `version` is that local time; CEL sees `agent`, `slot` (a timestamp), `tz`, `version`, `state`, and `closed_at`. Each look reports the most recent slot within `catch_up:`, and its first sight queues the run (the agent takes no `triggers:` or `first_sight:`); whether it ran is read from the store, so a 5s loop or a restart runs it once. Only the newest missed slot runs after downtime, and a slot older than `catch_up:` is skipped. The window decides only whether a slot is queued: once it has a run, the slot stays open until that run and its retries are final (a run the global cap holds past the window still starts), then closes, so retention forgets it. The key leaves out the UTC offset, so the hour that repeats when clocks fall back runs once, and a time that spring-forward skips does not run that day. Every grant entry of a schedule agent is off its subject's connection, so reads need `target: repo` and writes a scope that names its target, unless the action names its target itself (`slack.post` its webhooks, the `jingles` API's reads the engine's own data). `daily-digest` (Part 6) is the worked example.
 - **Subjects.** The engine has built-in snapshots for the subjects that exist today, `pr` and `issue`: `version` (a PR's head commit; an issue has none), state, draft, author, base, `mergeable`, CI state, review requests, and human activity. CI state is computed as DESIGN 4.3 does (newest check run per name per suite, superseded Actions runs left out, held `pull_request` runs as `awaiting_approval`, which needs the REST Actions runs endpoint), minus the agent's `ignore_checks`. `requested_ever` reads the timeline's review request events for me or my teams (Organization members read, refreshed daily), so "requested at any point" survives GitHub dropping me from pending reviewers. Later subject kinds can be a GraphQL query with an `item:` path.
 - **Cost.** The watch is per repo: the engine runs it once for each repo in the grant's `repos:` (default: the connection's `repos`) and binds `{repo}` (and `$owner`, `$repo` for GraphQL). The cheap signal is the REST list (`GET /repos/{repo}/pulls?state=open&sort=updated`), ETag-cached so a 304 is free as in DESIGN 3.1; only subjects whose list entry changed, or that are held, are re-snapshotted. GraphQL has no ETag or 304, and its point cost grows with agents, repos, and nested connections, so a GraphQL watch is charged against a per-agent points budget, and the engine records each query's `rateLimit.cost`. Agents watching the same subject kind share one snapshot per cycle.
 - **Marker-aware triggers.** `triggers:` are named CEL expressions over `old` and `new` snapshots, plus `ends`, each agent's last successful run on the subject as `{end, version}`, so one agent can follow another's verdict. `activity_at` counts only comments and reviews without a Jingles marker, so an agent's own comment, which bumps `updatedAt`, never triggers anything. CI finishing does not change `updatedAt` either, which is why held subjects are re-snapshotted every cycle.
@@ -417,7 +417,7 @@ GitHub is the built-in service. The token rule holds for every service: only the
 
 A GitHub `source:` (Part 2) is one kind of source. Two more:
 
-- **`schedule:`** a cron expression, for a digest or a summary. The subject is the schedule itself.
+- **`schedule:`** built (Part 2, "The schedule source"): a cron expression and an IANA time zone, for a digest or a summary. Each due slot is the subject.
 - **`listen:`** a code file the engine runs as a long-lived pod, restarted if it dies, whose stdout lines are events. Slack's Socket Mode needs the app-level `xapp` token and a long-lived, bidirectional WebSocket in which every envelope is acknowledged; request and response proxying cannot carry that, so either the listener holds the app-level token itself (it can receive events and acknowledge them, but not post, which needs the bot token in the proxy) or the engine grows a WebSocket relay. The listener acknowledges an envelope only after the engine has recorded the event durably, and the engine drops duplicates by event id, so a restart neither loses nor repeats one. It drops events from anyone but `dm_user`, and the engine checks again. The subject key is the Slack thread (`channel:thread_ts`). A `claude` pod per message costs 30 to 60 seconds before the first reply.
 
 Listener and script pods get their own role labels, no service account token, and NetworkPolicies: egress to `api-proxy`, LiteLLM (from the LLM sidecar only), and DNS (plus Slack's WebSocket hosts for a listener holding its token).
@@ -429,11 +429,47 @@ Listener and script pods get their own role labels, no service account token, an
 
 ### The engine's own data
 
-An observability agent needs Jingles' data: runs, outcomes, costs, the audit log, each subject's state. The engine exposes it as the built-in, read-only `jingles` service, with actions such as `jingles.runs.read` and `jingles.audit.read`. Engine state lives in SQLite on the PVC, through `modernc.org/sqlite` (pure Go, no cgo, so the image stays static). A CEL `allow:` is a yes or no, so it cannot remove fields; anything shown to someone other than me needs a response transform (`project:`, a CEL expression that builds the response from allowed fields), which is one more engine feature.
+Built in as the `jingles` API (`engine/internal/adapter/jingles`): read-only, through `api-proxy`, with no connection in `config.yaml` (it reaches nothing outside and needs no secret; the controller opens it over its store, through a read-only interface). It serves two actions:
+
+| Path | Action | Each row |
+|---|---|---|
+| `GET /jingles/runs?since=&until=&agent=&after=&limit=` | `jingles.runs.read` | run id, agent, subject key with its label and URL, trigger, state, end state and detail (the result line), error, queued, started, and ended times, duration, cost |
+| `GET /jingles/audit?since=&until=&agent=&after=&limit=` | `jingles.audit.read` | run id and seq, time, agent, subject, action, outcome, reason, summary, the URL of what it created |
+
+Rows never carry a transcript, a prompt, a token, a request body, a path, or a header. `since` is required (RFC 3339), `until` defaults to now, and the window is at most 31 days; a page is at most 500 rows (default 200), and `next` is the `after` of the following page. Runs are windowed by when they were queued.
+
+A grant names it like a connection: `jingles: { read: [jingles.runs.read] }`. Config accepts a grant on a built-in API with no `connections:` entry, and checks its actions against what the adapter declares. Off the subject's connection (always, as no subject comes from it), its reads need no `target: repo`: the action is its own target, the engine's data as a whole, as `slack.post` names its webhook. The data has no repo to bind a read to, and what bounds it is the API's window and row limit, not the subject. A CEL `allow:` is a yes or no and cannot remove fields, so the API returns only fields fit for any agent granted it; a response transform for finer views is still later.
 
 ### The two examples
 
-A Slack bot: the agent file, a config change, and a listener.
+A daily digest (built): `config/agents/daily-digest.md`, its code `digest.py`, and `config/agents/grants/digest.yaml`. It is the first agent with no GitHub subject, and the check that the interfaces fit a second user: a schedule source, a read of the engine's own data, and a post to another system, each through the same grants.
+
+```yaml
+# config/agents/daily-digest.md
+---
+kind: agent
+name: daily-digest
+runtime: script
+run: digest.py
+source: { schedule: "0 8 * * *", tz: America/New_York, catch_up: 3h }
+result_line: STATUS
+ends: { DONE: {} }
+---
+# config/agents/grants/digest.yaml
+agents:
+  daily-digest:
+    jingles:      { read: [jingles.runs.read] }
+    slack-digest: { act: [slack.post: { max: 1 }] }
+connections:
+  slack-digest:
+    adapter: slack
+    secrets: { digest: jingles-slack-digest }   # an incoming webhook URL
+    actions: { slack.post: { webhook: digest } }
+```
+
+Each morning it reads the last 24 hours of runs (paging through `next`), leaves out its own, and posts one message: runs per agent and their outcomes, the PRs that reached READY, runs that failed or ended BLOCKED or REJECT, and the total cost. A day with no runs posts "nothing ran", so a silent morning means the digest did not run. It reads no GitHub: the runs already name the PRs that reached READY, with their labels and URLs. A deploy turns it on by setting `SLACK_DIGEST_WEBHOOK_URL` (engine/deploy/README.md); without it configure drops the grant and the connection.
+
+A Slack bot (later): the agent file, a config change, and a listener.
 
 ```yaml
 # config/agents/slackbot.md
@@ -446,34 +482,17 @@ tools: Bash, Read, Write
 result_line: STATUS
 ends: { DONE: {} }
 ---
-# config.yaml: the slack service above, plus
+# config.yaml: a Slack connection with a bot token, plus
 agents:
   slackbot:
-    read: [jingles.runs.read, pr.read, issue.read]
-    act: [slack.post: my-dm, slack.react]
-```
-
-A weekly summary (DESIGN 6.2): the agent file, a config change, and its code.
-
-```yaml
-# config/agents/weekly-summary.md
----
-kind: agent
-name: weekly-summary
-runtime: script
-run: weekly_summary.py
-schedule: "0 16 * * 5"
----
-# config.yaml
-agents:
-  weekly-summary:
-    read: [jingles.runs.read, pr.read]
-    act: [slack.post: my-dm]
+    jingles: { read: [jingles.runs.read] }
+    github:  { read: [pr.read, issue.read], target: repo }
+    slack:   { act: [slack.post: my-dm, slack.react] }
 ```
 
 ### What the engine must have for this
 
-Still to build: services in `api-proxy`, the `jingles` service with response transforms, `listen:` and `schedule:` sources, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
+Built: connections of compiled-in adapters in `api-proxy` (GitHub, Slack webhooks), the `jingles` API, and the `schedule:` source. Still to build: response transforms, the `listen:` source, Slack's Web API for a bot, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
 
 ## Parity
 

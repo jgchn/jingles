@@ -335,12 +335,31 @@ func (c *Config) Repos(conn string) []string {
 // Grant is agent's grant on connection conn, or nil.
 func (c *Config) Grant(agent, conn string) *Grant { return c.Agents[agent][conn] }
 
-// Actions is connection conn's action vocabulary.
+// Actions is connection conn's action vocabulary, or a built-in API's (the
+// jingles API), which has no connection.
 func (c *Config) Actions(conn string) map[string]*Action {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Actions
 	}
-	return nil
+	return builtinActions(conn)
+}
+
+// builtinActions are the actions a built-in API declares, as a connection of it
+// would hold them; nil for anything else. Its actions take no settings.
+func builtinActions(name string) map[string]*Action {
+	info, ok := adapter.Lookup(name)
+	if !ok || !info.Builtin || info.Actions == nil {
+		return nil
+	}
+	specs, err := info.Actions(map[string]map[string]any{}, nil)
+	if err != nil {
+		return nil
+	}
+	out := map[string]*Action{}
+	for an, spec := range specs {
+		out[an] = &Action{Spec: &spec}
+	}
+	return out
 }
 
 // Scopes is connection conn's scopes.

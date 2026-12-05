@@ -138,6 +138,9 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		}
 		if cfg.Agents[name] == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
+			if name == digestAgent && cfg.Connections[digestConn] == nil {
+				fmt.Fprintln(log, "configure: set SLACK_DIGEST_WEBHOOK_URL in jingles.env to turn daily-digest on")
+			}
 			continue
 		}
 		if err := cfg.CheckAgent(name, conn, adp, kind); err != nil {

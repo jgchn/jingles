@@ -59,4 +59,9 @@ func TestRepoAgentsLoad(t *testing.T) {
 			t.Errorf("%s: %s has no python3 #! line", want.name, a.Run)
 		}
 	}
+	// The digest: a script on the built-in schedule, the first agent with no GitHub subject.
+	if a := s.Agents["daily-digest"]; a == nil || a.Runtime != core.RuntimeScript || a.Run != "digest.py" ||
+		a.Source == nil || a.Source.Adapter != "schedule" || !slices.Equal(a.EndStates(), []string{"DONE"}) {
+		t.Errorf("daily-digest: %+v", a)
+	}
 }

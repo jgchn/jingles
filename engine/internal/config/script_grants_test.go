@@ -87,6 +87,10 @@ func TestScriptAgentGrantsLoad(t *testing.T) {
 	if g := cfg.Grant("pr-ci-approver", "github"); g == nil || g.Act[0] != (GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
 		t.Errorf("pr-ci-approver grant = %+v", g)
 	}
+	// The digest's schedule subject has no connection, so every grant is off it.
+	if err := cfg.CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
+		t.Errorf("daily-digest: %v", err)
+	}
 	for _, a := range []string{"issue.timeline.read", "commits.read", "discussion.read", "search.read", "user.teams.read", "user.read", "actions.runs.read"} {
 		if !cfg.Actions("github")[a].IsRead() {
 			t.Errorf("%s should be a read", a)

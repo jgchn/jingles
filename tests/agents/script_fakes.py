@@ -82,6 +82,8 @@ class FakeProxy:
     review_requests: list[dict[str, Any]] = field(default_factory=list)
     approved_runs: list[int] = field(default_factory=list)
     graphql_vars: list[dict[str, Any]] = field(default_factory=list)
+    jingles_runs: list[dict[str, Any]] = field(default_factory=list)  # GET /jingles/runs
+    slack_posts: list[dict[str, Any]] = field(default_factory=list)  # POST /slack-digest/post
 
     def handle(self, method: str, url: str, body: Any) -> tuple[int, Any, dict[str, str]]:
         parts = urlsplit(url)
@@ -91,6 +93,17 @@ class FakeProxy:
             return self._state(method, query, body)
         if path == f"/{CONNECTION}/graphql":
             return self._graphql(body)
+        if method == "GET" and path == "/jingles/runs":
+            assert query.get("since"), query
+            # Pages of PAGE rows, by the after cursor, as the jingles API pages.
+            after = int(query.get("after", "0"))
+            rest = [r for r in self.jingles_runs if r["id"] > after]
+            more = len(rest) > PAGE
+            rest = rest[:PAGE]
+            return 200, {"runs": rest, "next": str(rest[-1]["id"]) if more else ""}, {}
+        if method == "POST" and path == "/slack-digest/post":
+            self.slack_posts.append(body)
+            return 200, {"ok": True, "webhook": "digest"}, {}
         gh = path.removeprefix(f"/{CONNECTION}")
         repo = re.escape(REPO)
         for pattern, fn in [
