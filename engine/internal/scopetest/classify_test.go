@@ -147,7 +147,7 @@ func TestClassification(t *testing.T) {
 		if create {
 			body["create"], body["branch"], want = true, "jingles/issue-42", "repo.branch.create"
 		}
-		h.do(token, http.MethodPost, core.ProxyPushPath, body)
+		h.do(token, http.MethodPost, "/github"+core.PushPath, body)
 		if got := h.last(run).Action; got != want {
 			t.Errorf("push (create %v) = %q, want %q", create, got, want)
 		}

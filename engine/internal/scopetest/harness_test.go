@@ -329,7 +329,7 @@ func (h *harness) do(token, method, path string, body any) result {
 		rd = bytes.NewReader(nil)
 	}
 	url := "/github" + path
-	if path == "/github/graphql" || path == core.ProxyPushPath {
+	if path == "/github/graphql" || path == "/github"+core.PushPath {
 		url = path
 	}
 	req := httptest.NewRequest(method, url, rd)

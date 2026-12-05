@@ -299,7 +299,7 @@ func (h *harness) writeResult(id int64, res core.RunResult) {
 // pushed records, as api-proxy and the push built-in would, that run r pushed sha.
 func (h *harness) pushed(sha string) func(*core.Run) {
 	return func(r *core.Run) {
-		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: sha, Version: sha})
+		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: "/github" + core.PushPath, Outcome: core.AuditOK, ResponseID: sha, Version: sha})
 		if err := h.st.MarkRunPushed(h.ctx, r.ID); err != nil {
 			h.t.Fatal(err)
 		}

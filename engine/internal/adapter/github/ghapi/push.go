@@ -47,7 +47,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	req := &Request{
-		Action: actions[0], Method: http.MethodPost, Path: core.ProxyPushPath,
+		Action: actions[0], Method: http.MethodPost, Path: core.PushPath,
 		Repo: github.RefOf(c.run.Subject).Repo, Number: github.RefOf(c.run.Subject).Number,
 		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
 	}

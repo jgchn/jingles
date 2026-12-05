@@ -199,8 +199,7 @@ func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) 
 	switch {
 	case ac.Path == graphQLPath:
 		p.serveGitHub(ctx, w, r, c, true)
-	case ac.Path == core.ProxyPushPath:
-		// TODO(adapter split 4b): pushes come here as /<connection>/push.
+	case ac.Path == core.PushPath:
 		p.servePush(ctx, w, r, c)
 	default:
 		p.serveGitHub(ctx, w, r, c, false)

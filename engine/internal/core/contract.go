@@ -8,11 +8,15 @@ import "time"
 
 // Ports and paths of api-proxy, served by jingles-controller on cluster.api_proxy_port.
 const (
-	// Any other path is /<connection>/<rest>, handed to that connection's adapter:
-	// for a GitHub connection, METHOD /<connection>/repos/o/r/... as api.github.com
-	// would take it, and /<connection>/graphql for one GraphQL request body.
-	// ProxyPushPath asks for the built-in push of the run's bundle (PushRequest).
-	ProxyPushPath = "/builtin/push"
+	// Any path but ProxyStatePath is /<connection>/<rest>, handed to that
+	// connection's adapter: for a GitHub connection, METHOD
+	// /<connection>/repos/o/r/... as api.github.com would take it,
+	// /<connection>/graphql for one GraphQL request body, and
+	// /<connection>/push (PushPath) for the push of the run's bundle.
+
+	// PushPath, under the run's own connection, asks its adapter to push the
+	// run's bundle (PushRequest).
+	PushPath = "/push"
 	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord):
 	// GET ?head=<sha> for the run's subject at a head, or ?key=<name> for a record
 	// of the agent's own that spans subjects.
@@ -63,7 +67,7 @@ const (
 	RunContextFile = "run-context.json" // written by the controller before launch
 	TranscriptFile = "transcript.jsonl"
 	ResultFile     = "result.json" // written by jingles-agent-run, always, even on failure
-	BundleFile     = "push.bundle" // written by jingles-push before it calls ProxyPushPath
+	BundleFile     = "push.bundle" // written by jingles-push before it calls PushPath
 )
 
 // Environment variables a run's pod gets.

@@ -204,7 +204,7 @@ func TestFastForwardIsPushed(t *testing.T) {
 
 	// A second push in the same run builds on the head it pushed last.
 	entry := &core.AuditEntry{RunID: s.run.ID, Agent: s.run.Agent, Subject: s.run.Subject, Action: "pr.push",
-		Method: http.MethodPost, Path: core.ProxyPushPath, Outcome: core.AuditOK, ResponseID: fixed}
+		Method: http.MethodPost, Path: "/github" + core.PushPath, Outcome: core.AuditOK, ResponseID: fixed}
 	if err := s.st.AppendAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}

@@ -147,7 +147,7 @@ func carriesToken(r *http.Request, body []byte, token string) bool {
 	return false
 }
 
-// ServeHTTP routes the contract's paths: ProxyPushPath and ProxyStatePath, and
+// ServeHTTP routes the contract's paths: ProxyStatePath, and
 // /<connection>/<rest> for everything else.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -179,10 +179,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path := r.URL.Path; path {
-	case core.ProxyPushPath:
-		// TODO(adapter split 4b): pushes move to /<connection>/push. Until then a
-		// push goes to the subject's own connection under its contract path.
-		p.serveAPI(ctx, w, r, c, run.Subject.Origin, path, body)
 	case core.ProxyStatePath:
 		p.serveState(ctx, w, r, c)
 	default:
@@ -433,10 +429,13 @@ func (p *Proxy) Reconcile(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// legacyPushPath is where pushes were asked for before /<connection>/push.
+const legacyPushPath = "/builtin/push"
+
 // entryConn is the connection an audited call went to: the first segment of its
-// path, or for a push the run's subject's.
+// path, or for a push audited before pushes moved under it, the run's subject's.
 func entryConn(e *core.AuditEntry) string {
-	if e.Path == core.ProxyPushPath || strings.HasPrefix(e.Path, core.ProxyPushPath+"?") {
+	if e.Path == legacyPushPath || strings.HasPrefix(e.Path, legacyPushPath+"?") {
 		return e.Subject.Origin
 	}
 	conn, _, _ := strings.Cut(strings.TrimPrefix(e.Path, "/"), "/")

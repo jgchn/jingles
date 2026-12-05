@@ -69,7 +69,7 @@ func TestRefusalsQuoteNoAgentValues(t *testing.T) {
 		{token, "POST", "/github/graphql", map[string]any{"query": `{ x }`, secret: 1}},
 		{token, "GET", "/github/repos/" + repo + "/pulls/42?a=1&a=" + secret, nil},
 		{token, "POST", "/github" + issueComments, "{" + secret},
-		{token, "POST", core.ProxyPushPath, map[string]any{secret: 1}},
+		{token, "POST", "/github" + core.PushPath, map[string]any{secret: 1}},
 		{token, "GET", "/github/repos/o/" + secret + "/pulls/1", nil},
 		{rtoken, "POST", "/github/repos/" + repo + "/pulls/42/reviews", map[string]any{"event": "APPROVE", "commit_id": secret}},
 	}

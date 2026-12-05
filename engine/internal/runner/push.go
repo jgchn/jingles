@@ -95,6 +95,11 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(ExitUsage, "%v", err)
 	}
+	// A push goes to the run's own connection, whose adapter owns the checkout.
+	conn, err := connection("")
+	if err != nil {
+		return fail(ExitUsage, "%v", err)
+	}
 	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], core.BundleFile)); err != nil {
 		return fail(ExitFailed, "%v", err)
 	}
@@ -102,7 +107,7 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(ExitFailed, "%v", err)
 	}
-	resp, err := c.Do(ctx, http.MethodPost, core.ProxyPushPath, body)
+	resp, err := c.Do(ctx, http.MethodPost, "/"+conn+core.PushPath, body)
 	if err != nil {
 		return fail(ExitFailed, "%v", err)
 	}

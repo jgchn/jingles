@@ -472,11 +472,11 @@ func TestPush(t *testing.T) {
 	h.gh.on("GET /repos/"+repo+"/actions/runs/77", 200, map[string]any{"id": 77, "head_sha": head})
 	token, run := h.newRun("pr-fixer")
 
-	res := h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: "abc"})
+	res := h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: "abc"})
 	if res.status != 403 || !strings.Contains(res.refused(), "full sha") {
 		t.Errorf("short sha: %d %s", res.status, res.body)
 	}
-	res = h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: head2})
+	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
 	var pr core.PushResult
 	if res.status != 200 || json.Unmarshal(res.body, &pr) != nil || pr.Pushed != head2 || len(h.pusher.got) != 1 {
 		t.Fatalf("push: %d %s", res.status, res.body)
@@ -494,14 +494,14 @@ func TestPush(t *testing.T) {
 	}
 	// The built-in's own refusal reaches the agent with its status.
 	h.pusher.err = &RefusalError{Status: 409, Reason: "the PR head moved"}
-	res = h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: head2})
+	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
 	if res.status != 409 || res.refused() != "the PR head moved" {
 		t.Errorf("refused push: %d %s", res.status, res.body)
 	}
 	// Manual mode pushes nothing.
 	h.cfg.Connections["github"].Settings["posting"] = map[string]any{"default": "manual"}
 	h.pusher.err = nil
-	res = h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: head2})
+	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") || len(h.pusher.got) != 2 {
 		t.Errorf("manual push: %d %s", res.status, res.body)
 	}

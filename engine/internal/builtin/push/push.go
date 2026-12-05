@@ -255,7 +255,8 @@ func (p *Pusher) lastPushed(ctx context.Context, runID int64) (string, error) {
 	}
 	last := ""
 	for _, e := range entries {
-		if e.Path == core.ProxyPushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
+		// A push is asked for under the run's own connection.
+		if e.Path == "/"+e.Subject.Origin+core.PushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
 			last = e.ResponseID
 		}
 	}

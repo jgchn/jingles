@@ -37,7 +37,7 @@ func (p *API) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.Re
 	a := c.cfg.Actions(c.conn)[req.Action]
 	switch {
 	case a.Builtin == config.BuiltinPush || a.Builtin == config.BuiltinCreateRef:
-		p.refuse(ctx, w, c, deny("%s is a push; ask for it at %s", req.Action, core.ProxyPushPath))
+		p.refuse(ctx, w, c, deny("%s is a push; ask for it at /%s%s", req.Action, c.conn, core.PushPath))
 	case a.IsRead():
 		p.read(ctx, w, c, req, a, g)
 	default:
