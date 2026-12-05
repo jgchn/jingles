@@ -142,8 +142,8 @@ var (
 	secretRoleRE = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 )
 
-// SecretVolume is the controller's volume for one connection Secret, a DNS label
-// as connection and role names are.
+// SecretVolume is an adapter pod's volume for one of its connection's Secrets, a
+// DNS label as connection and role names are.
 func SecretVolume(conn, role string) string { return "conn-" + conn + "-" + role }
 
 func (c *Config) validateConnection(path, name string, e *errs) {

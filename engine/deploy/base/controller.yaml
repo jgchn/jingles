@@ -1,6 +1,8 @@
 # The Go controller: one process running the engine loop, api-proxy (8082, agent pods'
-# only way to GitHub), the sandbox API (8081), and /healthz (8080, no data) for the
-# kubelet. It alone holds the GitHub tokens.
+# only way to GitHub), the sandbox API (8081), the host API (8083, adapter pods' calls
+# back), and /healthz (8080, no data) for the kubelet. It holds no connection's Secret:
+# each adapter pod mounts its own (../configure renders them). configure mounts each
+# connection's adapter token at /var/run/jingles/adapters/<connection>/token.
 # One replica with Recreate: SQLite on the PVC and one active run per subject assume a
 # single writer, and an old pod stops before a new one starts.
 apiVersion: apps/v1
@@ -37,15 +39,6 @@ spec:
           env:
             - name: JINGLES_CONFIG
               value: /etc/jingles/config.yaml
-            - name: GITHUB_TOKEN
-              valueFrom:
-                secretKeyRef: { name: jingles-github, key: GITHUB_TOKEN }
-            - name: GITHUB_READ_TOKEN
-              valueFrom:
-                secretKeyRef: { name: jingles-github-read, key: GITHUB_READ_TOKEN }
-            - name: GITHUB_PUBLIC_TOKEN  # unset means anonymous public reads
-              valueFrom:
-                secretKeyRef: { name: jingles-github-public, key: GITHUB_PUBLIC_TOKEN, optional: true }
             - name: LITELLM_KEY  # gates and judges; run pods' LLM sidecar reads jingles-litellm itself
               valueFrom:
                 secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
@@ -56,6 +49,8 @@ spec:
               containerPort: 8081
             - name: api-proxy
               containerPort: 8082
+            - name: host-api
+              containerPort: 8083
           # /healthz answers once the startup reconcile is done, which can take a while
           # after a crash; the startup probe allows 5 minutes for it.
           startupProbe:
@@ -72,8 +67,7 @@ spec:
             httpGet: { path: /healthz, port: health }
             periodSeconds: 10
             timeoutSeconds: 5
-          # The peak is git on a large mirror, which runs here capped (pack.threads=1,
-          # core.packedGitLimit, ulimit -v) rather than given a higher limit.
+          # Sized when the mirrors were fetched here; the GitHub adapter's pods fetch them now.
           resources:
             requests: { cpu: 250m, memory: 1Gi }
             limits: { cpu: "1", memory: 2Gi }

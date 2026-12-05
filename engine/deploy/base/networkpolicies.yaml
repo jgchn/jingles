@@ -74,10 +74,11 @@ spec:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
 ---
-# Controller: the sandbox API and api-proxy, from agent pods only. The kubelet probes on
-# 8080 come from the pod's own node, which most CNIs admit, so they need no rule; on a
-# CNI that applies policies to node traffic, allow the node CIDR to 8080. Egress is
-# not restricted: the controller talks to GitHub, Slack, LiteLLM, and the API server.
+# Controller: the sandbox API and api-proxy from agent pods only, the host API from
+# adapter pods only. The kubelet probes on 8080 come from the pod's own node, which most
+# CNIs admit, so they need no rule; on a CNI that applies policies to node traffic,
+# allow the node CIDR to 8080. Egress is not restricted: the controller talks to
+# adapter pods, LiteLLM, and the API server.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -97,3 +98,51 @@ spec:
       ports:
         - { protocol: TCP, port: 8081 }
         - { protocol: TCP, port: 8082 }
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jingles
+              jingles.io/role: adapter
+      ports:
+        - { protocol: TCP, port: 8083 }
+---
+# Adapter pods (one per connection, ../configure renders them): the RPC on 8090 from
+# the controller only; the kubelet's probes on 8091 need no rule, as the controller's
+# on 8080. Egress only to DNS, the controller's host API, and, by the rule the overlay
+# appends, HTTPS to DEPS_EGRESS_CIDRS (the module proxy, for builds) and
+# ADAPTER_EGRESS_CIDRS (the outside systems: GitHub, Slack; any address unless set).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-adapter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: jingles
+      jingles.io/role: adapter
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jingles
+              jingles.io/role: controller
+      ports:
+        - { protocol: TCP, port: 8090 }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 5353 }
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jingles
+              jingles.io/role: controller
+      ports:
+        - { protocol: TCP, port: 8083 }

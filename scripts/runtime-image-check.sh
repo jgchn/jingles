@@ -4,7 +4,8 @@
 # swap, with the source tarball mounted as its ConfigMap would be and a tmpfs for the PVC.
 # The source is adapterkit/ (non-test Go, go.mod, go.sum, as configure packs it) and a
 # one-line adapter on serve.Main; the check passes when the pod turns ready and exits 0 on
-# SIGTERM.
+# SIGTERM. Then the image-only tests of adapters (JINGLES_IMAGE_TEST: the GitHub mirror's
+# git memory), under the GitHub adapter pod's memory limit.
 # Usage: scripts/runtime-image-check.sh IMAGE. Needs docker (or DOCKER=podman) and network
 # for the module proxy (the adapter's go.mod graph).
 set -euo pipefail
@@ -59,20 +60,48 @@ chmod -R a+rX "$work/mount"
   -e JINGLES_ADAPTER_TOKEN_FILE=/etc/jingles/adapter/token \
   "$image" >/dev/null
 
+ready=
 for _ in $(seq 180); do
   if "$docker" exec "$name" curl -fsS localhost:8091/readyz >/dev/null 2>&1; then
-    echo "== ready"
-    "$docker" stop -t 30 "$name" >/dev/null
-    code=$("$docker" inspect -f '{{.State.ExitCode}}' "$name")
-    "$docker" logs "$name" 2>&1 | tail -5
-    [ "$code" = 0 ] || { echo "exit $code after SIGTERM, want 0"; exit 1; }
-    exit 0
+    ready=1
+    break
   fi
   if [ "$("$docker" inspect -f '{{.State.Running}}' "$name")" != true ]; then
     break
   fi
   sleep 1
 done
-echo "the adapter did not turn ready"
-"$docker" logs "$name" 2>&1 | tail -40
-exit 1
+if [ -z "$ready" ]; then
+  echo "the adapter did not turn ready"
+  "$docker" logs "$name" 2>&1 | tail -40
+  exit 1
+fi
+echo "== ready"
+"$docker" stop -t 30 "$name" >/dev/null
+code=$("$docker" inspect -f '{{.State.ExitCode}}' "$name")
+"$docker" logs "$name" 2>&1 | tail -5
+[ "$code" = 0 ] || { echo "exit $code after SIGTERM, want 0"; exit 1; }
+
+# The GitHub adapter pod's limits.memory (engine/deploy/configure, pods.go).
+echo "== image-only adapter tests as UID $uid"
+(cd "$repo" && git ls-files adapterkit adapters/github \
+  | while read -r f; do mkdir -p "$work/test/$(dirname "$f")" && cp "$f" "$work/test/$f"; done)
+chmod -R a+rX "$work/test"
+"$docker" run --rm \
+  --user "$uid:0" \
+  --read-only \
+  --memory 1g --memory-swap 1g \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,exec,mode=1777,size=2g \
+  --tmpfs /home/jingles:rw,mode=1777,size=64m \
+  -v "$work/test:/src:ro" \
+  -e JINGLES_IMAGE_TEST=1 \
+  -w /tmp \
+  --entrypoint sh \
+  "$image" -ec '
+    mkdir -p /tmp/repo/adapters
+    cp -r /src/adapterkit /tmp/repo/
+    cp -r /src/adapters/github /tmp/repo/adapters/
+    export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
+    cd /tmp/repo/adapters/github && go test -count=1 ./mirror/...
+  '

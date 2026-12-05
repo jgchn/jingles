@@ -38,10 +38,6 @@ const (
 	EnvConfig         = "JINGLES_CONFIG" // path to config.yaml
 	DefaultConfigPath = "/etc/jingles/config.yaml"
 	EnvLiteLLMKey     = "LITELLM_KEY"
-	// ConnectionSecretsDir holds each connection's Secrets in the controller, one
-	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
-	// mounts them; run pods never do.
-	ConnectionSecretsDir = "/var/run/jingles/connections"
 	// AdapterTokensDir holds each connection's adapter token in the controller:
 	// <dir>/<connection>/token, the key of its Secret jingles-adapter-<connection>.
 	// The token is how the host API tells which connection calls it.
@@ -90,7 +86,7 @@ type Config struct {
 type Connection struct {
 	Adapter string `yaml:"adapter"`
 	// Secrets maps a role (write, read) to the Kubernetes Secret holding it,
-	// mounted under ConnectionSecretsDir.
+	// which only the connection's adapter pod mounts.
 	Secrets map[string]string `yaml:"secrets"`
 	Repos   []string          `yaml:"repos"`
 	// Settings are the adapter's, which only it reads: as written, and once

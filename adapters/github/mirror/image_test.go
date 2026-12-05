@@ -13,17 +13,17 @@ import (
 // 1.1 GiB cloning it (an OOM kill under a 1Gi controller), lowMemoryGit about 430 MiB.
 const largeRepo = "inference-sim/accuracy-dashboard"
 
-// mirrorPeakMiB is well under the controller's limit and well over what the
-// settings need, so losing them fails here even on a runner whose fewer CPUs mean
-// fewer git threads.
+// mirrorPeakMiB is well under the GitHub adapter pod's 1Gi limit and well over
+// what the settings need, so losing them fails here even on a runner whose fewer
+// CPUs mean fewer git threads.
 const mirrorPeakMiB = 700
 
-// The controller's clone of a large repo stays inside its memory limit (tests/
-// test_image.py's check). It runs only in the image, under
-// scripts/engine-image-check.sh, which needs the network.
+// The GitHub adapter pod's clone of a large repo stays inside its memory limit
+// (tests/test_image.py's check). It runs only in the adapter runtime image, under
+// scripts/runtime-image-check.sh, which needs the network.
 func TestImageMirrorCloneOfALargeRepoStaysSmall(t *testing.T) {
 	if os.Getenv("JINGLES_IMAGE_TEST") != "1" {
-		t.Skip("runs in the image (scripts/engine-image-check.sh)")
+		t.Skip("runs in the runtime image (scripts/runtime-image-check.sh)")
 	}
 	if runtime.GOOS != "linux" {
 		t.Skip("ru_maxrss is KiB only on Linux")
