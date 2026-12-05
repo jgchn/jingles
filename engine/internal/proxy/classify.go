@@ -23,12 +23,12 @@ var (
 
 func splitPath(p string) ([]string, error) {
 	if !strings.HasPrefix(p, "/") {
-		return nil, fmt.Errorf("path %q must start with /", p)
+		return nil, errors.New("the path must start with /")
 	}
 	segs := strings.Split(p[1:], "/")
 	for _, s := range segs {
 		if s == "." || s == ".." || !segmentRE.MatchString(s) {
-			return nil, fmt.Errorf("path %q has a segment the proxy does not pass on", p)
+			return nil, errors.New("the path has a segment the proxy does not pass on")
 		}
 	}
 	return segs, nil
@@ -154,9 +154,9 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 		}
 	}
 	if len(cands) == 0 && elsewhere != "" {
-		return nil, deny("%s is not this run's repo, %s", elsewhere, c.run.Subject.Repo)
+		return nil, deny("the path names a repo that is not this run's repo, %s", c.run.Subject.Repo)
 	}
-	return pick(cands, r.Method+" "+ghPath)
+	return pick(cands, "this "+r.Method)
 }
 
 var (
@@ -207,7 +207,7 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 	}
 	for k := range doc {
 		if k != "query" && k != "variables" && k != "operationName" {
-			return nil, nil, deny("GraphQL request key %q is not allowed", k)
+			return nil, nil, deny("a GraphQL request takes only query, variables, and operationName")
 		}
 	}
 	q, _ := doc["query"].(string)
@@ -250,7 +250,7 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 			for _, v := range sortedKeys(nodes) {
 				n := nodes[v]
 				if !strings.EqualFold(n.Subject.Repo, c.run.Subject.Repo) {
-					return nil, nil, deny("node %s belongs to %s, not this run's repo, %s", n.ID, n.Subject.Repo, c.run.Subject.Repo)
+					return nil, nil, deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, c.run.Subject.Repo)
 				}
 				if req.Repo == "" {
 					req.Repo, req.Number = n.Subject.Repo, n.Subject.Number
@@ -356,14 +356,15 @@ func (p *Proxy) resolveNodes(ctx context.Context, c *call, decl map[string]strin
 		if !ok {
 			data, err := p.graphQLData(ctx, core.TokenRead, nodeQuery, map[string]any{"id": id})
 			if err != nil {
-				return nil, false, deny("cannot resolve node %s: %v", id, err)
+				// GitHub's message quotes the id, which the agent chose.
+				return nil, false, deny("cannot resolve the node in %s", v)
 			}
 			m, _ := data["node"].(map[string]any)
 			if m == nil {
-				return nil, false, deny("node %s does not exist", id)
+				return nil, false, deny("the node in %s does not exist", v)
 			}
 			if n, err = parseNode(id, m); err != nil {
-				return nil, false, deny("%v", err)
+				return nil, false, deny("the node in %s: %v", v, err)
 			}
 			c.nodes[id] = n
 		}

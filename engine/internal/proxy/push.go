@@ -28,7 +28,7 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&pr); err != nil {
-		p.refuse(ctx, w, c, deny("bad push request: %v", err))
+		p.refuse(ctx, w, c, deny("bad push request: want a JSON object with commit, branch, and create"))
 		return
 	}
 	builtin := config.BuiltinPush

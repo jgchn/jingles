@@ -14,6 +14,7 @@ import (
 	// beyond the standard library, and its formatter prints the rewritten document.
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/formatter"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 	"github.com/vektah/gqlparser/v2/parser"
 )
 
@@ -37,7 +38,12 @@ type gqlOp struct {
 func parseGraphQL(query string, vars map[string]any) (*gqlOp, error) {
 	doc, err := parser.ParseQueryWithTokenLimit(&ast.Source{Input: query}, maxGraphQLTokens)
 	if err != nil {
-		return nil, fmt.Errorf("GraphQL does not parse: %v", err)
+		// The parser's message quotes the document; only its place is passed on.
+		var ge *gqlerror.Error
+		if errors.As(err, &ge) && len(ge.Locations) > 0 {
+			return nil, fmt.Errorf("GraphQL does not parse (line %d, column %d)", ge.Locations[0].Line, ge.Locations[0].Column)
+		}
+		return nil, errors.New("GraphQL does not parse")
 	}
 	if len(doc.Fragments) > 0 {
 		return nil, errors.New("GraphQL fragments are not allowed")
@@ -73,7 +79,7 @@ func parseGraphQL(query string, vars map[string]any) (*gqlOp, error) {
 		if d.DefaultValue != nil {
 			v, err := d.DefaultValue.Value(nil)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("GraphQL variable %s's default does not resolve", d.Variable)
 			}
 			all[d.Variable] = v
 		}
@@ -85,7 +91,7 @@ func parseGraphQL(query string, vars map[string]any) (*gqlOp, error) {
 	for _, a := range field.Arguments {
 		v, err := a.Value.Value(all)
 		if err != nil {
-			return nil, fmt.Errorf("GraphQL argument %s: %v", a.Name, err)
+			return nil, fmt.Errorf("GraphQL argument %s does not resolve", a.Name)
 		}
 		args[a.Name] = v
 	}
@@ -298,7 +304,7 @@ const nodeQuery = `query($id: ID!) { node(id: $id) { __typename
 func parseNode(id string, node map[string]any) (*Node, error) {
 	typ, _ := node["__typename"].(string)
 	if typ == "" {
-		return nil, fmt.Errorf("node %s has no type", id)
+		return nil, errors.New("it has no type")
 	}
 	n := &Node{ID: id, Type: typ}
 	if repo, ok := node["nameWithOwner"].(string); ok {
@@ -317,7 +323,7 @@ func parseNode(id string, node map[string]any) (*Node, error) {
 	n.Subject.Repo, _ = repo["nameWithOwner"].(string)
 	n.Subject.Number = int(num)
 	if n.Subject.Repo == "" || num <= 0 {
-		return nil, fmt.Errorf("node %s is a %s, which belongs to no PR or issue the proxy knows", id, typ)
+		return nil, fmt.Errorf("it is a %s, which belongs to no PR or issue the proxy knows", typ)
 	}
 	return n, nil
 }

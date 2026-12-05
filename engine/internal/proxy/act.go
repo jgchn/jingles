@@ -77,7 +77,7 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 		case commit == "":
 			return deny("an approval must name its commit_id")
 		case commit != c.run.HeadSHA:
-			return deny("approval of %s, but this run started at %s", commit, c.run.HeadSHA)
+			return deny("an approval's commit_id must be this run's head, %s", c.run.HeadSHA)
 		case c.snap.Head() != c.run.HeadSHA:
 			return notNow("the head moved to %s since this run started at %s", c.snap.Head(), c.run.HeadSHA)
 		}

@@ -7,6 +7,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,8 +15,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -172,34 +175,69 @@ func (p *Proxy) lockRun(id int64) (unlock func()) {
 
 var errUnauthorized = errors.New("unknown run token")
 
-// authenticate finds the run the bearer token belongs to.
-func (p *Proxy) authenticate(ctx context.Context, r *http.Request) (*core.Run, error) {
+// authenticate finds the run the bearer token belongs to, and returns the token.
+func (p *Proxy) authenticate(ctx context.Context, r *http.Request) (*core.Run, string, error) {
 	token, ok := strings.CutPrefix(r.Header.Get(core.RunTokenHeader), "Bearer ")
 	token = strings.TrimSpace(token)
 	if !ok || token == "" {
-		return nil, errUnauthorized
+		return nil, "", errUnauthorized
 	}
 	hash := HashToken(token)
 	run, err := p.d.Store.RunByTokenHash(ctx, hash)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, errUnauthorized
+		return nil, "", errUnauthorized
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// The lookup is by hash, so its timing reveals nothing about the token; the
 	// compare guards against a store that matched loosely.
 	if subtle.ConstantTimeCompare([]byte(run.TokenHash), []byte(hash)) != 1 {
-		return nil, errUnauthorized
+		return nil, "", errUnauthorized
 	}
-	return run, nil
+	return run, token, nil
+}
+
+// carriesToken reports whether a request carries its own run token anywhere but
+// the header that authenticates it. It is a backstop for a token an agent managed
+// to read: such a request is never sent on, audited, or quoted. Bodies are also
+// checked decoded, so JSON escapes cannot hide the token, and case is ignored.
+func carriesToken(r *http.Request, token string) (bool, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	texts := []string{r.URL.RawPath, r.URL.Path, r.URL.RawQuery, string(body)}
+	if q, err := url.QueryUnescape(r.URL.RawQuery); err == nil {
+		texts = append(texts, q)
+	}
+	if v, err := core.DecodeJSON(body); err == nil {
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(v)
+		texts = append(texts, b.String())
+	}
+	for k, vs := range r.Header {
+		if k != core.RunTokenHeader {
+			texts = append(texts, vs...)
+		}
+	}
+	token = strings.ToLower(token)
+	for _, s := range texts {
+		if strings.Contains(strings.ToLower(s), token) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ServeHTTP routes the contract's paths: ProxyGraphQLPath, ProxyGitHubPrefix (REST),
 // ProxyPushPath, and ProxyStatePath.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	run, err := p.authenticate(ctx, r)
+	run, token, err := p.authenticate(ctx, r)
 	if errors.Is(err, errUnauthorized) {
 		writeJSON(w, http.StatusUnauthorized, core.Refusal{Refused: "unknown run token"})
 		return
@@ -210,6 +248,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := p.newCall(run, r)
+	switch leaks, err := carriesToken(r, token); {
+	case err != nil:
+		p.refuse(ctx, w, c, &refusal{status: http.StatusBadRequest, reason: "cannot read the request"})
+		return
+	case leaks:
+		c.entry.Path = "" // it holds the token
+		p.refuse(ctx, w, c, deny("the request carries this run's own token, which is never sent on"))
+		return
+	}
 	if !run.Status.Active() {
 		p.refuse(ctx, w, c, deny("run %d is %s, not active", run.ID, run.Status))
 		return
