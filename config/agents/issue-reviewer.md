@@ -27,9 +27,13 @@ triggers:
     new.state == "open" && "issue-reviewer" in new.asks &&
     (!("issue-reviewer" in old.asks) ||
       old.asks["issue-reviewer"].comment_id != new.asks["issue-reviewer"].comment_id)
-first_sight: config.issues.backfill
+# An issue opened after this agent first watched the repo, every issue with backfill,
+# and an open ask Python made before the cutover, which then waits like any other ask.
+first_sight: >
+  config.issues.backfill || new.created_at > watched_since ||
+  (new.state == "open" && "issue-reviewer" in new.asks)
 hold:
-  for: [asked]
+  for: [asked, first_sight]
   until: >
     !("issue-reviewer" in new.asks) ||
     ["+1", "heart", "-1"].exists(r, new.asks["issue-reviewer"].reactions[r] > 0) ||
@@ -150,4 +154,4 @@ Each run posts at most one comment, and a close or an ask needs it. Write each b
 
 If Jingles refuses an action (exit code 3, with the reason), don't retry it: adapt, or leave it and say so in your summary.
 
-End with a one-line summary for my digest (for example "Closed: fixed by #2791, which streams phased workloads."), then exactly one line: `VERDICT: REOPENED` if you reopened it, `VERDICT: ACTED` if you posted, closed, or assigned anything else, or `VERDICT: NOTHING (<short reason>)` if not.
+End with a one-line summary of what you did (for example "Closed: fixed by #2791, which streams phased workloads."), then exactly one line: `VERDICT: REOPENED` if you reopened it, `VERDICT: ACTED` if you posted, closed, or assigned anything else, or `VERDICT: NOTHING (<short reason>)` if not.
