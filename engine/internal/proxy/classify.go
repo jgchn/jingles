@@ -101,6 +101,11 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 	if err != nil {
 		return nil, deny("%v", err)
 	}
+	// GitHub reads parameters from a write's query string too, where no
+	// predicate or scope looks.
+	if r.Method != http.MethodGet && r.URL.RawQuery != "" {
+		return nil, deny("a %s takes no query string; send its parameters in the body", r.Method)
+	}
 	body, err := readObject(r)
 	if err != nil {
 		return nil, deny("%v", err)

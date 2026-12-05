@@ -178,7 +178,7 @@ func (p *Proxy) act(ctx context.Context, w http.ResponseWriter, c *call, req *Re
 			body, _ = json.Marshal(req.Body)
 		}
 		resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{
-			Token: core.TokenWrite, Method: req.Method, Path: withQuery(req), Body: body,
+			Token: core.TokenWrite, Method: req.Method, Path: req.Path, Body: body, // classification refused a query
 		})
 	}
 	p.settle(ctx, w, c, resp, err, posts, req.GraphQL)

@@ -170,3 +170,18 @@ func TestReadsWithoutARepo(t *testing.T) {
 		}
 	}
 }
+
+// A write takes no query string: GitHub would read parameters there that no
+// predicate or scope saw.
+func TestWritesTakeNoQuery(t *testing.T) {
+	h := newHarness(t)
+	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})
+	h.gh.on("POST "+issueComments+"?body=x", 201, map[string]any{"id": 2})
+	token, _ := h.newRun("tester")
+	if res := h.do(token, "POST", "/github"+issueComments+"?body=x", map[string]any{"body": "hi"}); res.status != 403 {
+		t.Errorf("got %d %s", res.status, res.body)
+	}
+	if n := len(h.gh.writes()); n != 0 {
+		t.Errorf("%d writes", n)
+	}
+}
