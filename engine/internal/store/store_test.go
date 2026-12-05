@@ -89,13 +89,13 @@ func TestRuns(t *testing.T) {
 		t.Errorf("ActiveRuns = %v, %v", active, err)
 	}
 
-	r.Status, r.EndState, r.Detail, r.Pushed, r.CostUSD = core.RunSucceeded, "CONTINUE", "2 findings", true, 1.25
+	r.Status, r.EndState, r.Detail, r.CostUSD = core.RunSucceeded, "CONTINUE", "2 findings", 1.25
 	r.StartedAt, r.EndedAt = t0.Add(time.Minute), t0.Add(10*time.Minute)
 	if err := s.UpdateRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.GetRun(ctx, r.ID)
-	if got.EndState != "CONTINUE" || !got.Pushed || got.CostUSD != 1.25 || got.EndedAt != t0.Add(10*time.Minute) {
+	if got.EndState != "CONTINUE" || got.CostUSD != 1.25 || got.EndedAt != t0.Add(10*time.Minute) {
 		t.Errorf("after update: %+v", got)
 	}
 	if active, _ := s.ActiveRuns(ctx); len(active) != 0 {

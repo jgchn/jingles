@@ -151,12 +151,13 @@ func (s *Store) CreateRun(ctx context.Context, r *core.Run) error {
 }
 
 // UpdateRun writes every field of r but its identity (agent, kind, subject,
-// trigger, created_at), which never change.
+// trigger, created_at), which never change, and pushed, which only MarkRunPushed
+// sets: api-proxy may mark it while the controller holds an older copy.
 func (s *Store) UpdateRun(ctx context.Context, r *core.Run) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE runs SET head_sha = ?, status = ?, end_state = ?,
-		detail = ?, agents_configmap = ?, token_hash = ?, pushed = ?, cost_usd = ?, error = ?,
+		detail = ?, agents_configmap = ?, token_hash = ?, cost_usd = ?, error = ?,
 		started_at = ?, ended_at = ? WHERE id = ?`,
-		r.HeadSHA, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash, r.Pushed,
+		r.HeadSHA, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash,
 		r.CostUSD, r.Error, ts(r.StartedAt), ts(r.EndedAt), r.ID)
 	if err != nil {
 		return err

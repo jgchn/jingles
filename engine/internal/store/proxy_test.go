@@ -25,6 +25,14 @@ func TestMarkRunPushed(t *testing.T) {
 	if err := s.MarkRunPushed(ctx, 999); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown run: %v", err)
 	}
+	// The controller's update of a copy it read before the push keeps it.
+	r.Status = core.RunFailed
+	if err := s.UpdateRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetRun(ctx, r.ID); !got.Pushed || got.Status != core.RunFailed {
+		t.Errorf("after UpdateRun: %+v", got)
+	}
 }
 
 func TestGetScriptStateAt(t *testing.T) {
