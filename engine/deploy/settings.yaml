@@ -82,6 +82,14 @@ alerts:
   slack_webhook_env: SLACK_WEBHOOK_URL   # must match the controller's env (base/controller.yaml)
   quiet_hours: "20:00-08:00"
 
+# The daily retention pass (0 keeps forever). Runs rows always stay, and a closed
+# subject's snapshot goes once it closed longer than the longest closed_within of
+# the agents; nothing of a queued or running run is deleted.
+retention:
+  run_dirs: 30d                    # runs/<id>/ with its transcript, after the run ended
+  audit: 90d                       # entries still pending or unknown always stay
+  closed_state: 90d                # pings and agents' state on a subject, after it closed
+
 # Deployment wiring: the names and ports here must match base/, which configure checks.
 cluster:
   pvc: jingles-engine-data
@@ -96,3 +104,4 @@ cluster:
   agents_label: jingles.io/agents
   agents_kept: 5                   # newest agents ConfigMaps kept, besides those runs pin
   sandbox_worktree_size: 10Gi
+  run_cache_size: 5Gi              # a run's dependency cache; past it, the deps Job keeps none

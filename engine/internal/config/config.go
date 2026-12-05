@@ -54,6 +54,7 @@ type Config struct {
 	Issues     Issues     `yaml:"issues"`
 	Limits     Limits     `yaml:"limits"`
 	Alerts     Alerts     `yaml:"alerts"`
+	Retention  Retention  `yaml:"retention"`
 	Cluster    Cluster    `yaml:"cluster"`
 	// Images maps the keys agent files and scopes name to image references, so no
 	// image reference ever comes from an agent file.
@@ -178,6 +179,16 @@ type Alerts struct {
 	QuietHours  string `yaml:"quiet_hours"` // "HH:MM-HH:MM" local time, may wrap; "" disables
 }
 
+// Retention is how long the engine's daily retention pass keeps what grows
+// without bound; 0 keeps it forever. A closed subject's snapshot goes once it
+// closed longer than the longest closed_within of the agents, and runs rows stay.
+type Retention struct {
+	RunDirs Duration `yaml:"run_dirs"` // runs/<id>/, transcripts included, after the run ended
+	Audit   Duration `yaml:"audit"`    // audit entries; unsettled ones always stay
+	// ClosedState is pings and agents' state on a subject, after it closed.
+	ClosedState Duration `yaml:"closed_state"`
+}
+
 type Resources struct {
 	Requests map[string]string `yaml:"requests"`
 	Limits   map[string]string `yaml:"limits"`
@@ -199,6 +210,9 @@ type Cluster struct {
 	AgentResources        Resources `yaml:"agent_resources"`
 	SandboxResources      Resources `yaml:"sandbox_resources"`
 	SandboxWorktreeSize   string    `yaml:"sandbox_worktree_size"`
+	// RunCacheSize caps a run's dependency cache on the PVC: a deps Job that
+	// fills more empties it and stops, and the run's tests go without.
+	RunCacheSize string `yaml:"run_cache_size"`
 }
 
 func defaults() Config {
@@ -234,6 +248,10 @@ func defaults() Config {
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),
 		},
 		Alerts: Alerts{Sink: SinkNone, SlackWebhookEnv: "SLACK_WEBHOOK_URL", QuietHours: "20:00-08:00"},
+		Retention: Retention{
+			RunDirs: Duration(30 * 24 * time.Hour), Audit: Duration(90 * 24 * time.Hour),
+			ClosedState: Duration(90 * 24 * time.Hour),
+		},
 		Cluster: Cluster{
 			PVC: "jingles-data", DataDir: "/data", AgentServiceAccount: "jingles-agent",
 			ControllerInternalURL: "http://jingles-controller-internal:8081",
@@ -249,6 +267,7 @@ func defaults() Config {
 				Limits:   map[string]string{"cpu": "4", "memory": "8Gi"},
 			},
 			SandboxWorktreeSize: "10Gi",
+			RunCacheSize:        "5Gi",
 		},
 	}
 }

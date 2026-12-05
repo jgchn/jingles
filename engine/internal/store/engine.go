@@ -187,7 +187,8 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 // Closed ones are skipped: they only grow, and the watch looks at open ones only.
 func (s *Store) RepoSnapshots(ctx context.Context, repo string, kind core.SubjectKind) ([]core.Snapshot, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT snapshot FROM subjects WHERE repo = ? AND kind = ?
-		AND coalesce(json_extract(snapshot, '$.pr.State'), json_extract(snapshot, '$.issue.State')) = 'open'
+		AND CASE WHEN snapshot = '' THEN 0 ELSE
+		coalesce(json_extract(snapshot, '$.pr.State'), json_extract(snapshot, '$.issue.State')) = 'open' END
 		ORDER BY number`, repo, string(kind))
 	if err != nil {
 		return nil, err

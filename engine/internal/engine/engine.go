@@ -115,7 +115,8 @@ func New(d Deps) *Engine {
 // watch keeps its own every:.
 const Tick = 5 * time.Second
 
-// PruneEvery is how often old agents ConfigMaps are pruned.
+// PruneEvery is how often old agents ConfigMaps are pruned and the daily
+// retention pass is checked for.
 const PruneEvery = time.Hour
 
 // KVPaused, when "true" or "1", stops new runs from starting; queued runs wait.
@@ -175,7 +176,8 @@ func (e *Engine) Step(ctx context.Context) {
 // Start is the startup reconcile, before the first Step: api-proxy settles calls a
 // crash left unknown, the built-ins settle their own work, running runs a crash
 // left are finished when their Job ended or is gone, ends a crash cut short are
-// carried out, and stale agents ConfigMaps are pruned.
+// carried out, and stale agents ConfigMaps are pruned (and retention runs if a day
+// has passed).
 func (e *Engine) Start(ctx context.Context) error {
 	cfg := e.d.Config()
 	if e.d.ReconcileProxy != nil {
@@ -233,6 +235,7 @@ func (e *Engine) prune(ctx context.Context, cfg *config.Config) {
 	if len(deleted) > 0 {
 		e.d.Log.Info("pruned agents ConfigMaps", "deleted", deleted)
 	}
+	e.retain(ctx, cfg)
 }
 
 func (e *Engine) now() time.Time { return e.d.Clock.Now() }

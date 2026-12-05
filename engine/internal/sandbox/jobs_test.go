@@ -286,6 +286,37 @@ func sh(t *testing.T, script, dir string, env ...string) (string, error) {
 	return out.String(), err
 }
 
+// A deps Job past cluster.run_cache_size empties the run's cache (read-only Go
+// module dirs included) and stops downloading, with a note for the agent.
+func TestDepsScriptCapsTheRunCache(t *testing.T) {
+	root := t.TempDir()
+	bin, work, cache, tmp := filepath.Join(root, "bin"), filepath.Join(root, "work"), filepath.Join(root, "cache"), filepath.Join(root, "tmp")
+	calls := filepath.Join(root, "calls")
+	write(t, filepath.Join(bin, "go"), fmt.Sprintf(`#!/bin/sh
+echo "go $* in $PWD" >>%s
+mkdir -p "$RUN_CACHE/go/m@v1" && head -c 65536 /dev/zero >"$RUN_CACHE/go/m@v1/blob" && chmod -R a-w "$RUN_CACHE/go/m@v1"
+`, calls))
+	os.Chmod(filepath.Join(bin, "go"), 0o755)
+	write(t, filepath.Join(work, "a", "go.mod"), "module a\n")
+	write(t, filepath.Join(work, "b", "go.mod"), "module b\n")
+	os.MkdirAll(cache, 0o755)
+	os.MkdirAll(tmp, 0o755)
+
+	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache, "RUN_CACHE_LIMIT_KB=32")
+	if err == nil {
+		t.Errorf("a capped download succeeded: %s", out)
+	}
+	if left, _ := os.ReadDir(cache); len(left) != 0 {
+		t.Errorf("cache left with %d entries", len(left))
+	}
+	if b, _ := os.ReadFile(calls); strings.Count(string(b), "go mod download") != 1 {
+		t.Errorf("downloads went on past the cap: %s", b)
+	}
+	if !strings.Contains(out, NotePrefix+"dependencies passed the run's cache limit") {
+		t.Errorf("no note: %s", out)
+	}
+}
+
 const registryTGZ = "https://registry.npmjs.org/x/-/x-1.0.0.tgz"
 
 var goodLock = `{"packages": {"node_modules/x": {"resolved": "` + registryTGZ + `"}}}`
@@ -326,7 +357,7 @@ func TestDepsScriptRefusesLockfilesWithNonRegistrySources(t *testing.T) {
 	os.MkdirAll(cache, 0o755)
 	os.MkdirAll(tmp, 0o755)
 
-	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache)
+	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache, "RUN_CACHE_LIMIT_KB=1048576")
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}

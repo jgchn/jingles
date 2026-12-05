@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 
@@ -42,6 +43,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// Not fatal: a full volume is what retention frees, and the switch is tried
+	// again at the next start.
+	if err := s.incrementalAutoVacuum(ctx); err != nil {
+		slog.Warn("switching the store to incremental auto_vacuum", "err", err)
 	}
 	return s, nil
 }
@@ -261,15 +267,16 @@ func (s *Store) PutSubject(ctx context.Context, snap core.Snapshot, at time.Time
 	k := snap.Key()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO subjects (repo, number, kind, snapshot, updated_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT (repo, number) DO UPDATE SET kind = excluded.kind,
-		snapshot = excluded.snapshot, updated_at = excluded.updated_at`,
+		snapshot = excluded.snapshot, closed_at = 0, updated_at = excluded.updated_at`,
 		k.Repo, k.Number, string(snap.Kind()), js, ts(at))
 	return err
 }
 
-// GetSubject returns a subject's newest snapshot, or ErrNotFound.
+// GetSubject returns a subject's newest snapshot, or ErrNotFound, also once
+// retention dropped it.
 func (s *Store) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapshot, error) {
 	var js string
-	err := s.db.QueryRowContext(ctx, "SELECT snapshot FROM subjects WHERE repo = ? AND number = ?",
+	err := s.db.QueryRowContext(ctx, "SELECT snapshot FROM subjects WHERE repo = ? AND number = ? AND snapshot != ''",
 		key.Repo, key.Number).Scan(&js)
 	if err != nil {
 		return nil, notFound(err)

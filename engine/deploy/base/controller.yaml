@@ -81,9 +81,11 @@ spec:
             httpGet: { path: /healthz, port: health }
             periodSeconds: 10
             timeoutSeconds: 5
+          # The peak is git on a large mirror, which runs here capped (pack.threads=1,
+          # core.packedGitLimit, ulimit -v) rather than given a higher limit.
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
-            limits: { cpu: "1", memory: 2Gi }  # mirror fetches and pushes run git here
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { cpu: "1", memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

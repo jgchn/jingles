@@ -89,6 +89,14 @@ func (c *Config) validate() error {
 			e.add(name, "must be at least 1")
 		}
 	}
+	for name, d := range map[string]Duration{
+		"retention.run_dirs": c.Retention.RunDirs, "retention.audit": c.Retention.Audit,
+		"retention.closed_state": c.Retention.ClosedState,
+	} {
+		if d < 0 {
+			e.add(name, "must not be negative")
+		}
+	}
 	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
 		e.add("issues.reviewers", "must be between 0 and 10")
 	}

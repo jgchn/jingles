@@ -1,5 +1,6 @@
 # The Go controller's state (cluster.pvc): its SQLite store, repo mirrors, worktrees,
-# run dirs, and per-run caches. ReadWriteMany because run and sandbox pods mount parts
+# run dirs, and per-run caches, which the daily retention pass and cluster.run_cache_size
+# keep in bounds. ReadWriteMany because run and sandbox pods mount parts
 # of it alongside the controller. A new volume, not the Python controller's
 # jingles-data: both lay out runs/, worktrees/, and jingles.db the same way, so sharing
 # one would mix their run dirs; the cutover reads jingles-data once (../cutover).
@@ -12,4 +13,4 @@ spec:
   accessModes: ["ReadWriteMany"]
   resources:
     requests:
-      storage: 50Gi
+      storage: 100Gi

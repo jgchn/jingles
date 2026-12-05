@@ -40,6 +40,14 @@ func TestMigrations(t *testing.T) {
 	if err := s.SetKV(ctx, "k", "v", t0); err != nil {
 		t.Fatal(err)
 	}
+	// A database from before incremental auto_vacuum: the next open switches it,
+	// which takes a VACUUM.
+	if _, err := s.db.ExecContext(ctx, "PRAGMA auto_vacuum = NONE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 
 	// Reopening applies nothing new and keeps the data.
@@ -49,6 +57,10 @@ func TestMigrations(t *testing.T) {
 	}
 	if v, _ := s2.GetKV(ctx, "k"); v != "v" {
 		t.Errorf("kv after reopen = %q", v)
+	}
+	var vacuum int
+	if err := s2.db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&vacuum); err != nil || vacuum != 2 {
+		t.Errorf("auto_vacuum = %d, %v; want 2 (incremental)", vacuum, err)
 	}
 	// A database from a newer binary is refused rather than misread.
 	if _, err := s2.db.ExecContext(ctx, "PRAGMA user_version = 99"); err != nil {
