@@ -102,7 +102,7 @@ func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.Pendin
 		return false, err
 	}
 	cur := e.forAgent(ctx, cfg, a, shared).CEL()
-	return e.truth(ctx, a.Name+" ends until", &end.Until, e.watchVars(ctx, cfg, cur, cur, st)), nil
+	return e.truth(ctx, a.Name+" ends until", &end.Until, e.watchVars(ctx, cfg, cur, cur, shared.Scope(), st)), nil
 }
 
 // pingText is the message: today's words for the engine's own kinds, and for any

@@ -50,10 +50,6 @@ type Agent struct {
 // MaxClosedWithin bounds source.closed_within, so the closed listing stays short.
 const MaxClosedWithin = 90 * 24 * time.Hour
 
-// ConnGitHub is the connection the engine's GitHub code watches until that code
-// moves behind the adapter.
-const ConnGitHub = "github"
-
 // Source says where the agent's subjects come from, which kind, and how often
 // its triggers look at them.
 type Source struct {

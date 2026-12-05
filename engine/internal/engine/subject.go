@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -29,20 +29,22 @@ func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentf
 	return l
 }
 
-// forAgent is the shared snapshot as one agent sees it: its ignore_checks left
-// out of CI.
+// forAgent is the shared snapshot as one agent sees it: its source's view with
+// the agent's source options (GitHub leaves its ignore_checks out of CI).
 func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
-	pr, ok := snap.(*github.PR)
-	if !ok {
-		return snap
-	}
 	ignore := e.ignoreChecks(ctx, cfg, a)
 	if len(ignore) == 0 {
 		return snap
 	}
-	cp := *pr
-	cp.CI = github.ComputeCI(pr.CI.Checks, pr.CI.HeldRuns, ignore)
-	return &cp
+	src, err := e.d.Sources.Source(ctx, snap.Key().Origin)
+	if err != nil {
+		e.alert(ctx, "config", err.Error(), nil)
+		return snap
+	}
+	if v, ok := src.(adapter.Viewer); ok {
+		return v.View(snap, map[string]any{"ignore_checks": ignore})
+	}
+	return snap
 }
 
 // inGrant reports whether the agent's grant on conn, the subject's connection,
@@ -67,7 +69,7 @@ func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn st
 
 // watchVars are the CEL variables of triggers, first_sight, hold.until, and ends'
 // if:. old is nil at first sight.
-func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map[string]any, st *store.AgentSubject) map[string]any {
+func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map[string]any, scope string, st *store.AgentSubject) map[string]any {
 	now := e.now()
 	var heldFor time.Duration
 	if !st.HoldSince.IsZero() {
@@ -83,20 +85,21 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 		policy.VarLastVersion: st.LastVersion, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 		policy.VarEnds:         e.ends(ctx, st.Subject),
-		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, github.RefOf(st.Subject).Repo).UTC(),
+		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, st.Subject.Origin, scope).UTC(),
 	}
 }
 
-// watchedSince is when the agent first watched repo, kept in the store across
-// restarts; now when the store cannot say.
-func (e *Engine) watchedSince(ctx context.Context, agent, repo string) time.Time {
-	k := agent + " " + repo
+// watchedSince is when the agent first watched scope (Snapshot.Scope) of origin,
+// kept in the store across restarts; now when the store cannot say.
+func (e *Engine) watchedSince(ctx context.Context, agent, origin, scope string) time.Time {
+	scope = origin + "/" + scope
+	k := agent + " " + scope
 	if t, ok := e.watchedAt[k]; ok {
 		return t
 	}
-	t, err := e.d.Store.WatchedSince(ctx, agent, repo, e.now())
+	t, err := e.d.Store.WatchedSince(ctx, agent, scope, e.now())
 	if err != nil {
-		e.d.Log.Warn("reading when an agent first watched a repo", "agent", agent, "repo", repo, "err", err)
+		e.d.Log.Warn("reading when an agent first watched a scope", "agent", agent, "scope", scope, "err", err)
 		return e.now()
 	}
 	e.watchedAt[k] = t

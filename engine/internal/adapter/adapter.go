@@ -25,13 +25,34 @@ type Source interface {
 	// adapter's Info.Kinds, and every field a snapshot's CEL() emits must be in its
 	// kind's schema with that type, since agent files are checked against it.
 	Kinds() []KindSchema
-	// Poll returns the subjects of w.Kind that changed since w.Last, with the old
-	// snapshot (nil when the subject is new to w.Last) and the new one. Snapshots
-	// in Last and absent from the origin's listing are left out, not reported as
-	// gone. On error the caller keeps w.Last as it was, so Poll must not return
-	// partial results alongside an error.
+	// Poll returns the subjects of w.Kind it looked at again: those that changed
+	// since the last Poll, those in w.Refresh, and any whose state moves without
+	// the origin saying so (GitHub CI in flight). A returned New may equal its
+	// Old; triggers compare them. Snapshots in Last and absent from the listing are
+	// left out, not reported as gone. Poll is called once per kind for all the
+	// agents watching it, since a listing reports each change once. An error
+	// reports what it could not look at (as *Alert when it has an alert kind);
+	// the changes returned with it are still good.
 	Poll(ctx context.Context, w Watch) ([]Change, error)
 }
+
+// Viewer is a Source whose snapshots look different to agents with different
+// source options, such as GitHub's ignore_checks, which leaves checks out of ci.
+type Viewer interface {
+	// View is snap as an agent with these options sees it; snap itself when the
+	// options change nothing. Options are the agent's source settings, resolved.
+	View(snap core.Snapshot, options map[string]any) core.Snapshot
+}
+
+// Alert is an error a Source or another capability returns that the core
+// reports as an alert of Kind (alerts are rate limited per kind).
+type Alert struct {
+	Kind string
+	Err  error
+}
+
+func (a *Alert) Error() string { return a.Err.Error() }
+func (a *Alert) Unwrap() error { return a.Err }
 
 // API handles agents' calls that the proxy routes to the connection.
 type API interface {
@@ -71,20 +92,31 @@ type Upkeep interface {
 // Watch is what one Poll looks at.
 type Watch struct {
 	Kind core.SubjectKind
-	// ClosedWithin also lists subjects closed this recently. Zero means open only.
+	// ClosedWithin also lists subjects closed this recently, for the agents that
+	// watch closed ones. Zero means open only.
 	ClosedWithin time.Duration
-	// Options are the agent's source: settings the adapter defines, such as
-	// GitHub's ignore_checks.
-	Options map[string]string
-	// Last is each subject's snapshot from the previous Poll.
+	// Agents are the agents watching, with their grant on the connection, which
+	// may reach only part of it (some GitHub repos).
+	Agents map[string]Grant
+	// Refresh are subjects to look at again even without a change, such as those
+	// an agent holds a run for, or whose last change the core failed to handle.
+	Refresh []core.SubjectKey
+	// Last is each open subject's snapshot from the previous Poll.
 	Last map[core.SubjectKey]core.Snapshot
+	// Listed, when set, hears of each scope (Snapshot.Scope) Poll listed, with
+	// the agents whose grant reaches it, before any of its changes: an agent
+	// watches a scope from its first listing, even an empty one.
+	Listed func(scope string, agents []string)
 }
 
-// Change is one subject whose snapshot changed.
+// Change is one subject Poll looked at.
 type Change struct {
 	Key core.SubjectKey
-	Old core.Snapshot // nil at first sight
+	Old core.Snapshot // nil when the subject is not in Last
 	New core.Snapshot
+	// Agents are the agents of Watch.Agents whose grant reaches the subject,
+	// sorted.
+	Agents []string
 }
 
 // Call is one request an agent sent through the proxy to /<connection>/...
@@ -102,8 +134,11 @@ type Call struct {
 type Grant struct {
 	Agent    string
 	Subjects string // CEL over subject; empty means any
-	Read     []Act  // no scopes
-	Act      []Act
+	// Repos are the connection's repos the grant reaches (GitHub); empty means
+	// all of them.
+	Repos []string
+	Read  []Act // no scopes
+	Act   []Act
 }
 
 // Act is one action the grant allows under read: or act:.

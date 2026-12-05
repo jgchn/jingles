@@ -1,6 +1,7 @@
-// Package github is the GitHub adapter. For now it registers only what agent
-// files need at load (the pr and issue schemas and the end actions); the GitHub
-// code in internal/github moves here, behind Open, in a later change.
+// Package github is the GitHub adapter. Its Source lists and snapshots PRs and
+// issues through the client in internal/github, which it wraps for now; that
+// package, and the GitHub code the engine and api-proxy still call directly,
+// move here in later changes.
 package github
 
 import (
@@ -8,7 +9,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
-// Name is the adapter's name, and for now also its one connection's.
+// Name is the adapter's name.
 const Name = "github"
 
 func init() {
@@ -16,6 +17,7 @@ func init() {
 		Name:         Name,
 		Capabilities: []adapter.Capability{adapter.CapSource},
 		Kinds:        []adapter.KindSchema{PR, Issue},
+		Open:         open,
 		EndActions: map[string]adapter.EndAction{
 			// Jingles' own approvals of older heads still count toward branch
 			// protection, so an end that does not find the PR ready takes them back.

@@ -18,6 +18,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -119,7 +121,8 @@ type harness struct {
 	ctx     context.Context
 	e       *Engine
 	st      *store.Store
-	gh      *fakeGitHub
+	gh      *fakeGitHub            // the github connection's
+	fakes   map[string]*fakeGitHub // by connection
 	l       *fakeLauncher
 	sets    *fakeSets
 	clock   *core.FakeClock
@@ -168,8 +171,24 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 		sets:   &fakeSets{name: "agents-1", sets: map[string]*agentfile.Set{"agents-1": set}},
 		alerts: &recordSink{}, pings: &recordSink{}, gate: &fakeGate{yes: true},
 	}
+	h.fakes = map[string]*fakeGitHub{"github": h.gh}
 	h.deps = Deps{
 		Store: st, GitHub: h.gh, Launcher: h.l, Agents: h.sets,
+		Sources: &adapter.Connections{
+			Connection: func(name string) (string, adapter.Connection, error) {
+				adp, c, ok := h.cfg.AdapterConnection(name)
+				if !ok {
+					return "", c, fmt.Errorf("no connection %s", name)
+				}
+				return adp, c, nil
+			},
+			Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+				if h.fakes[c.Name] == nil {
+					h.fakes[c.Name] = newFakeGitHub()
+				}
+				return ghadapter.NewSource(h.fakes[c.Name], c, h.clock)
+			},
+		},
 		Config: func() *config.Config { return h.cfg },
 		Gate:   h.gate, Alerts: h.alerts, Pings: h.pings, Clock: h.clock,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -476,10 +495,14 @@ func (f *fakeGitHub) Recheck(_ core.SubjectKind, k github.Ref) {
 	f.listed[k.Number] = -1
 }
 
-func (f *fakeGitHub) MarkedReviews(_ context.Context, k github.Ref) ([]github.Posted, error) {
+func (f *fakeGitHub) MarkedReviews(_ context.Context, k core.SubjectKey) ([]MarkedReview, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.marked[k.Number], nil
+	var out []MarkedReview
+	for _, p := range f.marked[github.RefOf(k).Number] {
+		out = append(out, MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker})
+	}
+	return out, nil
 }
 
 func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {

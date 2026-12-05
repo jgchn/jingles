@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -78,8 +79,9 @@ type Config struct {
 	connValues map[string]map[string]any
 }
 
-// ConnGitHub is the connection the engine's GitHub code serves until that code
-// moves behind the adapter; a second GitHub connection loads but is not watched yet.
+// ConnGitHub is the connection whose tokens api-proxy, review delivery, pushes,
+// and alerts still use until that code moves behind the GitHub adapter; every
+// connection's agents are watched.
 const ConnGitHub = "github"
 
 // Connection is one configured use of an adapter: its Secrets, repos, settings,
@@ -430,6 +432,7 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 		return out
 	}
 	out.Subjects = strings.TrimSpace(g.Subjects.Source)
+	out.Repos = g.Repos
 	conv := func(es []GrantEntry) []adapter.Act {
 		l := make([]adapter.Act, len(es))
 		for i, e := range es {
@@ -443,6 +446,27 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 	}
 	out.Read, out.Act = conv(g.Read), conv(g.Act)
 	return out
+}
+
+// AdapterConnection is what connection name is opened with, apart from its
+// secrets, which the controller reads from their mounts: its settings keyed as
+// in config.yaml, with its repos and the owner beside them, and each agent's
+// grant on it. ok is false when there is no such connection.
+func (c *Config) AdapterConnection(name string) (adapterName string, conn adapter.Connection, ok bool) {
+	cn := c.Connections[name]
+	if cn == nil {
+		return "", adapter.Connection{}, false
+	}
+	settings := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
+	settings["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	settings["owner"] = c.Owner
+	conn = adapter.Connection{Name: name, Settings: settings, Grants: map[string]adapter.Grant{}}
+	for agent, grants := range c.Agents {
+		if grants[name] != nil {
+			conn.Grants[agent] = c.AdapterGrant(agent, name)
+		}
+	}
+	return cn.Adapter, conn, true
 }
 
 // ModelFor is the model to send to LiteLLM for an agent, after alias translation.

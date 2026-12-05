@@ -9,7 +9,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -41,9 +40,9 @@ func (e *Engine) dismissStale(ctx context.Context, cfg *config.Config, action st
 		return
 	}
 	key := r.Subject
-	reviews, err := e.d.GitHub.MarkedReviews(ctx, github.RefOf(key))
+	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
 	if err != nil {
-		e.githubAlert(ctx, "Reading Jingles' approvals of "+key.String(), err)
+		e.pollAlerts(ctx, key.Origin, fmt.Errorf("Reading Jingles' approvals of %s failed: %w", key, err))
 		return
 	}
 	link := e.reviewLink(ctx, r)
@@ -51,7 +50,8 @@ func (e *Engine) dismissStale(ctx context.Context, cfg *config.Config, action st
 		if rv.State != "APPROVED" || rv.CommitID == r.Version {
 			continue
 		}
-		path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", github.RefOf(key).Repo, github.RefOf(key).Number, rv.ID)
+		repo, number := ghRef(key)
+		path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/dismissals", repo, number, rv.ID)
 		entry := &core.AuditEntry{
 			RunID: r.ID, At: e.now(), Agent: r.Agent, Subject: key, Action: action,
 			Method: http.MethodPut, Path: core.ProxyGitHubPrefix + path, Outcome: core.AuditPending,

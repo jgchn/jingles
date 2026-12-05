@@ -7,17 +7,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,6 +30,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -109,7 +116,29 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 
-	tokens := github.TokensFromEnv()
+	conns := &adapter.Connections{Connection: func(name string) (string, adapter.Connection, error) {
+		adp, c, ok := cfg().AdapterConnection(name)
+		if !ok {
+			return "", c, fmt.Errorf("no connection %q in config.yaml", name)
+		}
+		var err error
+		if c.Secrets, err = connectionSecrets(config.ConnectionSecretsDir, cfg(), name); err != nil {
+			return "", c, err
+		}
+		if o.githubURL != "" && adp == ghadapter.Name {
+			c.Settings["api_url"] = o.githubURL
+		}
+		return adp, c, nil
+	}}
+
+	// TODO(adapter split 3b): api-proxy, review delivery, pushes, mirrors, and the
+	// engine's own GitHub calls still share this client of the github connection;
+	// they move behind the GitHub adapter's handle in conns.
+	secrets, err := connectionSecrets(config.ConnectionSecretsDir, first, config.ConnGitHub)
+	if err != nil {
+		return err
+	}
+	tokens := github.Tokens{Write: string(secrets["write"]), Read: string(secrets["read"]), Public: string(secrets["public"])}
 	gh, err := github.New(github.Options{
 		Owner: first.Owner, Tokens: tokens, BaseURL: o.githubURL,
 		// Team lookups need Organization members read, which only the write token has.
@@ -143,14 +172,16 @@ func serve(ctx context.Context, o options) error {
 	reviews := &review.Delivery{Store: st, GitHub: gh, Alert: sendAlert, Clock: clock, Log: log}
 	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: tokens.Write, BranchPattern: issueBranch}
 	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: cfg},
+		Store: st, GitHub: gh, Snapshots: &proxy.StoredSnapshots{Store: st, GitHub: gh, Config: cfg},
 		Reviews: reviews, Pusher: pusher, Judge: llm.Judge{Client: llmClient},
 		Verifier: &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
 	})
 	eng := engine.New(engine.Deps{
-		Store: st, GitHub: gh, Launcher: launcher, Agents: sets, Config: cfg,
-		SyncMirror:     func(ctx context.Context, repo string) error { return mirrors.Sync(ctx, repo, tokens.Write) },
+		Store: st, Sources: conns, GitHub: engineGitHub{gh}, Launcher: launcher, Agents: sets, Config: cfg,
+		SyncMirror: func(ctx context.Context, key core.SubjectKey) error {
+			return mirrors.Sync(ctx, github.RefOf(key).Repo, tokens.Write)
+		},
 		Gate:           llmClient,
 		Reviews:        reviews,
 		ReconcileProxy: px.Reconcile,
@@ -265,4 +296,76 @@ func issueBranch(run *core.Run) *regexp.Regexp {
 		return nil
 	}
 	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number) + `$`)
+}
+
+// connectionSecrets reads connection name's Secrets from their mounts under dir,
+// one directory per role holding the Secret's one key. The github connection
+// falls back to the environment for a role not mounted, as deploys before
+// connections set it, and takes its optional public token from there.
+func connectionSecrets(dir string, cfg *config.Config, name string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	var roles []string
+	if cn := cfg.Connections[name]; cn != nil {
+		roles = slices.Sorted(maps.Keys(cn.Secrets))
+	}
+	for _, role := range roles {
+		v, err := readSecret(filepath.Join(dir, name, role))
+		if err != nil {
+			return nil, fmt.Errorf("connection %s, secret %s: %w", name, role, err)
+		}
+		if v != nil {
+			out[role] = v
+		}
+	}
+	if name == config.ConnGitHub {
+		for role, env := range map[string]string{"write": config.EnvGitHubToken, "read": config.EnvGitHubRead, "public": config.EnvGitHubPublic} {
+			if v := os.Getenv(env); out[role] == nil && v != "" {
+				out[role] = []byte(v)
+			}
+		}
+	}
+	return out, nil
+}
+
+// readSecret is the one key of a mounted Secret, nil when it is not mounted.
+// Kubernetes adds dot entries (..data) beside the keys, which are skipped.
+func readSecret(dir string) ([]byte, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			keys = append(keys, e.Name())
+		}
+	}
+	if len(keys) != 1 {
+		return nil, fmt.Errorf("want one key in %s, found %d", dir, len(keys))
+	}
+	v, err := os.ReadFile(filepath.Join(dir, keys[0]))
+	return bytes.TrimSpace(v), err
+}
+
+// engineGitHub is the engine's GitHub over the client.
+// TODO(adapter split 3b): goes with engine.GitHub.
+type engineGitHub struct{ *github.Client }
+
+func (g engineGitHub) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]engine.MarkedReview, error) {
+	posted, err := g.Client.MarkedReviews(ctx, github.RefOf(key))
+	if err != nil {
+		kind := "github"
+		if github.IsForbidden(err) {
+			kind = "github_auth"
+		}
+		return nil, &adapter.Alert{Kind: kind, Err: err}
+	}
+	out := make([]engine.MarkedReview, len(posted))
+	for i, p := range posted {
+		out[i] = engine.MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker}
+	}
+	return out, nil
 }

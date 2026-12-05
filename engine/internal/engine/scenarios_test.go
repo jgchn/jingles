@@ -919,3 +919,33 @@ func commentsJSON(t *testing.T, cs ...ghComment) []byte {
 	}
 	return b
 }
+
+// Two connections of the GitHub adapter are both watched, each on its own repos,
+// and the same PR number on each is two subjects, each seen only by the agents
+// on its connection.
+func TestTwoGitHubConnections(t *testing.T) {
+	const other = "jgchn/jingles"
+	h := newHarness(t, func(cfg *string, files map[string]string) {
+		*cfg = strings.Replace(*cfg, "llm:", `  github-jgchn:
+    adapter: github
+    repos: [`+other+`]
+agents:
+  jgchn-reviewer:
+    github-jgchn: { read: [] }
+llm:`, 1)
+		md := strings.Replace(reviewerMD, "name: pr-reviewer", "name: jgchn-reviewer", 1)
+		files["jgchn-reviewer.md"] = strings.Replace(md, "connection: github\n", "connection: github-jgchn\n", 1)
+	})
+	h.fakes["github-jgchn"] = newFakeGitHub()
+	h.gh.set(pr(1, checks(green)))
+	theirs := pr(1, checks(green), head(shaB))
+	theirs.Origin, theirs.Repo = "github-jgchn", other
+	h.fakes["github-jgchn"].set(theirs)
+	h.step()
+
+	h.wantRuns(1, "reviewer/first_sight/running/a")
+	runs, err := h.st.SubjectRuns(h.ctx, github.Key("github-jgchn", core.KindPR, other, 1), "", 10)
+	if err != nil || len(runs) != 1 || runs[0].Agent != "jgchn-reviewer" || runs[0].Version != shaB {
+		t.Fatalf("runs on the github-jgchn PR = %v, %v", runs, err)
+	}
+}

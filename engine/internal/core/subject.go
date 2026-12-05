@@ -120,6 +120,9 @@ type Snapshot interface {
 	// a person looks at the subject ("" when it has no page).
 	Label() string
 	URL() string
+	// Scope is the part of its origin the source lists on its own (a GitHub
+	// repo): watched_since is kept per agent and scope.
+	Scope() string
 	CEL() map[string]any
 }
 

@@ -11,13 +11,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -44,16 +42,6 @@ type Tokens struct {
 	Write  string
 	Read   string
 	Public string
-}
-
-// TokensFromEnv reads the tokens from the environment variables the jingles-github
-// Secrets populate.
-func TokensFromEnv() Tokens {
-	return Tokens{
-		Write:  os.Getenv(config.EnvGitHubToken),
-		Read:   os.Getenv(config.EnvGitHubRead),
-		Public: os.Getenv(config.EnvGitHubPublic),
-	}
 }
 
 // Options configure a Client. Only Owner is required.

@@ -15,22 +15,16 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// GitHub is what the engine reads and writes on GitHub; *github.Client is one.
-type GitHub interface {
-	core.GitHub
-	ListPRs(ctx context.Context, repo string) (*github.Listing, error)
-	ListIssues(ctx context.Context, repo string) (*github.Listing, error)
-	ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*github.Listing, error)
-	Snapshot(ctx context.Context, kind core.SubjectKind, ref github.Ref, opts github.SnapshotOptions) (core.Snapshot, error)
-	Recheck(kind core.SubjectKind, ref github.Ref)
-	MarkedReviews(ctx context.Context, ref github.Ref) ([]github.Posted, error)
+// Sources opens connections' sources; *adapter.Connections is one.
+type Sources interface {
+	Source(ctx context.Context, conn string) (adapter.Source, error)
 }
 
 // Launcher starts and ends run pods; *k8s.Launcher is one.
@@ -62,13 +56,16 @@ type Builtin interface {
 
 // Deps is what the engine runs on. Config is a func because config.yaml reloads.
 type Deps struct {
-	Store    *store.Store
+	Store *store.Store
+	// Sources are what the watch polls, one per connection.
+	Sources Sources
+	// GitHub is what the engine still calls on GitHub directly.
 	GitHub   GitHub
 	Launcher Launcher
 	Agents   AgentSets
 	Config   func() *config.Config
-	// SyncMirror fetches a repo's mirror before a run that checks out code.
-	SyncMirror func(ctx context.Context, repo string) error
+	// SyncMirror fetches the subject's mirror before a run that checks out code.
+	SyncMirror func(ctx context.Context, key core.SubjectKey) error
 	Gate       Gate    // nil: an agent with gate: never runs, with an alert
 	Reviews    Builtin // review delivery; nil until it is wired
 	// ReconcileProxy is api-proxy's startup Reconcile; nil skips it.
@@ -87,7 +84,10 @@ type Deps struct {
 // runs Step.
 type Engine struct {
 	d         Deps
-	lastWatch map[core.SubjectKind]time.Time
+	lastWatch map[watchKey]time.Time
+	// refresh are the subjects each watch looks at again on its next Poll, since
+	// storing or evaluating their last change failed.
+	refresh   map[watchKey][]core.SubjectKey
 	lastPrune time.Time
 	// lastReviews is when review delivery last ticked.
 	lastReviews time.Time
@@ -108,7 +108,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[core.SubjectKind]time.Time{}, launchFails: map[int64]launchFail{}, watchedAt: map[string]time.Time{}}
+	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, watchedAt: map[string]time.Time{}}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each
@@ -137,15 +137,21 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// reviewsEvery is how often review delivery ticks: as often as the PR watch, since
-// each tick reads GitHub for every draft; a minute without one.
+// reviewsEvery is how often review delivery ticks: as often as the fastest PR
+// watch, since each tick reads GitHub for every draft; a minute without one.
 func reviewsEvery(cfg *config.Config, set *agentfile.Set) time.Duration {
+	every := time.Duration(0)
 	if set != nil {
-		if agents := watchAgents(cfg, set)[core.KindPR]; len(agents) > 0 {
-			return watchEvery(agents)
+		for _, w := range watches(cfg, set) {
+			if w.key.kind == core.KindPR && (every == 0 || watchEvery(w.agents) < every) {
+				every = watchEvery(w.agents)
+			}
 		}
 	}
-	return time.Minute
+	if every == 0 {
+		return time.Minute
+	}
+	return every
 }
 
 // Step is one pass: watch the kinds that are due, finish ended runs, queue the

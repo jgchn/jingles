@@ -112,7 +112,7 @@ func (e *Engine) endHolds(ctx context.Context, cfg *config.Config, a *agentfile.
 		return true
 	}
 	cur := snap.CEL()
-	return e.truth(ctx, a.Name+" ends if", &end.If, e.watchVars(ctx, cfg, cur, cur, st))
+	return e.truth(ctx, a.Name+" ends if", &end.If, e.watchVars(ctx, cfg, cur, cur, snap.Scope(), st))
 }
 
 // handoff gives the subject to the next agent. When the run moved the head (a

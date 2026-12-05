@@ -78,7 +78,8 @@ func TestRunLifecycle(t *testing.T) {
 		h := newHarness(t)
 		var synced []string
 		fail := true
-		h.deps.SyncMirror = func(_ context.Context, r string) error {
+		h.deps.SyncMirror = func(_ context.Context, k core.SubjectKey) error {
+			r := github.RefOf(k).Repo
 			synced = append(synced, r)
 			if fail {
 				return errors.New("fetch failed")

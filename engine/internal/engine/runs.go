@@ -18,7 +18,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -390,10 +389,12 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	r.AgentsConfigMap = p.name
 	r.Version = snap.Version()
 	if a.Checkout != core.CheckoutNone {
-		ok, tried := synced[github.RefOf(key).Repo]
+		// One fetch per mirror (an origin's scope, a GitHub repo) each pass.
+		mirror := key.Origin + "/" + snap.Scope()
+		ok, tried := synced[mirror]
 		if !tried {
-			ok = e.syncMirror(ctx, key)
-			synced[github.RefOf(key).Repo] = ok
+			ok = e.syncMirror(ctx, snap)
+			synced[mirror] = ok
 		}
 		if !ok {
 			return false, false
@@ -489,12 +490,12 @@ func imageKey(a *agentfile.Agent) string {
 	return "agent"
 }
 
-func (e *Engine) syncMirror(ctx context.Context, key core.SubjectKey) bool {
+func (e *Engine) syncMirror(ctx context.Context, snap core.Snapshot) bool {
 	if e.d.SyncMirror == nil {
 		return true
 	}
-	if err := e.d.SyncMirror(ctx, github.RefOf(key).Repo); err != nil {
-		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", github.RefOf(key).Repo, err), nil)
+	if err := e.d.SyncMirror(ctx, snap.Key()); err != nil {
+		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", snap.Scope(), err), nil)
 		return false
 	}
 	return true

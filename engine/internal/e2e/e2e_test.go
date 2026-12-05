@@ -27,6 +27,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -207,7 +209,7 @@ func newWorld(t *testing.T) *world {
 			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(r.Subject).Number) + `$`)
 		}}
 	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: conf},
+		Store: st, GitHub: gh, Snapshots: &proxy.StoredSnapshots{Store: st, GitHub: gh, Config: conf},
 		Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf,
 		AgentSets: func(string) (*agentfile.Set, error) { return w.set, nil },
 		Clock:     w.clock, Log: log,
@@ -217,8 +219,18 @@ func newWorld(t *testing.T) *world {
 
 	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
 	w.eng = engine.New(engine.Deps{
-		Store: st, GitHub: gh, Launcher: w.l, Agents: sets{w}, Config: conf,
-		SyncMirror: func(ctx context.Context, r string) error { return mirrors.Sync(ctx, r, "") },
+		Store: st, GitHub: engineGitHub{gh}, Launcher: w.l, Agents: sets{w}, Config: conf,
+		Sources: &adapter.Connections{
+			Connection: func(name string) (string, adapter.Connection, error) {
+				adp, c, _ := w.cfg.AdapterConnection(name)
+				return adp, c, nil
+			},
+			// The watch reads through the test's client, which has the fake's tokens.
+			Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+				return ghadapter.NewSource(gh, c, w.clock)
+			},
+		},
+		SyncMirror: func(ctx context.Context, k core.SubjectKey) error { return mirrors.Sync(ctx, github.RefOf(k).Repo, "") },
 		Gate:       fakeLLM{}, Reviews: reviews, ReconcileProxy: px.Reconcile,
 		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
 	})
@@ -495,4 +507,16 @@ func (fakeLLM) Gate(context.Context, string, map[string]any) (bool, error) {
 }
 func (fakeLLM) Judge(context.Context, string, []string) (bool, error) {
 	return false, fmt.Errorf("no LLM in the e2e test")
+}
+
+// engineGitHub is the engine's GitHub over the client, as jingles-controller's.
+type engineGitHub struct{ *github.Client }
+
+func (g engineGitHub) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]engine.MarkedReview, error) {
+	posted, err := g.Client.MarkedReviews(ctx, github.RefOf(key))
+	out := make([]engine.MarkedReview, len(posted))
+	for i, p := range posted {
+		out[i] = engine.MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker}
+	}
+	return out, err
 }

@@ -1,17 +1,11 @@
 package engine
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/proxy"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // RenderGrant is the agent's grant as its prompt sees it (cluster-prompt.md's
@@ -67,39 +61,6 @@ func RenderGrant(cfg *config.Config, agent, conn string) string {
 	}
 	b.WriteString("Anything else is refused with a reason; a refusal is an answer, not an error to retry.")
 	return b.String()
-}
-
-// SnapshotSource is the live snapshot reads api-proxy falls back to;
-// *github.Client is one.
-type SnapshotSource interface {
-	Snapshot(ctx context.Context, kind core.SubjectKind, ref github.Ref, opts github.SnapshotOptions) (core.Snapshot, error)
-	CI(ctx context.Context, ref github.Ref, ignoreChecks []string) (github.CI, error)
-}
-
-// Snapshots implements proxy.Snapshots: the subject as the watch last stored it,
-// or a live read when the watch has not seen it, and CI read live, since scopes
-// such as when-green must see the head as it is now.
-type Snapshots struct {
-	Store  *store.Store
-	GitHub SnapshotSource
-	Config func() *config.Config
-}
-
-var _ proxy.Snapshots = (*Snapshots)(nil)
-
-func (s *Snapshots) Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error) {
-	snap, err := s.Store.GetSubject(ctx, key)
-	if err == nil && snap.Key().Kind == kind {
-		return snap, nil
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: s.Config().Settings(key.Origin).Review.IncludeTeamRequests})
-}
-
-func (s *Snapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error) {
-	return s.GitHub.CI(ctx, github.RefOf(key), ignoreChecks)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -179,6 +179,7 @@ func (p *PR) Open() bool             { return p.State == "open" }
 func (p *PR) ClosedTime() time.Time  { return p.ClosedAt }
 func (p *PR) Label() string          { return subjectLabel(p.Repo, p.Number, p.Title) }
 func (p *PR) URL() string            { return url(core.KindPR, p.Repo, p.Number) }
+func (p *PR) Scope() string          { return p.Repo }
 
 // ActivityAt counts a review request as a person's act too, so it resets
 // rounds as a comment does.
@@ -267,6 +268,7 @@ func (i *Issue) ClosedTime() time.Time  { return i.ClosedAt }
 func (i *Issue) ActivityAt() time.Time  { return i.HumanActivityAt }
 func (i *Issue) Label() string          { return subjectLabel(i.Repo, i.Number, i.Title) }
 func (i *Issue) URL() string            { return url(core.KindIssue, i.Repo, i.Number) }
+func (i *Issue) Scope() string          { return i.Repo }
 
 // Version is "" for issues: they have no commit.
 func (i *Issue) Version() string { return "" }
