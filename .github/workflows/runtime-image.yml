@@ -1,0 +1,106 @@
+name: Runtime image
+
+# Build the adapter runtime's image (runtime/Dockerfile: Go and the supervisor), check it
+# as the cluster runs adapter pods (scripts/runtime-image-check.sh: an adapter built from
+# a source tarball turns ready, and the GitHub mirror's image-only tests under the adapter
+# pod's memory limit), and push it to ghcr only if that passes, and only from main.
+# It follows image.yml's design, which says why:
+# - Keyed by its inputs: main pushes `inputs-<key>` beside `<sha>` and `main` after the
+#   check passed, and a later commit with the same key only retags, so every main commit
+#   has its `<sha>` tag for RUNTIME_IMAGE. Only tags main pushed are trusted.
+# - Layers come from the GitHub Actions cache under its own scope (`runtime`), so it never
+#   evicts the engine image's; only main writes it.
+# Adapter code is not in the image: a change under adapters/ builds it only when the check
+# runs it (the mirror's tests).
+
+on:
+  push:
+    branches: [main]
+  # Keep this list in step with the `inputs` step's.
+  pull_request:
+    paths:
+      - runtime/**
+      - adapterkit/**
+      - .dockerignore
+      - scripts/runtime-image-check.sh
+      - adapters/github/go.mod
+      - adapters/github/go.sum
+      - adapters/github/mirror/**
+      - .github/workflows/runtime-image.yml
+  workflow_dispatch:
+
+concurrency:
+  group: runtime-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/jgchn/jingles-adapter-runtime
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Key the image by its inputs
+        id: inputs
+        run: |
+          key=$(git ls-tree -r HEAD -- runtime adapterkit .dockerignore scripts/runtime-image-check.sh \
+            adapters/github/go.mod adapters/github/go.sum adapters/github/mirror \
+            .github/workflows/runtime-image.yml | git hash-object --stdin)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.inputs.outputs.push == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Look for the image main already built and checked from these inputs
+        id: built
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:inputs-$KEY" >/dev/null 2>&1; then
+            echo "Already built and checked on main as $IMAGE:inputs-$KEY"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build for the check
+        if: steps.built.outputs.hit != 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          # The repo root, so the build sees adapterkit/; .dockerignore keeps it to the inputs.
+          context: .
+          file: runtime/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: jingles-adapter-runtime:check
+          labels: |
+            org.opencontainers.image.source=https://github.com/jgchn/jingles
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=runtime
+          cache-to: ${{ steps.inputs.outputs.push == 'true' && 'type=gha,scope=runtime,mode=max' || '' }}
+      - name: Check the image as the cluster runs it
+        if: steps.built.outputs.hit != 'true'
+        run: scripts/runtime-image-check.sh jingles-adapter-runtime:check
+
+      - name: Push the checked image
+        if: steps.built.outputs.hit != 'true' && steps.inputs.outputs.push == 'true'
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: |
+          for tag in "$GITHUB_SHA" "inputs-$KEY" main; do
+            docker tag jingles-adapter-runtime:check "$IMAGE:$tag"
+            docker push --quiet "$IMAGE:$tag"
+          done
+      - name: Tag the image main already checked
+        if: steps.built.outputs.hit == 'true' && steps.inputs.outputs.push == 'true'
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" --tag "$IMAGE:main" "$IMAGE:inputs-$KEY"

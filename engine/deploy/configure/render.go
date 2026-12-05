@@ -115,35 +115,16 @@ func secrets(v *values) []secret {
 	return out
 }
 
-// connectionSecrets mounts every connection's Secrets into the controller, one
-// directory per role under config.ConnectionSecretsDir, so an adapter finds its
-// connection's tokens by name. configure renders the github connection's and
-// the alerts connection's Secrets (from jingles.env); another connection's you
-// create yourself, and the controller does not start until they exist.
-func connectionSecrets(cfg *config.Config) (patch, bool) {
-	var ops []op
-	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
-		secrets := cfg.Connections[conn].Secrets
-		for _, role := range slices.Sorted(maps.Keys(secrets)) {
-			vol := config.SecretVolume(conn, role)
-			ops = append(ops,
-				op{"add", "/spec/template/spec/volumes/-", map[string]any{
-					"name": vol, "secret": map[string]any{"secretName": secrets[role]},
-				}},
-				op{"add", "/spec/template/spec/containers/0/volumeMounts/-", map[string]any{
-					"name": vol, "mountPath": config.ConnectionSecretsDir + "/" + conn + "/" + role, "readOnly": true,
-				}})
-		}
-	}
-	if len(ops) == 0 {
-		return patch{}, false
-	}
-	return jsonPatch("Deployment", "jingles-controller", ops...), true
+// partOf labels every object of an overlay, its selectors included. The
+// adapters overlay has its own, so it applies alone with the same selectors.
+func partOf() []labels {
+	return []labels{{Pairs: map[string]string{
+		"app.kubernetes.io/name": "jingles", "app.kubernetes.io/part-of": "jingles"}}}
 }
 
-// render writes the overlays into out, which it empties first: the main one and
-// verify/.
-func render(out, deployDir string, v *values, cfg *config.Config, configYAML []byte, agents map[string]string, commit string) error {
+// render writes the overlays into out, which it empties first: the main one,
+// adapters/ (which the main one includes), and verify/.
+func render(out, deployDir, repo string, v *values, cfg *config.Config, configYAML []byte, agents map[string]string, commit string, key []byte) error {
 	if err := os.RemoveAll(out); err != nil {
 		return err
 	}
@@ -193,27 +174,47 @@ func render(out, deployDir string, v *values, cfg *config.Config, configYAML []b
 	// Each secret value goes to a 0600 file that a secretGenerator reads, so none is
 	// on a command line or printed, and rendering needs no cluster.
 	var secretGens []generator
-	for _, s := range secrets(v) {
-		dir := filepath.Join(out, "secrets", s.name)
+	writeSecret := func(name string, keys map[string]string) error {
+		dir := filepath.Join(out, "secrets", name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		g := generator{Name: s.name, Options: genOptions{DisableNameSuffixHash: true}}
-		for _, k := range s.keys {
-			if err := os.WriteFile(filepath.Join(dir, k), []byte(v.get(k)), 0o600); err != nil {
+		g := generator{Name: name, Options: genOptions{DisableNameSuffixHash: true}}
+		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			if err := os.WriteFile(filepath.Join(dir, k), []byte(keys[k]), 0o600); err != nil {
 				return err
 			}
-			g.Files = append(g.Files, k+"=secrets/"+s.name+"/"+k)
+			g.Files = append(g.Files, k+"=secrets/"+name+"/"+k)
 		}
 		secretGens = append(secretGens, g)
+		return nil
+	}
+	for _, s := range secrets(v) {
+		keys := map[string]string{}
+		for _, k := range s.keys {
+			keys[k] = v.get(k)
+		}
+		if err := writeSecret(s.name, keys); err != nil {
+			return err
+		}
+	}
+	// Each connection's adapter token, which its pod and the controller mount.
+	for _, conn := range cfg.Origins() {
+		if err := writeSecret(adapterPrefix+conn, map[string]string{tokenKeyName: adapterToken(key, conn)}); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(filepath.Join(out, "secrets"), 0o700); err != nil {
 		return err
 	}
 
-	main := newKustomization(v, base)
-	main.Labels = []labels{{Pairs: map[string]string{
-		"app.kubernetes.io/name": "jingles", "app.kubernetes.io/part-of": "jingles"}}}
+	adapters, err := adapterPods(filepath.Join(out, "adapters"), repo, v, cfg)
+	if err != nil {
+		return err
+	}
+
+	main := newKustomization(v, base, "adapters")
+	main.Labels = partOf()
 	main.ConfigMapGenerator = []generator{
 		// The controller and run pods mount it by this name (cluster.config_map), and
 		// the kubelet updates it in place, so no hash suffix.
@@ -239,18 +240,27 @@ func render(out, deployDir string, v *values, cfg *config.Config, configYAML []b
 		"to":    peers,
 		"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
 	}}}
+	// Adapters reach the module proxy (as deps Jobs do) and their outside
+	// systems on HTTPS.
+	var adapterPeers []any
+	for _, c := range slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(v.depsCIDRs), v.adapterCIDRs...)))) {
+		adapterPeers = append(adapterPeers, map[string]any{"ipBlock": map[string]any{"cidr": c}})
+	}
+	adapterOps := []op{{"add", "/spec/egress/-", map[string]any{
+		"to":    adapterPeers,
+		"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
+	}}}
 	if v.dnsNamespace != baseDNSNamespace {
-		// The first egress rule of both policies is DNS.
+		// The first egress rule of these policies is DNS.
 		dns := op{"replace", dnsSelectorPath, v.dnsNamespace}
-		agentOps, depsOps = append(agentOps, dns), append(depsOps, dns)
+		agentOps, depsOps, adapterOps = append(agentOps, dns), append(depsOps, dns), append(adapterOps, dns)
 	}
 	main.Patches = []patch{
 		jsonPatch("NetworkPolicy", "jingles-agent-egress", agentOps...),
 		jsonPatch("NetworkPolicy", "jingles-deps-egress", depsOps...),
+		jsonPatch("NetworkPolicy", "jingles-adapter", adapterOps...),
 		jsonPatch("PersistentVolumeClaim", pvcName, op{"add", "/spec/storageClassName", v.storageClass}),
-	}
-	if p, ok := connectionSecrets(cfg); ok {
-		main.Patches = append(main.Patches, p)
+		tokenMounts(cfg.Origins()),
 	}
 
 	verify := newKustomization(v, verifyDir)
@@ -261,13 +271,30 @@ func render(out, deployDir string, v *values, cfg *config.Config, configYAML []b
 		}})}
 
 	for dir, k := range map[string]kustomization{
-		"": main, "verify": verify,
+		"": main, "adapters": adapters, "verify": verify,
 	} {
 		if err := writeKustomization(filepath.Join(out, dir), k); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// writeObjects writes Kubernetes objects as one YAML stream.
+func writeObjects(file string, objs ...any) error {
+	var buf bytes.Buffer
+	buf.WriteString("# Generated by engine/deploy/configure; do not edit, re-run it.\n")
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	for _, o := range objs {
+		if err := enc.Encode(o); err != nil {
+			return err
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(file, buf.Bytes(), 0o644)
 }
 
 func writeKustomization(dir string, k kustomization) error {

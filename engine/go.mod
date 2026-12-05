@@ -3,9 +3,7 @@ module github.com/jgchn/jingles/engine
 go 1.27
 
 require (
-	cel.dev/cel-go v0.32.0
-	github.com/robfig/cron/v3 v3.0.1
-	github.com/vektah/gqlparser/v2 v2.5.27
+	github.com/jgchn/jingles/adapterkit v0.0.0
 	go.yaml.in/yaml/v3 v3.0.4
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
@@ -14,6 +12,7 @@ require (
 )
 
 require (
+	cel.dev/cel-go v0.32.0 // indirect
 	cel.dev/expr v0.25.1 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
@@ -70,3 +69,5 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+replace github.com/jgchn/jingles/adapterkit => ../adapterkit

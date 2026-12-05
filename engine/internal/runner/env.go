@@ -3,7 +3,7 @@
 // starts claude or a script, sandbox-run, the LLM sidecar, and what every helper
 // shares (the api-proxy client, exit codes). The GitHub helpers the agent calls
 // (jingles-gh, jingles-gh-get, jingles-git, jingles-push) are in
-// adapter/github/pod. The helpers are the agent's only way out of its pod; none
+// runpod/github. The helpers are the agent's only way out of its pod; none
 // of them holds a GitHub token.
 package runner
 
@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Environment variables beyond core's contract that the launcher sets, copied

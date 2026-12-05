@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Accessors api-proxy needs beyond the shared ones.

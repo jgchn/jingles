@@ -17,9 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 var ctx = context.Background()
@@ -271,7 +271,7 @@ func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
 func tokenMounted(t *testing.T, pod *corev1.PodSpec, c corev1.Container) {
 	t.Helper()
 	tok := volumesOf(pod)["token"].Secret
-	if tok == nil || *tok.DefaultMode != 0o400 {
+	if tok == nil || *tok.DefaultMode != 0o444 {
 		t.Fatalf("token volume = %+v", tok)
 	}
 	var found bool

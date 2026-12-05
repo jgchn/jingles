@@ -4,15 +4,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
-// reviewer is the design doc's reviewer (adapter/github/loadtest checks the
+// reviewer is the design doc's reviewer (engine/adaptertests/loadtest checks the
 // doc's own) on the fake adapter.
 const reviewer = `---
 kind: agent
@@ -88,7 +89,7 @@ triggers:
 `
 
 func TestInstallForm(t *testing.T) {
-	a, err := Parse("pr-reviewer.md", reviewer)
+	a, err := Parse("pr-reviewer.md", reviewer, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,18 +136,14 @@ func TestParseErrors(t *testing.T) {
 		{"run on claude", "model: inherit", "model: inherit\nrun: x.py", "run: is for runtime: script"},
 		{"bad checkout", "checkout: write", "checkout: all", "checkout must be"},
 		{"bad kind", "kind: item }", "kind: discussion }", "source.kind"},
-		{"connection of no adapter", "connection: fake", "connection: gitlab", "source.connection must name a connection of an adapter"},
-		{"no connection", "connection: fake, ", "", "source.connection must name a connection of an adapter"},
+		{"connection of no adapter", "connection: fake", "connection: gitlab", "source.connection gitlab is named after no adapter that reported"},
+		{"no connection", "connection: fake, ", "", "source.connection must name a connection"},
 		{"fast source", "kind: item }", "kind: item, every: 1s }", "at least 10s"},
-		{"unknown source key", "kind: item }", "kind: item, cron: '0 8 * * *' }", "field cron not found"},
+		{"unknown source key", "kind: item }", "kind: item, cron: '0 8 * * *' }", "source.cron: a fake source takes no cron"},
 		{"schedule with a connection", "kind: item }", "kind: item, schedule: '0 8 * * *', tz: UTC }", "source.schedule takes no connection"},
-		{"bad cron", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * *', tz: America/New_York }", "want 5 cron fields"},
-		{"cron with seconds", "source: { connection: fake, kind: item }", "source: { schedule: '0 0 8 * * *', tz: America/New_York }", "want 5 cron fields"},
-		{"unknown tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: Mars/Olympus }", "unknown time zone"},
-		{"tz abbreviation", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: EST }", "an IANA time zone"},
-		{"no tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *' }", "tz is required"},
-		{"catch_up under every", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, every: 5m, catch_up: 1m }", "must be at least source.every"},
 		{"schedule with triggers", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC }", "takes no triggers or first_sight"},
+		{"schedule option", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, at: noon }", "source: at: not an option of the schedule"},
+		{"options without a source", "source: { connection: fake, kind: item }", "source: { tz: UTC }", "source.connection must name"},
 		{"schedule as a connection", "connection: fake", "connection: schedule", "schedule is built in"},
 		{"old watch key", "source: { connection: fake, kind: item }", "watch: { subject: pr }", "watch: is now source:"},
 		{"trigger syntax", `old.ci.state != "failure"`, `old.ci.state !=`, "triggers.ci_failed"},
@@ -179,10 +176,29 @@ func TestParseErrors(t *testing.T) {
 		if text == base {
 			t.Fatalf("%s: %q not found", tt.name, tt.from)
 		}
-		_, err := Parse("pr-fixer.md", text)
+		_, err := Parse("pr-fixer.md", text, testAdapters())
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
 		}
+	}
+}
+
+// A schedule source is the schedule's options, as the schedule resolves them
+// (its stand-in keeps them as written); the agent runs on each slot's first
+// sight.
+func TestScheduleSource(t *testing.T) {
+	text := strings.Replace(fixer, "source: { connection: fake, kind: item }\ntriggers:\n  ci_failed: new.ci.state == \"failure\" && old.ci.state != \"failure\"\n",
+		"source: { schedule: '0 8 * * 1-5', tz: America/New_York, catch_up: 2h }\n", 1)
+	a, err := Parse("pr-fixer.md", text, testAdapters())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"schedule": "0 8 * * 1-5", "tz": "America/New_York", "catch_up": "2h"}
+	if s := a.Source; s.Connection != "schedule" || s.Kind != "slot" || s.Conn() != "" || !reflect.DeepEqual(s.Options, want) {
+		t.Errorf("source is %+v", s)
+	}
+	if a.FirstSight.Source != "true" || len(a.Triggers) > 0 {
+		t.Errorf("first_sight %q, triggers %v", a.FirstSight.Source, a.Triggers)
 	}
 }
 
@@ -190,7 +206,7 @@ func TestParseErrors(t *testing.T) {
 // the grant at deploy, so an agent file cannot do what its grant does not allow.
 func TestEndActionRules(t *testing.T) {
 	text := strings.Replace(fixer, "DONE: {}", "DONE: { do: fake.close }", 1)
-	a, err := Parse("pr-fixer.md", text)
+	a, err := Parse("pr-fixer.md", text, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,35 +217,35 @@ func TestEndActionRules(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ends.DONE.do: fake.close needs item.close") {
 		t.Errorf("not granted: err = %v", err)
 	}
-	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: item }", "kind: note }", 1))
+	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: item }", "kind: note }", 1), testAdapters())
 	if err == nil || !strings.Contains(err.Error(), "needs a source of kind item on a fake connection") {
 		t.Errorf("on issues: err = %v", err)
 	}
 	// A second fake connection is a fake source too, without config.yaml.
-	b, err := Parse("pr-fixer.md", strings.Replace(text, "connection: fake", "connection: fake-jgchn", 1))
+	b, err := Parse("pr-fixer.md", strings.Replace(text, "connection: fake", "connection: fake-jgchn", 1), testAdapters())
 	if err != nil || b.Source.Connection != "fake-jgchn" || b.Source.Adapter != "fake" {
 		t.Errorf("fake-jgchn: %+v, %v", b, err)
 	}
 }
 
 func TestScriptAgent(t *testing.T) {
-	a, err := Parse("pr-assigner.md", assigner)
+	a, err := Parse("pr-assigner.md", assigner, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a.Runtime != core.RuntimeScript || a.Run != "assigner.py" || a.Source.Every != 5*time.Minute || a.UsesSandbox() {
 		t.Errorf("assigner = %+v", a)
 	}
-	if _, err := Parse("x.md", strings.Replace(assigner, "run: assigner.py\n", "", 1)); err == nil || !strings.Contains(err.Error(), "needs run:") {
+	if _, err := Parse("x.md", strings.Replace(assigner, "run: assigner.py\n", "", 1), testAdapters()); err == nil || !strings.Contains(err.Error(), "needs run:") {
 		t.Errorf("script without run: err = %v", err)
 	}
-	if _, err := Parse("x.md", strings.Replace(assigner, "checkout: read", "checkout: read\ntools: Bash", 1)); err == nil || !strings.Contains(err.Error(), "only to runtime: claude") {
+	if _, err := Parse("x.md", strings.Replace(assigner, "checkout: read", "checkout: read\ntools: Bash", 1), testAdapters()); err == nil || !strings.Contains(err.Error(), "only to runtime: claude") {
 		t.Errorf("script with tools: err = %v", err)
 	}
 }
 
 func TestNoFrontmatterIsCriteria(t *testing.T) {
-	if _, err := Parse("pr-ci-approver.md", "# When a PR's CI can run\n"); !errors.Is(err, ErrNoFrontmatter) {
+	if _, err := Parse("pr-ci-approver.md", "# When a PR's CI can run\n", testAdapters()); !errors.Is(err, ErrNoFrontmatter) {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -248,7 +264,7 @@ func validSet(t *testing.T) map[string]string {
 }
 
 func TestLoadSet(t *testing.T) {
-	s, err := Load(validSet(t))
+	s, err := Load(validSet(t), testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +306,9 @@ func TestLoadSetProblems(t *testing.T) {
 		{"run file missing", func(f map[string]string) {
 			delete(f, "assigner.py")
 		}, []string{"pr-assigner.md"}, "run: assigner.py is not in the set"},
+		{"source of an adapter that has not reported", func(f map[string]string) {
+			f["pr-assigner.md"] = strings.Replace(assigner, "connection: fake", "connection: gitlab", 1)
+		}, []string{"pr-assigner.md"}, "no adapter that reported"},
 		{"gate is not criteria", func(f map[string]string) {
 			f["pr-assigner.md"] = strings.Replace(assigner, "checkout: read", "checkout: read\ngate: pr-fixer.md", 1)
 		}, []string{"pr-assigner.md"}, "not a criteria file"},
@@ -297,7 +316,7 @@ func TestLoadSetProblems(t *testing.T) {
 	for _, tt := range tests {
 		files := validSet(t)
 		tt.change(files)
-		s, err := Load(files)
+		s, err := Load(files, testAdapters())
 		if err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 			continue
@@ -319,7 +338,7 @@ func TestLoadSetProblems(t *testing.T) {
 	// A broken pr-fixer leaves the reviewer, which hands off to it, running.
 	files := validSet(t)
 	files["pr-fixer.md"] = strings.Replace(fixer, "Bash,", "WebSearch,", 1)
-	if s, _ := Load(files); s.Agents["pr-reviewer"] == nil {
+	if s, _ := Load(files, testAdapters()); s.Agents["pr-reviewer"] == nil {
 		t.Error("the reviewer should survive a broken fixer")
 	}
 }
@@ -339,7 +358,7 @@ func TestLoadSetErrors(t *testing.T) {
 	for _, tt := range tests {
 		files := validSet(t)
 		tt.change(files)
-		_, err := Load(files)
+		_, err := Load(files, testAdapters())
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
 		}
@@ -363,7 +382,7 @@ func TestLoadDirKubeletLayout(t *testing.T) {
 	if err := os.Symlink(filepath.Base(data), filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
 	}
-	s, err := LoadDir(dir)
+	s, err := LoadDir(dir, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +402,7 @@ func TestSnapshotFieldsChecked(t *testing.T) {
 	} {
 		files := validSet(t)
 		files["pr-fixer.md"] = strings.Replace(fixer, `new.ci.state == "failure" && old.ci.state != "failure"`, tc.trigger, 1)
-		s, err := Load(files)
+		s, err := Load(files, testAdapters())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -22,8 +22,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Paths and names inside a run's pod.
@@ -428,9 +428,11 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 			LocalObjectReference: corev1.LocalObjectReference{Name: c.ConfigMap}}}},
 		corev1.Volume{Name: "agents", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: run.AgentsConfigMap}, DefaultMode: &agentsMode}}},
-		// 0400: only the pod's user reads it (the kubelet adds group read for fsGroup).
+		// 0444: the kubelet mounts it owned by root, and the pod sets no fsGroup
+		// (that would chown the PVC on every run), so the image's non-root user
+		// needs other-read. Only the agent container mounts it.
 		corev1.Volume{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: TokenSecretName(run.ID), DefaultMode: ptr(int32(0o400))}}},
+			SecretName: TokenSecretName(run.ID), DefaultMode: ptr(int32(0o444))}}},
 	)
 
 	container := corev1.Container{

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // fakeClaude records its env, argv, cwd, and token file in $FAKE_LOG, then prints
@@ -71,7 +71,7 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 	writeFile(t, token, "run-test")
 	os.Chmod(token, 0o400)
 	runDir := filepath.Join(m.data, "runs", "5")
-	a, err := agentfile.Parse("pr-test.md", text)
+	a, err := agentfile.Parse("pr-test.md", text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

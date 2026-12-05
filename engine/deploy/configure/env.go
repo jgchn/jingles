@@ -15,12 +15,12 @@ import (
 
 // The keys of jingles.env (jingles.env.example says what each is).
 var (
-	requiredKeys = []string{"NAMESPACE", "IMAGE", "STORAGE_CLASS", "GITHUB_USER", "REPOS", "GITHUB_TOKEN",
+	requiredKeys = []string{"NAMESPACE", "IMAGE", "RUNTIME_IMAGE", "STORAGE_CLASS", "GITHUB_USER", "REPOS", "GITHUB_TOKEN",
 		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
 		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN",
-		"SLACK_DIGEST_WEBHOOK_URL", "DNS_NAMESPACE"}
+		"SLACK_DIGEST_WEBHOOK_URL", "DNS_NAMESPACE", "ADAPTER_MEMORY", "ADAPTER_EGRESS_CIDRS"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -53,6 +53,9 @@ type values struct {
 	namespace, storageClass     string
 	dnsNamespace                string // of the cluster DNS pods, for the DNS egress rules
 	imageName, imageTag, digest string // one of tag and digest
+	runtimeImage                imageRef
+	adapterMemory               map[string]quantity // by adapter
+	adapterCIDRs                []string
 	repos                       []string
 	litellmCIDR                 string
 	litellmPort                 int
@@ -146,22 +149,13 @@ func check(env map[string]string) (*values, error) {
 	}
 	// Only immutable images: a new push can't change a running deploy, and
 	// IfNotPresent is safe.
-	image := env["IMAGE"]
-	if name, d, ok := strings.Cut(image, "@"); ok {
-		v.imageName, v.digest = name, d
-		if !digestRE.MatchString(d) {
-			bad("IMAGE has a bad digest; %s", imageHint)
-		}
-	} else if i := strings.LastIndex(image, ":"); i > 0 && !strings.Contains(image[i:], "/") {
-		v.imageName, v.imageTag = image[:i], image[i+1:]
-		if !shaTagRE.MatchString(v.imageTag) {
-			bad("IMAGE tag %q is not a commit sha; %s", v.imageTag, imageHint)
-		}
-	} else {
-		bad("IMAGE has no tag or digest; %s", imageHint)
+	img, err := parseImage("IMAGE", env["IMAGE"])
+	if err != nil {
+		errs = append(errs, err)
 	}
-	if v.imageName != "" && !strings.Contains(v.imageName, "/") {
-		bad("IMAGE must name a registry and repository; %s", imageHint)
+	v.imageName, v.imageTag, v.digest = img.name, img.tag, img.digest
+	if v.runtimeImage, err = parseImage("RUNTIME_IMAGE", env["RUNTIME_IMAGE"]); err != nil {
+		errs = append(errs, err)
 	}
 	for _, r := range strings.Split(env["REPOS"], ",") {
 		if r = strings.TrimSpace(r); r != "" {
@@ -188,17 +182,20 @@ func check(env map[string]string) (*values, error) {
 		bad("LITELLM_PORT must be a port number")
 	}
 	v.litellmPort = port
-	for _, c := range strings.Split(env["DEPS_EGRESS_CIDRS"], ",") {
-		if c = strings.TrimSpace(c); c == "" {
-			continue
-		}
-		if _, _, err := net.ParseCIDR(c); err != nil {
-			bad("DEPS_EGRESS_CIDRS: %q is not a CIDR (add /32 or /128)", c)
-		}
-		v.depsCIDRs = append(v.depsCIDRs, c)
-	}
-	if len(v.depsCIDRs) == 0 {
+	if v.depsCIDRs, err = cidrs(env, "DEPS_EGRESS_CIDRS"); err != nil {
+		errs = append(errs, err)
+	} else if len(v.depsCIDRs) == 0 {
 		bad("DEPS_EGRESS_CIDRS must list at least one CIDR")
+	}
+
+	if v.adapterCIDRs, err = cidrs(env, "ADAPTER_EGRESS_CIDRS"); err != nil {
+		errs = append(errs, err)
+	}
+	if len(v.adapterCIDRs) == 0 {
+		v.adapterCIDRs = []string{"0.0.0.0/0", "::/0"}
+	}
+	if v.adapterMemory, err = adapterMemory(env["ADAPTER_MEMORY"]); err != nil {
+		errs = append(errs, err)
 	}
 
 	v.posting = oneOf(env, "POSTING", "manual", []string{"manual", "auto"}, &errs)
@@ -232,6 +229,65 @@ func check(env map[string]string) (*values, error) {
 		v.disabled = append(v.disabled, a)
 	}
 	return v, errors.Join(errs...)
+}
+
+// imageRef is an image pinned by a commit sha tag or a digest.
+type imageRef struct{ name, tag, digest string }
+
+func parseImage(key, image string) (imageRef, error) {
+	var r imageRef
+	if name, d, ok := strings.Cut(image, "@"); ok {
+		r.name, r.digest = name, d
+		if !digestRE.MatchString(d) {
+			return r, fmt.Errorf("%s has a bad digest; %s", key, imageHint)
+		}
+	} else if i := strings.LastIndex(image, ":"); i > 0 && !strings.Contains(image[i:], "/") {
+		r.name, r.tag = image[:i], image[i+1:]
+		if !shaTagRE.MatchString(r.tag) {
+			return r, fmt.Errorf("%s tag %q is not a commit sha; %s", key, r.tag, imageHint)
+		}
+	} else {
+		return r, fmt.Errorf("%s has no tag or digest; %s", key, imageHint)
+	}
+	if !strings.Contains(r.name, "/") {
+		return r, fmt.Errorf("%s must name a registry and repository; %s", key, imageHint)
+	}
+	return r, nil
+}
+
+// cidrs is env[key], a comma-separated list of CIDRs.
+func cidrs(env map[string]string, key string) ([]string, error) {
+	var out []string
+	for _, c := range strings.Split(env[key], ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return nil, fmt.Errorf("%s: %q is not a CIDR (add /32 or /128)", key, c)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+var quantityRE = regexp.MustCompile(`^[1-9][0-9]*(Mi|Gi)$`)
+
+// adapterMemory reads ADAPTER_MEMORY: adapter=request/limit pairs, such as
+// github=768Mi/1536Mi, comma-separated.
+func adapterMemory(s string) (map[string]quantity, error) {
+	out := map[string]quantity{}
+	for _, pair := range strings.Split(s, ",") {
+		if pair = strings.TrimSpace(pair); pair == "" {
+			continue
+		}
+		name, q, _ := strings.Cut(pair, "=")
+		req, lim, _ := strings.Cut(q, "/")
+		if !agentNameRE.MatchString(name) || !quantityRE.MatchString(req) || !quantityRE.MatchString(lim) {
+			return nil, fmt.Errorf("ADAPTER_MEMORY: want adapter=request/limit, such as github=768Mi/1536Mi, got %q", pair)
+		}
+		out[name] = quantity{req, lim}
+	}
+	return out, nil
 }
 
 func oneOf(env map[string]string, key, def string, allowed []string, errs *[]error) string {

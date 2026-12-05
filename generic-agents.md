@@ -429,7 +429,7 @@ Listener and script pods get their own role labels, no service account token, an
 
 ### The engine's own data
 
-Built in as the `jingles` API (`engine/internal/adapter/jingles`): read-only, through `api-proxy`, with no connection in `config.yaml` (it reaches nothing outside and needs no secret; the controller opens it over its store, through a read-only interface). It serves two actions:
+Built in as the `jingles` API (`adapters/jingles/jingles`): read-only, through `api-proxy`, with no connection in `config.yaml` (it reaches nothing outside and needs no secret; it reads the engine's store through its Host, a bounded read-only window that only the `jingles` connection is answered on). It serves two actions:
 
 | Path | Action | Each row |
 |---|---|---|
@@ -492,7 +492,7 @@ agents:
 
 ### What the engine must have for this
 
-Built: connections of compiled-in adapters in `api-proxy` (GitHub, Slack webhooks), the `jingles` API, and the `schedule:` source. Still to build: response transforms, the `listen:` source, Slack's Web API for a bot, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
+Built: connections of the adapters in `adapters/`, each in its own pod, in `api-proxy` (GitHub, Slack webhooks), the `jingles` API, and the `schedule:` source. Still to build: response transforms, the `listen:` source, Slack's Web API for a bot, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
 
 ## Parity
 

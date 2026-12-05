@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Every claude CLI flag lives here (verified against Claude Code 2.1.x).
@@ -157,7 +157,7 @@ func (r *AgentRun) Run(ctx context.Context) core.RunResult {
 }
 
 func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
-	set, err := agentfile.LoadDir(r.AgentsDir)
+	set, err := agentfile.LoadDir(r.AgentsDir, nil)
 	if err != nil {
 		return core.RunResult{}, fmt.Errorf("agents %s: %w", r.AgentsDir, err)
 	}

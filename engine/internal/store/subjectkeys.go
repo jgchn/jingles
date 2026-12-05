@@ -237,5 +237,9 @@ CREATE INDEX audit_subject ON audit (subject, agent, action);
 CREATE INDEX review_drafts_subject ON review_drafts (subject, status);
 CREATE INDEX review_drafts_review ON review_drafts (review_id) WHERE review_id != 0;
 CREATE INDEX review_feedback_agent ON review_feedback (agent, created_at);
-`)
+`,
+		// 12: records (records.go).
+		recordsMigration,
+		// 13: end actions that wait for their adapter (engine.go).
+		endActionsMigration)
 }

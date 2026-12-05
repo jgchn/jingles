@@ -332,7 +332,8 @@ func parse(a *assembler) (*config.Config, error) {
 	return cfg, nil
 }
 
-// checkWiring fails when config.yaml names something base/ does not have.
+// checkWiring fails when config.yaml names something base/ and the adapter
+// pods do not have.
 func checkWiring(cfg *config.Config) error {
 	c := cfg.Cluster
 	for _, w := range []struct {
@@ -348,6 +349,8 @@ func checkWiring(cfg *config.Config) error {
 		{"cluster.health_port", c.HealthPort, 8080},
 		{"cluster.sandbox_api_port", c.SandboxAPIPort, 8081},
 		{"cluster.api_proxy_port", c.APIProxyPort, 8082},
+		{"cluster.host_api_port", c.HostAPIPort, 8083},
+		{"cluster.adapter_url", c.AdapterURL, "http://" + adapterPrefix + "{connection}:8090"},
 	} {
 		if w.got != w.want {
 			return fmt.Errorf("%s is %v, but base/ is wired for %v", w.key, w.got, w.want)

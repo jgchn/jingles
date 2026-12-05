@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -72,6 +74,7 @@ type harness struct {
 	cfg     *config.Config
 	dataDir string
 	deps    Deps
+	ads     *localtest.Adapters
 }
 
 // newHarness builds the harness; edit may change the config YAML and the agent
@@ -88,13 +91,6 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := agentfile.Load(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(set.Problems) > 0 {
-		t.Fatalf("agent problems: %v", set.Problems)
-	}
 	st, err := store.Open(context.Background(), filepath.Join(dataDir, "jingles.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -105,19 +101,23 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 		src: newFakeSource(), l: &fakeLauncher{phase: map[int64]core.JobPhase{}},
 		clock: core.NewFakeClock(t0), alerts: &recordSink{},
 	}
+	// The fake adapter runs as an adapter pod would, its source the harness's.
+	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &loopback.Adapters{
+		Infos: []adapter.Info{fakeInfo},
+		Open:  func(context.Context, string, adapter.Connection) (any, error) { return h.src, nil },
+	}, nil)
+	st.Schemas = h.ads.Registry.Schema
+	set, err := agentfile.Load(files, h.ads.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Problems) > 0 {
+		t.Fatalf("agent problems: %v", set.Problems)
+	}
 	h.deps = Deps{
 		Store: st, Launcher: h.l, Agents: &fakeSets{set: set},
-		Sources: &adapter.Connections{
-			Connection: func(name string) (string, adapter.Connection, error) {
-				adp, c, ok := h.cfg.AdapterConnection(name)
-				if !ok {
-					return "", c, fmt.Errorf("no connection %s", name)
-				}
-				return adp, c, nil
-			},
-			Open: func(context.Context, string, adapter.Connection) (any, error) { return h.src, nil },
-		},
-		Config: func() *config.Config { return h.cfg },
+		Sources: h.ads.Conns, Registry: h.ads.Registry,
+		Config: h.ads.Config,
 		Alerts: h.alerts, Pings: &recordSink{}, Clock: h.clock,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

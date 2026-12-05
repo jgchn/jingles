@@ -34,7 +34,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 | R7 | Behave like my local setup | Same agent files, global `CLAUDE.md`, Claude Code CLI in headless mode, and the same model settings as `~/.claude/settings.json`. |
 | R8 | LLM access via my LiteLLM credentials | Claude Code points at the internal LiteLLM proxy through a sidecar that alone holds my LiteLLM key. |
 | R9 | Models configurable | `models.default` and per agent `models.agents`. Default `claude-opus-5-5`, 1M context disabled, auto-compaction on. |
-| R10 | Post as me | Reviews, replies, and fixer pushes use my personal GitHub token, held only by api-proxy in the controller (section 8). |
+| R10 | Post as me | Reviews, replies, and fixer pushes use my personal GitHub token, held only by the GitHub adapter's pod behind api-proxy (section 8). |
 | R11 | Fixer handles CI and conflicts | On my PRs, failing CI and merge conflicts with the base branch start the fixer, with no ping unless it gets stuck. |
 | R12 | Ping when my PR is ready to merge | Once per head, when the latest review says READY, CI is green, and GitHub reports no conflict, outside quiet hours. |
 | R13 | Deployment | Kubernetes namespace `jchen`, namespace admin only. |
@@ -47,14 +47,20 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
                              v
  +------------------ Kubernetes namespace: jchen -------------------+
  |                                                                   |
- |  jingles-controller (Deployment, 1 replica)                       |
+ |  jingles-adapter-<connection> (Deployment per connection, 3.5)    |
+ |   - builds its adapter from a ConfigMap, serves the RPC (8090)    |
+ |   - holds only its connection's Secrets (the GitHub tokens)       |
+ |   - GitHub: source, api-proxy's GitHub half, review delivery,     |
+ |     push, mirrors of the watched repos                            |
+ |                         ^ RPC (8090)  | host API (8083)           |
+ |                         |             v                           |
+ |  jingles-controller (Deployment, 1 replica, no adapter code)      |
  |   - engine: watches, snapshots, triggers, holds, runs, ends       |
  |   - store: SQLite on the PVC (runs, subjects, audit, state)       |
- |   - api-proxy (8082): the only holder of the GitHub tokens;       |
- |     classifies, binds, scopes, marks, audits every agent call     |
- |   - built-ins: review delivery and push, with the write token     |
- |   - sandbox API (8081), /healthz (8080); nothing else inbound     |
- |   - mirrors of the watched repos; alert sink (Slack or an issue)  |
+ |   - api-proxy (8082): finds the run, counts, audits every agent   |
+ |     call, and hands it to the connection's adapter                |
+ |   - sandbox API (8081), host API (8083), /healthz (8080)          |
+ |   - alert sink (Slack or an issue, through its adapter)           |
  |   - launches one Job per run ------------------+                  |
  |                                                |                  |
  |  run Job (one per run, many in parallel)       v                  |
@@ -72,8 +78,9 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
  |   - NO secrets, NetworkPolicy denies all egress                   |
  |                                                                   |
  |  PVC: repo mirrors, worktrees, SQLite store, run dirs, caches     |
- |  ConfigMaps: config.yaml (settings and grants), agent files       |
- |  Secrets: GitHub PATs, LiteLLM, alert sink                        |
+ |  ConfigMaps: config.yaml (settings and grants), agent files,      |
+ |              each adapter's source                                |
+ |  Secrets: GitHub PATs, LiteLLM, alert sink, adapter tokens        |
  +-------------------------------------------------------------------+
             |                                  |
             v                                  v
@@ -127,6 +134,19 @@ The `attribution` replaces Claude Code's default `Co-Authored-By: Claude` traile
 ### 3.4 Models
 
 Each agent's model is `models.agents.<name>`, else `models.default` (`claude-opus-5-5`); an agent file's `model: inherit` takes that. Global settings apply to all: `disable_1m_context: true`, `auto_compact: auto`. If the LiteLLM proxy exposes models under other names, `llm.litellm_aliases` translates them, so everything else keeps standard model IDs. Script agents call the model through the same sidecar.
+
+### 3.5 Adapters
+
+An adapter is what the engine knows of one outside system (GitHub, Slack) or built-in source (`schedule`, `jingles`): its kinds and their schemas, its Source, Workspace, Upkeep, and API, and its end actions. A connection is one configured use of it. Adapter code never runs in the controller, and changing it neither rebuilds the controller image nor restarts the controller (issue #47).
+
+- **Modules.** Each adapter is its own Go module, `adapters/<name>`, whose main is `serve.Main(Info)`. `adapterkit` is what they share with the engine: the capability interfaces, the kind schema types, `Host`, and the RPC. An adapter imports only adapterkit, so one that does not match the interfaces fails `go build`; the controller links no adapter (`scripts/go-deps-check.sh`).
+- **RPC.** HTTP and JSON under `/v1/`, with an `interface_version` the controller checks; no new dependency, and api-proxy's calls were HTTP already. The controller reaches a connection at `cluster.adapter_url` (`http://jingles-adapter-<connection>:8090`), polls its `/v1/info` every tick, and type-checks every agent's CEL against the reported schemas, again on a change; an agent that no longer type-checks, or whose adapter has not reported, stays off with an alert, and the others keep running. A connection is checked (`/v1/check`) when its adapter first reports and when `config.yaml` reloads. While an adapter is down, its connection's sources, end actions, and proxy calls (503) wait, with one alert; other connections keep running.
+- **Host API.** What an adapter may ask of the controller (the in-flight call's counts, runs and audit entries of its own subjects, its own records, a judge, a verify Job, an alert, and for `jingles` alone bounded store reads) is `adapter.Host`, served on 8083. Both directions carry the connection's token (Secret `jingles-adapter-<connection>`), which also tells the controller who is asking; it answers only about that connection.
+- **Pods.** One Deployment per connection, the strongest secret isolation: a pod mounts only its connection's Secrets, its token, and its own directory on the PVC (`adapters/<connection>/`; GitHub also reads the run dirs, for the bundles push checks). `schedule` and `jingles` get a pod each and no Secret. Every pod runs the one adapter runtime image (`runtime/`: the Go toolchain and the supervisor). `configure` renders each adapter's source (its packages and adapterkit's that the build reaches, no tests) into a ConfigMap `jingles-adapter-<adapter>-<hash>`, a tarball since ConfigMaps hold no directories; the supervisor builds it into a cache on the PVC keyed by the source hash, so a restart with unchanged source does not rebuild.
+- **Validate, then activate.** A new source is a new ConfigMap name, so the Deployment rolls with `maxUnavailable: 0`; the new pod turns ready only once its build passes and the binary's `-self-check` reports the right interface version and well-formed schemas. On a failure the old pod keeps serving and the supervisor alerts once, as the controller treats a bad agents ConfigMap. A rollback applies the old render, whose ConfigMap is still there.
+- **Module downloads** go through `proxy.golang.org`, on the same HTTPS egress rule as the deps Jobs (`DEPS_EGRESS_CIDRS`), with the module and build caches on the PVC; the alternative, a cache a Job fills, needed a second mechanism for the same thing.
+- **Build memory.** A pod's limit holds a cold build of its adapter, and the supervisor sets `GOMAXPROCS` and `GOMEMLIMIT` from the container's limits: GitHub 1Gi, the others 512Mi (`ADAPTER_MEMORY` overrides). A cold GitHub build takes about half a minute on 2 CPUs.
+- **Snapshots** are stored in the wire form (generic fields, `cel`, and the adapter's own `data`), which the controller reads by the kind's schema. A snapshot stored before the RPC is migrated once through its adapter's `/v1/snapshots/decode` when that adapter first connects; the connection's sources wait until it is.
 
 ## 4. PR and issue lifecycle
 
@@ -399,23 +419,24 @@ Running tests on every PR, including forks and first-time contributors, while po
   - npm: every `.npmrc` in the copy is deleted, npm's user and global config point at empty files, and the registry is `registry.npmjs.org`. In each dir with a `package.json`, `npm ci --ignore-scripts` runs only when there is a lockfile and every entry of every lockfile npm reads there (`npm-shrinkwrap.json` and `package-lock.json`) resolves to that registry; otherwise the project is skipped, and the sandbox output says so.
   - Its NetworkPolicy allows only DNS and HTTPS to `DEPS_EGRESS_CIDRS`.
 - **Per-run caches.** No cache is shared between runs, so one PR can't plant modules or packages for another. The run's agent and sandboxes mount its cache read-only, sandboxes build offline with `GOPROXY=off`, and the cache is deleted when the run finishes.
-- **Run pods** mount only their worktree and run dir read/write, and the repo mirror and their pinned agents ConfigMap read-only; never the database, a dependency cache, or other subjects' worktrees. The controller fetches the mirrors; the run only clones from its read-only mirror.
+- **Run pods** mount only their worktree and run dir read/write, and the repo mirror and their pinned agents ConfigMap read-only; never the database, a dependency cache, or other subjects' worktrees. The GitHub adapter fetches the mirrors; the run only clones from its read-only mirror.
+- **Adapter pods** (3.5) hold only their connection's Secrets and token, no service account token, and of the PVC only their own directory, their build cache, and for GitHub the run dirs read-only. Their NetworkPolicy admits only the controller, to 8090, and lets them reach only DNS, the controller's host API, and HTTPS (`DEPS_EGRESS_CIDRS` for the module proxy, `ADAPTER_EGRESS_CIDRS` for their outside systems, any address unless set). Their code comes only from a ConfigMap rendered from this repo and applied to the namespace.
 - **LiteLLM sidecar.** The LiteLLM key is not in the agent container at all. Each run pod runs `jingles-llm-proxy` as a native sidecar with the key in its own env; it listens on `127.0.0.1:4000` and forwards only `POST /v1/messages` and `/v1/messages/count_tokens` to LiteLLM, drops any client `Authorization` or `x-api-key` and sets its own, caps request bodies, and streams responses back; anything else is a 404. A prompt-injected agent can use the model but can't read or leak the key. Native sidecars need Kubernetes 1.29+.
 - **Supply chain.** Every GitHub Actions step is pinned to a full commit SHA (with the version in a comment), and the deploy pins the image to a full commit sha tag or digest (configure rejects `:main` and `:latest`), so neither a moved tag nor a new push changes what runs.
-- **Egress.** Run pods reach only DNS, the controller's two ports, and LiteLLM; no GitHub, no package registries.
+- **Egress.** Run pods reach only DNS, the controller's two ports, and LiteLLM; no GitHub, no package registries. Adapter pods reach DNS, the host API, and HTTPS.
 - **DNS exfiltration (accepted risk).** Run and deps pods can resolve names, so a prompt-injected agent could leak what it can read through DNS queries. Accepted unless the cluster has an egress proxy, in which case their egress should go through it and DNS can be limited to cluster names.
 - **Prompt injection.** PR content, CI logs, and issues are untrusted input, and the agent acts as me. Mitigations: agents hold no GitHub token, and every call is checked against the grant and scope before it reaches GitHub (in `manual` mode a review is only my pending review until I submit it); markers are stripped from what agents send and only api-proxy writes them, so agent text can't forge one; an injected request at worst resolves Jingles' own thread, adds a `+1`, or approves a PR every condition of `when-green` allows; the assigner's only possible write is a review request for me; the CI approver's hard rules send CI changes, hidden content, and new accounts to me before the model sees anything, its model can only approve or escalate, and in `suggest` mode it writes nothing; the issue agents' comments mention at most 3 people, they reopen only what Jingles closed, and assign anyone but me only on their own 👍, ❤️, or reply to Jingles' ask; pushes are only fast-forwards of my own PRs' heads, or new `jingles/issue-<n>` branches, after the bundle and trailer checks.
-- **GitHub tokens.** Fine-grained PATs with resource owner `inference-sim`, each limited to the watched repos. The write token (`jingles-github`): Metadata read; Contents, Pull requests, Issues, and Actions read and write; Organization members read; Workflows read and write only if a fix may touch `.github/workflows`. The read token (`jingles-github-read`), for agent reads and scope fetches: Metadata, Contents, Pull requests, Issues, and Actions read, and Organization members read. Optional: a public-repositories read-only token for reads beyond the watched repos, and the alert issue's token. Only the controller holds them. Blast radius: generic-agents.md, Part 3. Set an expiry and rotate.
-- **No inbound surface.** No Route, no OAuth proxy, no status page. The controller listens only on `/healthz` (8080, which serves nothing else) for the kubelet probes, the sandbox API (8081), and api-proxy (8082); its ingress NetworkPolicy admits only run pods to 8081 and 8082.
+- **GitHub tokens.** Fine-grained PATs with resource owner `inference-sim`, each limited to the watched repos. The write token (`jingles-github`): Metadata read; Contents, Pull requests, Issues, and Actions read and write; Organization members read; Workflows read and write only if a fix may touch `.github/workflows`. The read token (`jingles-github-read`), for agent reads and scope fetches: Metadata, Contents, Pull requests, Issues, and Actions read, and Organization members read. Optional: a public-repositories read-only token for reads beyond the watched repos, and the alert issue's token. Only the pod of the connection each belongs to holds it. Blast radius: generic-agents.md, Part 3. Set an expiry and rotate.
+- **No inbound surface.** No Route, no OAuth proxy, no status page. The controller listens only on `/healthz` (8080, which serves nothing else) for the kubelet probes, the sandbox API (8081), api-proxy (8082), and the host API (8083), which adapter pods call with their connection's token; its ingress NetworkPolicy admits only run pods to 8081 and 8082, and only adapter pods to 8083. Adapter pods listen on 8090 for the controller alone, and on 8091 for their probes.
 - **Protect `main`.** `main` requires a pull request with an approving review (no direct pushes, no force pushes, admins included), since what is on `main` is what the next deploy applies.
-- **Secrets** (`jingles-github`, `jingles-github-read`, `jingles-github-public`, `jingles-litellm`, and the alerts connection's `jingles-slack-alerts` or `jingles-github-alerts`) live in namespace Secrets. The controller has them all; run pods get the LiteLLM key in the sidecar only and their own per-run token Secret, which the controller creates for the run and deletes after it; sandbox and deps Jobs get none.
+- **Secrets** (`jingles-github`, `jingles-github-read`, `jingles-github-public`, `jingles-litellm`, and the alerts connection's `jingles-slack-alerts` or `jingles-github-alerts`) live in namespace Secrets. Each connection's adapter pod has its own, and the controller only `jingles-litellm` and the adapter tokens; run pods get the LiteLLM key in the sidecar only and their own per-run token Secret, which the controller creates for the run and deletes after it; sandbox and deps Jobs get none.
 
 ## 9. Configuration
 
 `config.yaml` (ConfigMap `jingles-config`) is three layers merged by `make engine-deploy-config`:
 
 - [`engine/deploy/settings.yaml`](engine/deploy/settings.yaml): the settings nothing per install changes: models, `review`, `fixer`, `assigner`, `ci_approver`, `issues`, `limits`, `alerts`, and the cluster wiring.
-- `engine/deploy/jingles.env` (from [`jingles.env.example`](engine/deploy/jingles.env.example), gitignored): every per-install value, secrets included: namespace, image, StorageClass, my login, repos, tokens, the LiteLLM address and key, `DEPS_EGRESS_CIDRS`, time zone, posting mode, the CI approver's mode, issue backfill, the alert sink, and agents to keep off.
+- `engine/deploy/jingles.env` (from [`jingles.env.example`](engine/deploy/jingles.env.example), gitignored): every per-install value, secrets included: namespace, the controller and adapter runtime images, StorageClass, my login, repos, tokens, the LiteLLM address and key, `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`, time zone, posting mode, the CI approver's mode, issue backfill, the alert sink, and agents to keep off.
 - [`config/agents/grants/`](config/agents/grants/): each agent's grant, the action vocabulary, and scopes.
 
 The engine's own reference for every key is `engine/internal/config`.

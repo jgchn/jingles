@@ -1,0 +1,114 @@
+# The mock connections the adapter pods talk to on kind (adapters/env.yaml): fakegithub
+# (adapters/github/cmd/fakegithub: GitHub's API and git remote over one repo, seeded from
+# seed.json) and fakeslack (adapters/slack/cmd/fakeslack: any POST is a webhook). Both run
+# from the image mocks.Dockerfile builds; GET /_fake/calls and /_fake/posts are what the
+# job asserts on. The last policy lets adapter pods reach them, beside base's.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakegithub
+  labels: { jingles.io/mock: github }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { jingles.io/mock: github }
+  template:
+    metadata:
+      labels: { jingles.io/mock: github }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: fakegithub
+          image: localhost/jingles-e2e-mocks:e2e
+          imagePullPolicy: Never
+          command: ["fakegithub", "-remotes", "/var/lib/fakegithub", "-seed", "/etc/fakegithub/seed.json"]
+          ports:
+            - { name: http, containerPort: 8092 }
+          readinessProbe:
+            httpGet: { path: /_fake/calls, port: http }
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: seed, mountPath: /etc/fakegithub, readOnly: true }
+            - { name: remotes, mountPath: /var/lib/fakegithub }
+      volumes:
+        - name: seed
+          configMap: { name: fakegithub-seed }
+        - name: remotes
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakegithub
+spec:
+  selector: { jingles.io/mock: github }
+  ports:
+    - { name: http, port: 8092, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakeslack
+  labels: { jingles.io/mock: slack }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { jingles.io/mock: slack }
+  template:
+    metadata:
+      labels: { jingles.io/mock: slack }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: fakeslack
+          image: localhost/jingles-e2e-mocks:e2e
+          imagePullPolicy: Never
+          command: ["fakeslack"]
+          ports:
+            - { name: http, containerPort: 8091 }
+          readinessProbe:
+            httpGet: { path: /_fake/posts, port: http }
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakeslack
+spec:
+  selector: { jingles.io/mock: slack }
+  ports:
+    - { name: http, port: 8091, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-e2e-adapter-mocks
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: jingles
+      jingles.io/role: adapter
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - { key: jingles.io/mock, operator: Exists }
+      ports:
+        - { protocol: TCP, port: 8091 }
+        - { protocol: TCP, port: 8092 }
