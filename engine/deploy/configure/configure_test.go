@@ -86,16 +86,16 @@ func TestRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
-	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos) != 2 ||
-		cfg.Posting.MyPRs != config.ModeManual || cfg.Alerts.Sink != config.SinkSlack ||
+	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
+		cfg.PostingMode("github", "octo") != config.ModeManual || cfg.Alerts.Sink != config.SinkSlack ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
 	if cfg.Issues.Backfill {
 		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
-	if cfg.Agents["pr-fixer"] == nil || cfg.Agents["pr-assigner"] != nil || cfg.Actions["pr.review.request"] == nil {
-		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions)
+	if cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || cfg.Actions("github")["pr.review.request"] == nil {
+		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions("github"))
 	}
 	for _, f := range []string{"agents/assigner.py", "agents/pr-fixer.md", "agents/CLAUDE.md"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
@@ -152,13 +152,15 @@ func TestDuplicateGrantKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := "actions:\n  pr.read:\n    rest: [{ method: GET, path: \"/repos/{repo}/pulls/{number}\" }]\n"
+	a := "connections:\n  github:\n    actions:\n      pr.read:\n        rest: [{ method: GET, path: \"/repos/{repo}/pulls/{number}\" }]\n"
+	g := "agents:\n  pr-fixer:\n    github: { read: [pr.read] }\n"
 	for name, c := range map[string]struct {
 		grants map[string][]byte
 		want   string
 	}{
-		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
-		"setting":          {map[string][]byte{"a.yaml": []byte("review:\n  approve: false\n")}, "review.approve is set in both settings.yaml and grants/a.yaml"},
+		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "connections.github.actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
+		"grant twice":      {map[string][]byte{"a.yaml": []byte(g), "b.yaml": []byte(g)}, "agents.pr-fixer.github is set in both grants/a.yaml and grants/b.yaml"},
+		"setting":          {map[string][]byte{"a.yaml": []byte("fixer:\n  rerun_flaky_once: false\n")}, "fixer.rerun_flaky_once is set in both settings.yaml and grants/a.yaml"},
 		"env value":        {map[string][]byte{"a.yaml": []byte("owner: someone\n")}, "owner is set in both jingles.env and grants/a.yaml"},
 		"image from grant": {map[string][]byte{"a.yaml": []byte("images:\n  agent: x\n")}, "images.agent is set in both jingles.env"},
 	} {
@@ -332,9 +334,17 @@ func TestKustomize(t *testing.T) {
 	if get(c, "image") != "ghcr.io/example/jingles:"+sha {
 		t.Errorf("image = %v", get(c, "image"))
 	}
+	var mounts []string
 	for _, m := range get(c, "volumeMounts").([]any) {
 		if get(m, "mountPath") == "/etc/jingles" && get(m, "subPath") != nil {
 			t.Error("jingles-config is mounted with a subPath, so it never reloads")
+		}
+		mounts = append(mounts, get(m, "mountPath").(string))
+	}
+	// The github connection's Secrets, by role, where its adapter looks for them.
+	for _, role := range []string{"write", "read"} {
+		if !slices.Contains(mounts, config.ConnectionSecretsDir+"/github/"+role) {
+			t.Errorf("the controller does not mount the github connection's %s Secret: %v", role, mounts)
 		}
 	}
 	var envNames []string

@@ -230,7 +230,7 @@ func TestScopeConsented(t *testing.T) {
 
 func TestScopeVerify(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Agents["tester"].ActEntry("issue.close").Scope = "descends-from-base"
+	h.cfg.Grant("tester", "github").ActEntry("issue.close").Scope = "descends-from-base"
 	h.gh.on("PATCH /repos/"+repo+"/issues/42", 200, map[string]any{"id": 1})
 	token, _ := h.newRun("tester")
 	res := h.do(token, "PATCH", "/github/repos/"+repo+"/issues/42", map[string]any{"state": "closed", "base": head, "new": head2})

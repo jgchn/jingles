@@ -102,16 +102,19 @@ type Call struct {
 type Grant struct {
 	Agent    string
 	Subjects string // CEL over subject; empty means any
-	Read     []string
+	Read     []Act  // no scopes
 	Act      []Act
-	Target   string // what calls off the subject's own connection may reach, such as repo
 }
 
-// Act is one action the grant allows under act:.
+// Act is one action the grant allows under read: or act:.
 type Act struct {
 	Action string
 	Scope  string // empty means none
 	Max    int    // 0 means no cap
+	// Target is what a call may reach: subject (the default) or repo. Off the
+	// subject's own connection a read's is repo, the connection's repos, and a
+	// write's comes from its scope.
+	Target string
 }
 
 // Response is what the proxy returns to the agent, and what it audits.

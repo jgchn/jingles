@@ -25,7 +25,7 @@ import (
 // allow, then verify, then judge unless skip_if holds. Every error refuses, with
 // the reason saying which step failed.
 func (p *Proxy) checkScope(ctx context.Context, c *call, req *Request, name string) error {
-	s := c.cfg.Scopes[name]
+	s := c.cfg.Scopes(c.conn())[name]
 	if s == nil {
 		return fmt.Errorf("scope %s is not defined", name)
 	}
@@ -244,7 +244,7 @@ func (p *Proxy) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars ma
 		var ignore []string
 		if f.IgnoreChecks != "" {
 			var err error
-			if ignore, err = c.cfg.StringList(f.IgnoreChecks); err != nil {
+			if ignore, err = c.cfg.StringList(c.conn(), f.IgnoreChecks); err != nil {
 				return nil, err
 			}
 		}

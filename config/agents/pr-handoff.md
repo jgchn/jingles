@@ -18,10 +18,10 @@ triggers:
     new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
 first_sight: *ready
 # In manual posting mode api-proxy refuses marking it ready, so a READY draft waits for
-# auto (these are my PRs).
+# auto: the PR's posting mode on its connection (config.posting).
 hold:
   for: [ready, first_sight]
-  until: config.posting.my_prs == "auto"
+  until: config.posting.default == "auto" || config.posting.auto_authors.exists(l, l.lowerAscii() == new.author.lowerAscii())
 result_line: HANDOFF
 ends:
   READY_FOR_REVIEW: { ping: handed_off }

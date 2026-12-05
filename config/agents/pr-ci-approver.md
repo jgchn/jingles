@@ -27,7 +27,7 @@ first_sight: >
 # so a held head waits for auto. Suggest mode writes nothing and never waits.
 hold:
   for: [held, first_sight]
-  until: config.ci_approver.mode != "auto" || config.posting.others_prs == "auto"
+  until: config.ci_approver.mode != "auto" || (config.posting.default == "auto" || config.posting.auto_authors.exists(l, l.lowerAscii() == new.author.lowerAscii()))
 result_line: CI_APPROVER
 ends:
   APPROVED: {}

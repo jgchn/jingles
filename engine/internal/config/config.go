@@ -1,5 +1,6 @@
-// Package config is config.yaml: the engine's settings, the agents' grants, the
-// action vocabulary, and scopes. Secrets never live in it; they come from the
+// Package config is config.yaml: the engine's settings, the connections (each
+// with its repos, settings, action vocabulary, and scopes), and the agents'
+// grants, grouped by connection. Secrets never live in it; they come from the
 // environment variables populated from the jingles-* Secrets.
 //
 // YAML library: yaml.v3 at go.yaml.in/yaml/v3, its maintained home (the same
@@ -15,13 +16,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the image is static and may have no zoneinfo
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // the adapters connections may name
 	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/engine/internal/yamlutil"
 )
 
 // Paths and environment variables.
@@ -32,22 +37,23 @@ const (
 	EnvGitHubRead     = "GITHUB_READ_TOKEN" // jingles-github-read; api-proxy only
 	EnvGitHubPublic   = "GITHUB_PUBLIC_TOKEN"
 	EnvLiteLLMKey     = "LITELLM_KEY"
-	slackWebhookURL   = "https://hooks.slack.com/"
+	// ConnectionSecretsDir holds each connection's Secrets in the controller, one
+	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
+	// mounts them; run pods never do.
+	ConnectionSecretsDir = "/var/run/jingles/connections"
+	slackWebhookURL      = "https://hooks.slack.com/"
 )
 
 // Config is config.yaml after defaults and validation.
 type Config struct {
-	Owner     string   `yaml:"owner"`
-	Namespace string   `yaml:"namespace"`
-	Timezone  string   `yaml:"timezone"`
-	Repos     []string `yaml:"repos"`
+	Owner     string `yaml:"owner"`
+	Namespace string `yaml:"namespace"`
+	Timezone  string `yaml:"timezone"`
 	// Paused stops new runs from starting, as the engine's paused kv flag does;
 	// queued runs wait. A config change, since the control issue is gone.
 	Paused     bool       `yaml:"paused"`
 	Models     Models     `yaml:"models"`
 	LLM        LLM        `yaml:"llm"`
-	Posting    Posting    `yaml:"posting"`
-	Review     Review     `yaml:"review"`
 	Fixer      Fixer      `yaml:"fixer"`
 	Assigner   Assigner   `yaml:"assigner"`
 	CIApprover CIApprover `yaml:"ci_approver"`
@@ -58,15 +64,63 @@ type Config struct {
 	Cluster    Cluster    `yaml:"cluster"`
 	// Images maps the keys agent files and scopes name to image references, so no
 	// image reference ever comes from an agent file.
-	Images  map[string]string  `yaml:"images"`
-	Agents  map[string]*Grant  `yaml:"agents"`
-	Actions map[string]*Action `yaml:"actions"`
-	Scopes  map[string]*Scope  `yaml:"scopes"`
+	Images map[string]string `yaml:"images"`
+	// Connections are the configured uses of adapters, by name; the name is the
+	// origin of the subjects they list.
+	Connections map[string]*Connection `yaml:"connections"`
+	Agents      map[string]AgentGrants `yaml:"agents"`
 
 	loc    *time.Location
 	quiet  *timeRange
-	values map[string]any
+	values map[string]any // the settings, without connections and agents
+	// connValues is values as seen from each connection: its repos and settings
+	// added at the top, so config.review.approve keeps reading as before.
+	connValues map[string]map[string]any
 }
+
+// ConnGitHub is the connection the engine's GitHub code serves until that code
+// moves behind the adapter; a second GitHub connection loads but is not watched yet.
+const ConnGitHub = "github"
+
+// Connection is one configured use of an adapter: its Secrets, repos, settings,
+// action vocabulary, and scopes.
+type Connection struct {
+	Adapter string `yaml:"adapter"`
+	// Secrets maps a role (write, read) to the Kubernetes Secret holding it,
+	// mounted under ConnectionSecretsDir.
+	Secrets map[string]string `yaml:"secrets"`
+	Repos   []string          `yaml:"repos"`
+	// Settings are GitHub's for now, the only adapter; they move to the adapter
+	// with its code.
+	Settings Settings           `yaml:"settings"`
+	Actions  map[string]*Action `yaml:"actions"`
+	Scopes   map[string]*Scope  `yaml:"scopes"`
+}
+
+// Settings are a connection's settings, seen by CEL as config.posting and
+// config.review on that connection's subjects.
+type Settings struct {
+	Posting Posting `yaml:"posting"`
+	Review  Review  `yaml:"review"`
+}
+
+// UnmarshalYAML fills in a connection's defaults, which the map entry would
+// otherwise lose.
+func (c *Connection) UnmarshalYAML(n *yaml.Node) error {
+	type plain Connection
+	p := plain{Settings: Settings{
+		Posting: Posting{Default: ModeManual},
+		Review:  Review{IncludeTeamRequests: true},
+	}}
+	if err := yamlutil.DecodeStrict(n, &p); err != nil {
+		return err
+	}
+	*c = Connection(p)
+	return nil
+}
+
+// AgentGrants is one agent's grant, by connection name.
+type AgentGrants map[string]*Grant
 
 type Models struct {
 	Defaults ModelDefaults `yaml:"defaults"`
@@ -95,16 +149,15 @@ const (
 	ModeAuto   Mode = "auto"
 )
 
-// Posting picks the mode per subject by its author, as today.
+// Posting picks the mode per subject by its author: AutoAuthors' subjects are
+// auto, the rest Default.
 type Posting struct {
-	MyPRs     Mode `yaml:"my_prs"`
-	OthersPRs Mode `yaml:"others_prs"`
+	Default     Mode     `yaml:"default"`
+	AutoAuthors []string `yaml:"auto_authors"`
 }
 
 type Review struct {
 	IncludeTeamRequests bool `yaml:"include_team_requests"`
-	// StaleAfter: a subject with no human activity this long goes dormant.
-	StaleAfter Duration `yaml:"stale_after"`
 	// IgnoreChecks hold back neither a review nor an approval (an optional
 	// coverage bot, say).
 	IgnoreChecks []string `yaml:"ignore_checks"`
@@ -159,6 +212,8 @@ type Limits struct {
 	// CallsPerRun caps successful calls of one action per run when its grant entry
 	// has no max.
 	CallsPerRun int `yaml:"calls_per_run"`
+	// StaleAfter: a subject with no human activity this long goes dormant.
+	StaleAfter Duration `yaml:"stale_after"`
 }
 
 // Alert sinks.
@@ -223,8 +278,6 @@ func defaults() Config {
 			Defaults: ModelDefaults{Disable1MContext: true, AutoCompact: "auto"},
 			Default:  "claude-opus-5-5",
 		},
-		Posting: Posting{MyPRs: ModeManual, OthersPRs: ModeManual},
-		Review:  Review{IncludeTeamRequests: true, StaleAfter: Duration(48 * time.Hour)},
 		Fixer: Fixer{
 			HandleCIFailures: true, HandleMergeConflicts: true,
 			RerunFlakyOnce: true, RespondToHumanComments: true,
@@ -244,7 +297,7 @@ func defaults() Config {
 		},
 		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour), HandOff: true, Reviewers: 2},
 		Limits: Limits{
-			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20,
+			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20, StaleAfter: Duration(48 * time.Hour),
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),
 		},
 		Alerts: Alerts{Sink: SinkNone, SlackWebhookEnv: "SLACK_WEBHOOK_URL", QuietHours: "20:00-08:00"},
@@ -317,12 +370,79 @@ func (c *Config) Location() *time.Location { return c.loc }
 // IsMine reports whether login is the owner's (GitHub logins ignore case).
 func (c *Config) IsMine(login string) bool { return strings.EqualFold(login, c.Owner) }
 
-// PostingMode is the mode for a subject by its author.
-func (c *Config) PostingMode(author string) Mode {
-	if c.IsMine(author) {
-		return c.Posting.MyPRs
+// PostingMode is the mode for a subject on connection conn by its author;
+// manual when conn is not configured.
+func (c *Config) PostingMode(conn, author string) Mode {
+	cn := c.Connections[conn]
+	if cn == nil {
+		return ModeManual
 	}
-	return c.Posting.OthersPRs
+	p := cn.Settings.Posting
+	if slices.ContainsFunc(p.AutoAuthors, func(a string) bool { return strings.EqualFold(a, author) }) {
+		return ModeAuto
+	}
+	return p.Default
+}
+
+// Settings is connection conn's settings; the zero value when conn is not
+// configured.
+func (c *Config) Settings(conn string) Settings {
+	if cn := c.Connections[conn]; cn != nil {
+		return cn.Settings
+	}
+	return Settings{}
+}
+
+// Repos is connection conn's repos.
+func (c *Config) Repos(conn string) []string {
+	if cn := c.Connections[conn]; cn != nil {
+		return cn.Repos
+	}
+	return nil
+}
+
+// Grant is agent's grant on connection conn, or nil.
+func (c *Config) Grant(agent, conn string) *Grant { return c.Agents[agent][conn] }
+
+// Actions is connection conn's action vocabulary.
+func (c *Config) Actions(conn string) map[string]*Action {
+	if cn := c.Connections[conn]; cn != nil {
+		return cn.Actions
+	}
+	return nil
+}
+
+// Scopes is connection conn's scopes.
+func (c *Config) Scopes(conn string) map[string]*Scope {
+	if cn := c.Connections[conn]; cn != nil {
+		return cn.Scopes
+	}
+	return nil
+}
+
+// AdapterGrant is agent's grant on conn as its adapter sees it, with every
+// entry's target and max resolved: the entry's, else the grant's, else (for a
+// write) its scope's.
+func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
+	g := c.Grant(agent, conn)
+	out := adapter.Grant{Agent: agent}
+	if g == nil {
+		return out
+	}
+	out.Subjects = strings.TrimSpace(g.Subjects.Source)
+	conv := func(es []GrantEntry) []adapter.Act {
+		l := make([]adapter.Act, len(es))
+		for i, e := range es {
+			l[i] = adapter.Act{Action: e.Action, Scope: e.Scope, Max: c.CallLimit(e), Target: e.Target}
+			// A write off the subject's connection reaches what its scope names.
+			if s := c.Scopes(conn)[e.Scope]; l[i].Target == "" && s != nil {
+				l[i].Target = s.Target
+			}
+		}
+		return l
+	}
+	out.Read, out.Act = conv(g.Read), conv(g.Act)
+	return out
 }
 
 // ModelFor is the model to send to LiteLLM for an agent, after alias translation.
@@ -353,13 +473,13 @@ func (c *Config) CommitIdentity() (string, string) {
 	return name, email
 }
 
-// GrantRepos is the repos an agent's watch runs over: its grant's, or every
-// watched repo.
-func (c *Config) GrantRepos(agent string) []string {
-	if g := c.Agents[agent]; g != nil && len(g.Repos) > 0 {
+// GrantRepos is the repos an agent's watch on conn runs over: its grant's, or
+// every repo of the connection.
+func (c *Config) GrantRepos(agent, conn string) []string {
+	if g := c.Grant(agent, conn); g != nil && len(g.Repos) > 0 {
 		return g.Repos
 	}
-	return c.Repos
+	return c.Repos(conn)
 }
 
 // CallLimit is the most successful calls of one grant entry per run.
@@ -388,14 +508,18 @@ func (c *Config) SlackWebhookURL() (string, error) {
 	return url, nil
 }
 
-// Grant says what may be done on an agent's behalf with Jingles' tokens.
+// Grant says what may be done on an agent's behalf on one connection.
 type Grant struct {
 	// Subjects is the CEL predicate a subject must meet before a run starts and on
-	// every call; absent means every subject the agent's watch finds.
+	// every call; absent means every subject the agent's watch finds. Only the
+	// agent's source connection has one.
 	Subjects policy.Expr  `yaml:"subjects"`
 	Repos    []string     `yaml:"repos"`
 	Read     []GrantEntry `yaml:"read"` // no scopes; max and target as in act:
 	Act      []GrantEntry `yaml:"act"`
+	// Target is the default target of the entries that name none: target: repo
+	// lets a grant off the subject's connection read within its repos.
+	Target string `yaml:"target"`
 }
 
 // ReadEntry is the grant's read: entry for action, or nil.
@@ -426,10 +550,13 @@ func (g *Grant) RepoWide() bool {
 	return false
 }
 
-// Grant entry targets.
+// Grant entry targets. On the subject's own connection an entry is bound to the
+// subject, and repo widens it to the subject's repo. On any other connection
+// there is no subject to bind to, so an entry must name its reach: a read
+// target: repo (the connection's repos), a write a scope with a target.
 const (
 	TargetSubject = "subject" // the default: only the run's subject
-	TargetRepo    = "repo"    // anywhere in the subject's repo, say issue.create
+	TargetRepo    = "repo"    // the subject's repo, or off its connection the connection's repos
 )
 
 // GrantEntry is one read: or act: entry, written as `action`, `action: scope`, or
@@ -509,6 +636,9 @@ type Scope struct {
 	Judge  *Judge             `yaml:"judge"`
 	Inputs map[string]string  `yaml:"inputs"` // name to shape, for verify
 	Verify *Verify            `yaml:"verify"`
+	// Target is what calls under this scope may reach when the grant is off the
+	// subject's connection (repo); without it, such a write is refused at load.
+	Target string `yaml:"target"`
 }
 
 // Fetch is one read: exactly one of GraphQL, REST, Audit, or Snapshot.

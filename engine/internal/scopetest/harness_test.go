@@ -42,11 +42,13 @@ var (
 // cluster is the least of config.yaml besides the shipped grants files.
 const cluster = `
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings: { posting: { default: auto }, review: { approve: true, ignore_checks: [codecov/patch] } }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
-posting: { my_prs: auto, others_prs: auto }
-review: { approve: true, ignore_checks: [codecov/patch] }
 issues: { repos: { inference-sim/inference-sim: { skip_labels: [wontfix] } } }
 `
 

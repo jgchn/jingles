@@ -89,7 +89,7 @@ func TestDiscussionReadIsBoundToWatchedRepos(t *testing.T) {
 		}
 	}
 	// Without its when:, the code still binds it to the watched repos.
-	h.cfg.Actions["discussion.read"].GraphQL[0].When = policy.Expr{}
+	h.cfg.Actions("github")["discussion.read"].GraphQL[0].When = policy.Expr{}
 	n := len(*sent)
 	if res := h.gql(token, discussion, vars("someone/private")); res.status != 403 || len(*sent) != n {
 		t.Errorf("an unwatched repo: %d %s", res.status, res.body)
@@ -128,7 +128,7 @@ func TestReadsWithoutARepo(t *testing.T) {
 	if res := h.do(token, "GET", "/github/user/teams", nil); res.status != 403 || !strings.Contains(res.refused(), "target: repo") {
 		t.Errorf("no target: repo: %d %s", res.status, res.body)
 	}
-	h.cfg.Agents["reader"].ReadEntry("user.teams.read").Target = config.TargetRepo
+	h.cfg.Grant("reader", "github").ReadEntry("user.teams.read").Target = config.TargetRepo
 	if res := h.do(token, "GET", "/github/user/teams", nil); res.status != 200 {
 		t.Errorf("target: repo: %d %s", res.status, res.body)
 	}
@@ -159,8 +159,8 @@ func TestReadsWithoutARepo(t *testing.T) {
 	}
 
 	// A public search names one repo outside the watched ones.
-	h.cfg.Actions["public.search"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{{Method: "GET", Path: "/search/code"}}}
-	g := h.cfg.Agents["reader"]
+	h.cfg.Actions("github")["public.search"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{{Method: "GET", Path: "/search/code"}}}
+	g := h.cfg.Grant("reader", "github")
 	g.Read = append(g.Read, config.GrantEntry{Action: "public.search"})
 	pub := "repo:vllm-project/vllm sampler"
 	h.gh.on("GET /search/code?"+url.Values{"q": {pub}}.Encode(), 200, map[string]any{"items": []any{}})

@@ -130,7 +130,7 @@ func (e *Engine) handoff(ctx context.Context, cfg *config.Config, p pinned, name
 		return err
 	}
 	snap := e.forAgent(ctx, cfg, b, shared)
-	if cur := snap.CEL(); !e.watched(b, cur) || !e.inGrant(ctx, cfg, name, cur) {
+	if cur := snap.CEL(); !e.watched(b, cur) || !e.inGrant(ctx, cfg, name, key.Origin, cur) {
 		return nil
 	}
 	st, err := e.d.Store.GetAgentSubject(ctx, name, key)
@@ -195,7 +195,7 @@ func (e *Engine) wrote(ctx context.Context, cfg *config.Config, run *core.Run) (
 		return false, err
 	}
 	return slices.ContainsFunc(entries, func(en *core.AuditEntry) bool {
-		a := cfg.Actions[en.Action]
+		a := cfg.Actions(en.Subject.Origin)[en.Action]
 		return en.Outcome == core.AuditOK && a != nil && !a.IsRead()
 	}), nil
 }

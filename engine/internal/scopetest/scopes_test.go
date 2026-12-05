@@ -316,7 +316,7 @@ func TestScriptAgentsReads(t *testing.T) {
 	} {
 		h.snaps.snap.(*github.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
 		token, _ := h.run(tc.agent)
-		if e := h.cfg.Agents[tc.agent].ReadEntry(tc.action); e.Target != config.TargetRepo {
+		if e := h.cfg.Grant(tc.agent, "github").ReadEntry(tc.action); e.Target != config.TargetRepo {
 			// Until assigner-ci-approver.yaml gives the entry target: repo, the
 			// read is refused, as a read naming no repo must be.
 			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
@@ -714,7 +714,7 @@ func TestScopeHandOff(t *testing.T) {
 // first. Posting modes are about PRs, so the issue agents still act.
 func TestManualModeRefusesActs(t *testing.T) {
 	manual := func(s string) string {
-		return strings.Replace(s, "{ my_prs: auto, others_prs: auto }", "{ my_prs: manual, others_prs: manual }", 1)
+		return strings.Replace(s, "posting: { default: auto }", "posting: { default: manual }", 1)
 	}
 	h := newHarness(t, manual)
 	h.pr(owner)

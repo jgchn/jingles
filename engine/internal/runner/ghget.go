@@ -203,7 +203,7 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return ExitUsage
 	}
-	if reason, _ := GhGetCheck(args[0], cfg.Repos, rc.Kind == core.KindIssue); reason != "" {
+	if reason, _ := GhGetCheck(args[0], cfg.Repos(rc.Subject.Origin), rc.Kind == core.KindIssue); reason != "" {
 		fmt.Fprintf(stderr, "jingles-gh-get: rejected (%s). %s\n", reason, GhGetUsage)
 		return ExitUsage
 	}

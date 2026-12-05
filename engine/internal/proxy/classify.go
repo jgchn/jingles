@@ -116,8 +116,8 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 	}
 	var cands []*Request
 	var elsewhere string // a repo that only an action of another run's repo matched
-	for _, name := range sortedKeys(c.cfg.Actions) {
-		a := c.cfg.Actions[name]
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
+		a := c.cfg.Actions(c.conn())[name]
 		for i := range a.REST {
 			rt := &a.REST[i]
 			if rt.Method != r.Method {
@@ -142,7 +142,7 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
 			if a.Token == config.TokenPublic {
-				if watched(c.cfg, req.Repo) {
+				if watched(c.cfg.Repos(c.conn()), req.Repo) {
 					continue
 				}
 			} else if req.Repo != "" && !strings.EqualFold(req.Repo, github.RefOf(c.run.Subject).Repo) {
@@ -197,9 +197,9 @@ func searchRepo(q string) (string, error) {
 	return repo, nil
 }
 
-// watched reports whether repo is one of config's repos; GitHub ignores case.
-func watched(cfg *config.Config, repo string) bool {
-	for _, r := range cfg.Repos {
+// watched reports whether repo is one of the connection's repos; GitHub ignores case.
+func watched(repos []string, repo string) bool {
+	for _, r := range repos {
 		if strings.EqualFold(r, repo) {
 			return true
 		}
@@ -238,8 +238,8 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 		}
 	}
 	var cands []*Request
-	for _, name := range sortedKeys(c.cfg.Actions) {
-		a := c.cfg.Actions[name]
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
+		a := c.cfg.Actions(c.conn())[name]
 		for i := range a.GraphQL {
 			rt := &a.GraphQL[i]
 			if (g.mutation && rt.Mutation != g.field.Name) || (!g.mutation && rt.Query != g.field.Name) {
@@ -392,6 +392,6 @@ func (c *call) vars(req *Request, subject map[string]any) map[string]any {
 		policy.VarSubject: subject,
 		policy.VarRun:     runCEL(c.run),
 		policy.VarMe:      c.cfg.Owner,
-		policy.VarConfig:  c.cfg.Values(),
+		policy.VarConfig:  c.cfg.Values(c.conn()),
 	}
 }

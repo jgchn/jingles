@@ -100,7 +100,7 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
 
 - **Sources.** An agent's `source:` names a connection (only `github` for now), a subject kind, and how often to look: `source: { connection: github, kind: pr, every: 1m }`, plus `ignore_checks:` and `closed_within:` for GitHub. Unknown keys fail the file at load.
 - **Subjects.** The engine has built-in snapshots for the subjects that exist today, `pr` and `issue`: `version` (a PR's head commit; an issue has none), state, draft, author, base, `mergeable`, CI state, review requests, and human activity. CI state is computed as DESIGN 4.3 does (newest check run per name per suite, superseded Actions runs left out, held `pull_request` runs as `awaiting_approval`, which needs the REST Actions runs endpoint), minus the agent's `ignore_checks`. `requested_ever` reads the timeline's review request events for me or my teams (Organization members read, refreshed daily), so "requested at any point" survives GitHub dropping me from pending reviewers. Later subject kinds can be a GraphQL query with an `item:` path.
-- **Cost.** The watch is per repo: the engine runs it once for each repo in the grant's `repos:` (default: `config.yaml` `repos`) and binds `{repo}` (and `$owner`, `$repo` for GraphQL). The cheap signal is the REST list (`GET /repos/{repo}/pulls?state=open&sort=updated`), ETag-cached so a 304 is free as in DESIGN 3.1; only subjects whose list entry changed, or that are held, are re-snapshotted. GraphQL has no ETag or 304, and its point cost grows with agents, repos, and nested connections, so a GraphQL watch is charged against a per-agent points budget, and the engine records each query's `rateLimit.cost`. Agents watching the same subject kind share one snapshot per cycle.
+- **Cost.** The watch is per repo: the engine runs it once for each repo in the grant's `repos:` (default: the connection's `repos`) and binds `{repo}` (and `$owner`, `$repo` for GraphQL). The cheap signal is the REST list (`GET /repos/{repo}/pulls?state=open&sort=updated`), ETag-cached so a 304 is free as in DESIGN 3.1; only subjects whose list entry changed, or that are held, are re-snapshotted. GraphQL has no ETag or 304, and its point cost grows with agents, repos, and nested connections, so a GraphQL watch is charged against a per-agent points budget, and the engine records each query's `rateLimit.cost`. Agents watching the same subject kind share one snapshot per cycle.
 - **Marker-aware triggers.** `triggers:` are named CEL expressions over `old` and `new` snapshots, plus `ends`, each agent's last successful run on the subject as `{end, version}`, so one agent can follow another's verdict. `activity_at` counts only comments and reviews without a Jingles marker, so an agent's own comment, which bumps `updatedAt`, never triggers anything. CI finishing does not change `updatedAt` either, which is why held subjects are re-snapshotted every cycle.
 - **Closed subjects.** A watch sees open subjects only, unless it sets `closed_within:` (say `14d`, for the issue reviewer's reopen requests): then the engine also lists subjects closed within that window, and the agent's triggers run on them (snapshots carry `closed_at`, and an issue's `closed_by`). A subject first seen closed gets a baseline only.
 - **First sight.** A subject the engine has not seen gets a baseline, not a run, unless the agent's `first_sight:` expression holds (for the reviewer: the version differs from `last_version`, the head of its last marked review). After a restart this keeps the engine from re-running everything. `watched_since` (when this agent first listed this repo, kept across restarts) lets `first_sight:` still run on what is new, such as an issue opened after the agent started watching, and a `first_sight` listed in `hold.for` starts a hold, so an ask found open waits for its answer.
@@ -170,30 +170,33 @@ The agent pod holds only its per-run token, which `api-proxy` and the sandbox AP
 
 ### Granted in the config, per action, with scopes
 
-The tokens grant more than any one agent should use, and GitHub's permissions are too coarse to narrow them: `pull_requests: write` covers resolving a thread, but also approving, editing the title, and requesting changes. So each agent's grant in `config.yaml` selects a subset, as `resource.action`, optionally narrowed by a scope that is checked before each call. An entry is an action, `action: scope`, or `action: {scope, max, target}`:
+The tokens grant more than any one agent should use, and GitHub's permissions are too coarse to narrow them: `pull_requests: write` covers resolving a thread, but also approving, editing the title, and requesting changes. So each agent's grant in `config.yaml` selects a subset, as `resource.action`, optionally narrowed by a scope that is checked before each call. A grant is grouped by connection (a configured use of an adapter, under `connections:`), since one agent may use several and each adapter sees only its own part. An entry is an action, `action: scope`, or `action: {scope, max, target}`:
 
 ```yaml
 agents:
   pr-reviewer:
-    subjects: subject.author == me || subject.requested_ever
-    read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read]
-    act:
-      - pr.review: { max: 1 }
-      - pr.thread.resolve: own          # only threads Jingles started
-      - pr.reaction.add: reactable      # people's replies in those threads, other reviewers' comments
-      - pr.approve: { scope: when-green, max: 1 }
-      - pr.review.dismiss: own-approval
+    github:
+      subjects: subject.author == me || subject.requested_ever
+      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read]
+      act:
+        - pr.review: { max: 1 }
+        - pr.thread.resolve: own          # only threads Jingles started
+        - pr.reaction.add: reactable      # people's replies in those threads, other reviewers' comments
+        - pr.approve: { scope: when-green, max: 1 }
+        - pr.review.dismiss: own-approval
   pr-fixer:
-    subjects: subject.author == me
-    read: [pr.read, pr.comments.read, pr.reviews.read, checks.read, actions.logs.read, code.read]
-    act:
-      - pr.push                         # built-in: fast-forward of the PR head only (Part 4)
-      - pr.comment.reply
-      - pr.comment: { max: 1 }
-      - actions.rerun: { scope: once, max: 1 }
+    github:
+      subjects: subject.author == me
+      read: [pr.read, pr.comments.read, pr.reviews.read, checks.read, actions.logs.read, code.read]
+      act:
+        - pr.push                         # built-in: fast-forward of the PR head only (Part 4)
+        - pr.comment.reply
+        - pr.comment: { max: 1 }
+        - actions.rerun: { scope: once, max: 1 }
 ```
 
 - **Bound to the subject.** Every action is implicitly scoped to the run's subject: the repo and number in the path, or the PR or issue a node id resolves to, must be the run's. Only a grant entry with `target: repo` (say, `issue.create`, or a read of another issue by number) may reach elsewhere in the subject's repo. A read action marked `token: public` in `actions:` goes out with the public token to repos outside the watched ones, any number in them, and never to a watched repo; no write reaches another repo. Read entries take `target` and `max`, never a scope.
+- **Off the subject's connection, the reach is declared.** An action is bound to the subject only on the subject's own connection (its origin, the agent file's `source.connection`). A grant on any other connection has no subject to bind to, so each read there needs `target: repo` (the connection's repos; a grant-level `target:` is its entries' default) and each write a scope that names its `target:`; otherwise the agent fails to load. Only the source's connection has `subjects:`.
 - **Counted.** `max:` caps successful calls per run; without it the engine's default (20) applies.
 - **Default deny.** A request no action matches, or more than one matches, is refused.
 
@@ -279,54 +282,56 @@ Option B, centrally. Delegation itself is needed, because only something holding
 
 The proxy's checks are code, but generic code: it knows how to check a permission, not what any agent does. One image runs the controller, `api-proxy`, the agent pod, and its sidecars, so any proxy code change is an image change. To keep those rare, the parts that grow with new agents are data, in `config.yaml` beside the grants:
 
-- **The vocabulary** (`actions:`): each `resource.action` lists the REST method, path, and body predicate, or the GraphQL mutation and the node types it takes, plus its body fields.
-- **Scopes** (`scopes:`): read-only fetches (GraphQL queries, REST `GET`s, the subject snapshot, the audit log) plus a CEL expression over their results and the request. CEL is the expression language Kubernetes uses for `ValidatingAdmissionPolicy`, the same move Kubernetes made from admission webhook code to policy as config. It is side-effect free and always terminates, so a policy can refuse a call but never make one. A fetch may `paginate:` connections (all pages up to 10; more refuses), `retry_while:` an expression (`mergeable` is computed lazily); a missing field is null, and an expression error refuses. The engine adds one function, `marked(comment)`: true when the comment is mine and its body, or its review's body, ends with a Jingles marker line; null is false. Since Jingles posts as me, the author alone cannot tell its comments from mine; the marker can, and only the proxy writes markers.
+- **The vocabulary** (each connection's `actions:`): each `resource.action` lists the REST method, path, and body predicate, or the GraphQL mutation and the node types it takes, plus its body fields.
+- **Scopes** (each connection's `scopes:`): read-only fetches (GraphQL queries, REST `GET`s, the subject snapshot, the audit log) plus a CEL expression over their results and the request. CEL is the expression language Kubernetes uses for `ValidatingAdmissionPolicy`, the same move Kubernetes made from admission webhook code to policy as config. It is side-effect free and always terminates, so a policy can refuse a call but never make one. A fetch may `paginate:` connections (all pages up to 10; more refuses), `retry_while:` an expression (`mergeable` is computed lazily); a missing field is null, and an expression error refuses. The engine adds one function, `marked(comment)`: true when the comment is mine and its body, or its review's body, ends with a Jingles marker line; null is false. Since Jingles posts as me, the author alone cannot tell its comments from mine; the marker can, and only the proxy writes markers.
 
 ```yaml
-actions:
-  pr.review:
-    rest:
-      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: '!has(request.body.event) || request.body.event == "COMMENT"' }
-    body_fields: [body, "comments[].body"]
-    builtin: review-delivery
-  pr.approve:
-    rest:
-      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
-    body_fields: [body, "comments[].body"]
-    builtin: review-delivery
-  pr.thread.resolve:
-    graphql:
-      - { mutation: resolveReviewThread, node: { threadId: PullRequestReviewThread } }
-scopes:
-  own:                    # pr.thread.resolve: own
-    fetch:
-      thread:
-        graphql: |
-          query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread {
-            comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } } }
-        vars: { id: request.node.id }
-    allow: thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
-  when-green:             # pr.approve: when-green
-    fetch:
-      pr:
-        graphql: |
-          query($id:ID!){ node(id:$id){ ... on PullRequest {
-            headRefOid mergeable author { login }
-            reviewThreads(first:100){ pageInfo { hasNextPage endCursor }
-              nodes { isResolved comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } }
-            reviews(first:100, states:[APPROVED]){ pageInfo { hasNextPage endCursor }
-              nodes { author { login } body commit { oid } } } } } }
-        vars: { id: subject.node_id }
-        paginate: [reviewThreads, reviews]
-        retry_while: { expr: 'pr.mergeable == "UNKNOWN"', times: 3, every: 2s }
-      ci: { snapshot: ci, ignore_checks: review.ignore_checks }
-    allow: >
-      config.review.approve && pr.author.login != me &&
-      request.commit_id == run.head_sha && pr.headRefOid == run.head_sha &&
-      ci.state in ["success", "none"] && pr.mergeable == "MERGEABLE" &&
-      pr.reviewThreads.nodes.all(t, t.isResolved || !marked(t.comments.nodes[0]) ||
-        t.comments.nodes[0].body.matches('(?i)^\\s*\\**\\s*nit\\b')) &&
-      !pr.reviews.nodes.exists(r, marked(r) && r.commit.oid == pr.headRefOid)
+connections:
+  github:
+    actions:
+      pr.review:
+        rest:
+          - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: '!has(request.body.event) || request.body.event == "COMMENT"' }
+        body_fields: [body, "comments[].body"]
+        builtin: review-delivery
+      pr.approve:
+        rest:
+          - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
+        body_fields: [body, "comments[].body"]
+        builtin: review-delivery
+      pr.thread.resolve:
+        graphql:
+          - { mutation: resolveReviewThread, node: { threadId: PullRequestReviewThread } }
+    scopes:
+      own:                    # pr.thread.resolve: own
+        fetch:
+          thread:
+            graphql: |
+              query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread {
+                comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } } }
+            vars: { id: request.node.id }
+        allow: thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
+      when-green:             # pr.approve: when-green
+        fetch:
+          pr:
+            graphql: |
+              query($id:ID!){ node(id:$id){ ... on PullRequest {
+                headRefOid mergeable author { login }
+                reviewThreads(first:100){ pageInfo { hasNextPage endCursor }
+                  nodes { isResolved comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } }
+                reviews(first:100, states:[APPROVED]){ pageInfo { hasNextPage endCursor }
+                  nodes { author { login } body commit { oid } } } } } }
+            vars: { id: subject.node_id }
+            paginate: [reviewThreads, reviews]
+            retry_while: { expr: 'pr.mergeable == "UNKNOWN"', times: 3, every: 2s }
+          ci: { snapshot: ci, ignore_checks: review.ignore_checks }
+        allow: >
+          config.review.approve && pr.author.login != me &&
+          request.commit_id == run.head_sha && pr.headRefOid == run.head_sha &&
+          ci.state in ["success", "none"] && pr.mergeable == "MERGEABLE" &&
+          pr.reviewThreads.nodes.all(t, t.isResolved || !marked(t.comments.nodes[0]) ||
+            t.comments.nodes[0].body.matches('(?i)^\\s*\\**\\s*nit\\b')) &&
+          !pr.reviews.nodes.exists(r, marked(r) && r.commit.oid == pr.headRefOid)
 ```
 
 `when-green` keeps today's rules: `review.approve` on, not my PR, CI green or absent (no checks is `none`; held runs are `awaiting_approval`, which fails), `mergeable` retried while `UNKNOWN`, no open Jingles thread except a nit (this run's resolves already happened through the proxy), and no Jingles approval of this head yet. Every page of threads and reviews is read, not the first 100.
@@ -348,32 +353,34 @@ For checks CEL cannot express, a scope can hand off to one of two kinds of check
 - **`judge:`** is one LLM call with no tools against a criteria file. It runs only after `allow:` holds, so it can narrow a CEL decision but never stand alone, and it sees only text the CEL selected.
 
 ```yaml
-scopes:
-  descends-from-base:
-    inputs: { base: sha, new: sha }
-    verify:
-      image: sandbox
-      script: |
-        git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"
-  consented:              # issue.assign: consented
-    fetch:
-      ask:
-        audit: { agent: run.agent, action: issue.comment, mentions: request.body.assignees, latest: true }
-      reactions:
-        rest: "GET /repos/{subject.repo}/issues/comments/{ask.comment_id}/reactions"
-        paginate: true
-      replies:
-        rest: "GET /repos/{subject.repo}/issues/{subject.number}/comments?since={ask.created_at}"
-        paginate: true
-    let:
-      who: request.body.assignees[0]
-      reacted: reactions.exists(r, r.user.login == who && r.content in ["+1", "heart"])
-      said: replies.filter(c, c.user.login == who && c.id != ask.comment_id)
-    allow: request.body.assignees.size() == 1 && ask != null && (reacted || said.size() > 0)
-    judge:
-      skip_if: reacted
-      criteria: consent-criteria.md
-      input: said.map(c, c.body)
+connections:
+  github:
+    scopes:
+      descends-from-base:
+        inputs: { base: sha, new: sha }
+        verify:
+          image: sandbox
+          script: |
+            git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"
+      consented:              # issue.assign: consented
+        fetch:
+          ask:
+            audit: { agent: run.agent, action: issue.comment, mentions: request.body.assignees, latest: true }
+          reactions:
+            rest: "GET /repos/{subject.repo}/issues/comments/{ask.comment_id}/reactions"
+            paginate: true
+          replies:
+            rest: "GET /repos/{subject.repo}/issues/{subject.number}/comments?since={ask.created_at}"
+            paginate: true
+        let:
+          who: request.body.assignees[0]
+          reacted: reactions.exists(r, r.user.login == who && r.content in ["+1", "heart"])
+          said: replies.filter(c, c.user.login == who && c.id != ask.comment_id)
+        allow: request.body.assignees.size() == 1 && ask != null && (reacted || said.size() > 0)
+        judge:
+          skip_if: reacted
+          criteria: consent-criteria.md
+          input: said.map(c, c.body)
 ```
 
 In `consented`, the ask comes from the engine's audit log (the agent's own latest comment that mentioned the assignee), not from anything the agent supplies, only the assignee's reactions and replies count, and the judge reads only that person's replies, so nobody else's text can inject a yes.

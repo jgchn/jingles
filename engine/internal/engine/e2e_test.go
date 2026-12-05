@@ -92,7 +92,7 @@ func TestEndToEnd(t *testing.T) {
 	if rc.Trigger != TriggerNext || rc.Version != shaB || rc.LastVersion != shaA || rc.Posting != "auto" {
 		t.Errorf("second review's context = %+v", rc)
 	}
-	if rc.Config["owner"] != owner || rc.Config["review"].(map[string]any)["stale_after"] != float64(48*3600) {
+	if rc.Config["owner"] != owner || rc.Config["limits"].(map[string]any)["stale_after"] != float64(48*3600) {
 		t.Errorf("the context's config = %v", rc.Config)
 	}
 	if _, ok := rc.Config["agents"]; ok {

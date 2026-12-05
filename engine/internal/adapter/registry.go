@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -96,4 +97,18 @@ func (info *Info) Kind(kind core.SubjectKind) (KindSchema, bool) {
 		}
 	}
 	return KindSchema{}, false
+}
+
+// ForConnection is the adapter a connection's name implies: a connection is named
+// after its adapter, alone or with a -suffix (github, github-jgchn), so agent
+// files find a source's adapter without config.yaml. "" when none matches; the
+// longest adapter name wins.
+func ForConnection(conn string) string {
+	best := ""
+	for _, name := range Names() {
+		if (conn == name || strings.HasPrefix(conn, name+"-")) && len(name) > len(best) {
+			best = name
+		}
+	}
+	return best
 }

@@ -105,11 +105,13 @@ func TestMain(m *testing.M) {
 // merged into it, as deploy does.
 const clusterYAML = `
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings: { posting: { default: auto }, review: { include_team_requests: false, approve: true } }
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
-posting: { my_prs: auto, others_prs: auto }
-review: { include_team_requests: false, approve: true }
 alerts: { sink: github, github_issue: "jgchn/jingles#1", quiet_hours: "" }
 cluster: { data_dir: DATADIR }
 `
@@ -398,7 +400,7 @@ func (w *world) audit(n int, agent string) []string {
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		a := w.cfg.Actions[e.Action]
+		a := w.cfg.Actions("github")[e.Action]
 		read := (a != nil && a.IsRead()) || e.Action == proxy.ActionStateRead
 		if !read || e.Outcome == core.AuditRefused {
 			out = append(out, e.Action+"/"+string(e.Outcome))

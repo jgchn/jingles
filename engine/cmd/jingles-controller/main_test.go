@@ -36,7 +36,10 @@ func setup(t *testing.T, health int) options {
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
 cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d }

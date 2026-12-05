@@ -129,8 +129,8 @@ func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) strin
 	return fmt.Sprintf(":bell: %s (%s) on %s%s", p.Kind, p.Agent, what, detail)
 }
 
-// grants reports whether the agent's grant lists action under act:.
-func grants(cfg *config.Config, agent, action string) bool {
-	g := cfg.Agents[agent]
+// grants reports whether the agent's grant on conn lists action under act:.
+func grants(cfg *config.Config, agent, conn, action string) bool {
+	g := cfg.Grant(agent, conn)
 	return g != nil && g.ActEntry(action) != nil
 }

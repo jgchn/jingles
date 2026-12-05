@@ -8,14 +8,35 @@ import (
 	"time"
 )
 
-// Values is config as CEL's config variable sees it: the settings, keyed as in
-// the YAML, without the grants, vocabulary, and scopes. Durations are CEL
-// durations.
-func (c *Config) Values() map[string]any { return c.values }
+// Values is config as CEL's config variable sees it on connection conn's
+// subjects: the settings, keyed as in the YAML, without connections and grants,
+// plus the connection's repos and its settings (posting, review) at the top.
+// Durations are CEL durations. An unknown conn sees the settings alone.
+func (c *Config) Values(conn string) map[string]any {
+	if v, ok := c.connValues[conn]; ok {
+		return v
+	}
+	return c.values
+}
 
 // JSONValues is Values for JSON readers, such as a run's context: the same keys,
 // with durations in seconds, which JSON has no type for.
-func (c *Config) JSONValues() map[string]any { return jsonDurations(c.values).(map[string]any) }
+func (c *Config) JSONValues(conn string) map[string]any {
+	return jsonDurations(c.Values(conn)).(map[string]any)
+}
+
+// valuesOn is Values for a connection.
+func (c *Config) valuesOn(cn *Connection) map[string]any {
+	out := make(map[string]any, len(c.values)+3)
+	for k, v := range c.values {
+		out[k] = v
+	}
+	out["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	for k, v := range toCEL(reflect.ValueOf(cn.Settings)).(map[string]any) {
+		out[k] = v
+	}
+	return out
+}
 
 func jsonDurations(v any) any {
 	switch x := v.(type) {
@@ -37,8 +58,9 @@ func jsonDurations(v any) any {
 	return v
 }
 
-// policySections are left out of Values: they are policy, not settings.
-var policySections = []string{"agents", "actions", "scopes"}
+// policySections are left out of Values: connections are added per connection
+// (valuesOn), and grants are policy, not settings.
+var policySections = []string{"agents", "connections"}
 
 func (c *Config) celValues() map[string]any {
 	out := toCEL(reflect.ValueOf(*c)).(map[string]any)
@@ -91,9 +113,9 @@ func toCEL(v reflect.Value) any {
 	return v.Interface()
 }
 
-// Lookup finds a dotted key such as review.ignore_checks in Values.
-func (c *Config) Lookup(key string) (any, bool) {
-	var cur any = c.values
+// Lookup finds a dotted key such as review.ignore_checks in Values(conn).
+func (c *Config) Lookup(conn, key string) (any, bool) {
+	var cur any = c.Values(conn)
 	for part := range strings.SplitSeq(key, ".") {
 		m, ok := cur.(map[string]any)
 		if !ok {
@@ -107,12 +129,12 @@ func (c *Config) Lookup(key string) (any, bool) {
 }
 
 // StringList is Lookup for a key that must hold a list of strings, such as an
-// agent's ignore_checks.
-func (c *Config) StringList(key string) ([]string, error) {
+// agent's ignore_checks, on connection conn.
+func (c *Config) StringList(conn, key string) ([]string, error) {
 	if !configKeyRE.MatchString(key) {
 		return nil, fmt.Errorf("%q is not a config key", key)
 	}
-	v, ok := c.Lookup(key)
+	v, ok := c.Lookup(conn, key)
 	l, isList := v.([]any)
 	if !ok || !isList {
 		return nil, fmt.Errorf("config key %s is not a list", key)

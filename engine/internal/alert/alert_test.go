@@ -23,7 +23,10 @@ func testConfig(t *testing.T, sink string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
 llm: { base_url: http://litellm }
 images: { agent: a, sandbox: s }
 alerts: { sink: ` + sink + `, github_issue: "jgchn/jingles#1" }

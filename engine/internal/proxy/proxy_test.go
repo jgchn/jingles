@@ -142,7 +142,7 @@ func TestReviewDeliveryMarksEveryBody(t *testing.T) {
 		t.Error("a review went to GitHub around review delivery")
 	}
 	// A review without a body still carries the marker.
-	h.cfg.Agents["reviewer-lite"].Act[0].Max = 5
+	h.cfg.Grant("reviewer-lite", "github").Act[0].Max = 5
 	h.do(token, "POST", "/github/repos/"+repo+"/pulls/42/reviews", map[string]any{"commit_id": head, "event": "COMMENT"})
 	if b, _ := h.reviews.got[1].Request.Body["body"].(string); !strings.HasPrefix(b, "<!-- reviewer-lite run=") {
 		t.Errorf("empty review body = %q", b)
@@ -151,7 +151,7 @@ func TestReviewDeliveryMarksEveryBody(t *testing.T) {
 
 func TestManualMode(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Posting.OthersPRs = config.ModeManual
+	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual, AutoAuthors: []string{h.cfg.Owner}}
 	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})
 	token, _ := h.newRun("tester")
 	res := h.do(token, "POST", "/github"+issueComments, map[string]any{"body": "hi"})
@@ -183,7 +183,7 @@ func TestManualMode(t *testing.T) {
 // every mode.
 func TestManualModeIsForPRs(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Posting.MyPRs, h.cfg.Posting.OthersPRs = config.ModeManual, config.ModeManual
+	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual}
 	h.issue(7, "frank")
 	path := "/repos/" + repo + "/issues/7/comments"
 	h.gh.on("POST "+path, 201, map[string]any{"id": 1})
@@ -410,8 +410,8 @@ func TestReads(t *testing.T) {
 
 func TestReadsByNumberAndPublicReads(t *testing.T) {
 	h := newHarness(t)
-	g := h.cfg.Agents["tester"]
-	h.cfg.Actions["public.read"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{
+	g := h.cfg.Grant("tester", "github")
+	h.cfg.Actions("github")["public.read"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{
 		{Method: "GET", Path: "/repos/{repo}/issues/{number}"},
 		{Method: "GET", Path: "/repos/{repo}/pulls/{number}"},
 	}}
@@ -497,7 +497,7 @@ func TestPush(t *testing.T) {
 		t.Errorf("refused push: %d %s", res.status, res.body)
 	}
 	// Manual mode pushes nothing.
-	h.cfg.Posting.MyPRs = config.ModeManual
+	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual}
 	h.pusher.err = nil
 	res = h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: head2})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") || len(h.pusher.got) != 2 {

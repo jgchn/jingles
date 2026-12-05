@@ -21,7 +21,7 @@ func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentf
 	if a.Source == nil || a.Source.IgnoreChecks == "" {
 		return nil
 	}
-	l, err := cfg.StringList(a.Source.IgnoreChecks)
+	l, err := cfg.StringList(a.Source.Connection, a.Source.IgnoreChecks)
 	if err != nil {
 		e.alert(ctx, "config", fmt.Sprintf("%s: source.ignore_checks: %v", a.Name, err), nil)
 		return nil
@@ -45,10 +45,11 @@ func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.
 	return &cp
 }
 
-// inGrant reports whether the agent's grant covers the subject: its subjects:
-// predicate holds (or it has none). An error is a no.
-func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent string, subject map[string]any) bool {
-	g := cfg.Agents[agent]
+// inGrant reports whether the agent's grant on conn, the subject's connection,
+// covers the subject: its subjects: predicate holds (or it has none). An error is
+// a no.
+func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn string, subject map[string]any) bool {
+	g := cfg.Grant(agent, conn)
 	if g == nil {
 		return false
 	}
@@ -56,7 +57,7 @@ func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent string, 
 		return true
 	}
 	ok, err := g.Subjects.Bool(ctx, map[string]any{
-		policy.VarSubject: subject, policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
+		policy.VarSubject: subject, policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(conn),
 	})
 	if err != nil {
 		e.d.Log.Warn("grant subjects", "agent", agent, "err", err)
@@ -78,7 +79,7 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 	}
 	return map[string]any{
 		policy.VarOld: o, policy.VarNew: cur, policy.VarSubject: cur,
-		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
+		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(st.Subject.Origin),
 		policy.VarLastVersion: st.LastVersion, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 		policy.VarEnds:         e.ends(ctx, st.Subject),

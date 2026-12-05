@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // docConfig is base.yaml with the design doc's examples merged in, keeping key
@@ -68,7 +70,7 @@ func mustParse(t *testing.T, b []byte) *Config {
 func TestDesignDocExamplesLoad(t *testing.T) {
 	cfg := mustParse(t, docConfig(t))
 
-	r := cfg.Agents["pr-reviewer"]
+	r := cfg.Grant("pr-reviewer", "github")
 	if r == nil || r.Subjects.Program() == nil {
 		t.Fatal("pr-reviewer grant missing or its subjects not compiled")
 	}
@@ -87,22 +89,22 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 			t.Errorf("act[%d] = %+v, want %+v", i, r.Act[i], want[i])
 		}
 	}
-	if f := cfg.Agents["pr-fixer"]; f.Act[0] != (GrantEntry{Action: "pr.push"}) || f.Act[3] != (GrantEntry{Action: "actions.rerun", Scope: "once", Max: 1}) {
+	if f := cfg.Grant("pr-fixer", "github"); f.Act[0] != (GrantEntry{Action: "pr.push"}) || f.Act[3] != (GrantEntry{Action: "actions.rerun", Scope: "once", Max: 1}) {
 		t.Errorf("pr-fixer act = %+v", f.Act)
 	}
 	if got := cfg.CallLimit(GrantEntry{Action: "pr.comment.reply"}); got != 20 {
 		t.Errorf("default call limit = %d", got)
 	}
 
-	approve := cfg.Actions["pr.approve"]
+	approve := cfg.Actions("github")["pr.approve"]
 	if len(approve.REST) != 1 || approve.REST[0].Require[0] != "commit_id" || len(approve.GraphQL) != 0 || len(approve.BodyFields) != 2 {
 		t.Errorf("pr.approve = %+v", approve)
 	}
-	if approve.IsRead() || !cfg.Actions["pr.read"].IsRead() || cfg.Actions["pr.push"].IsRead() {
+	if approve.IsRead() || !cfg.Actions("github")["pr.read"].IsRead() || cfg.Actions("github")["pr.push"].IsRead() {
 		t.Error("IsRead is wrong")
 	}
 
-	wg := cfg.Scopes["when-green"]
+	wg := cfg.Scopes("github")["when-green"]
 	if names := wg.Fetch.Names(); strings.Join(names, ",") != "pr,ci" {
 		t.Errorf("when-green fetches = %v", names)
 	}
@@ -110,14 +112,14 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 	if strings.Join(pr.Paginate.Connections, ",") != "reviewThreads,reviews" || pr.RetryWhile.Times != 3 || pr.RetryWhile.Every.D() != 2*time.Second {
 		t.Errorf("when-green pr fetch = %+v", pr)
 	}
-	c := cfg.Scopes["consented"]
+	c := cfg.Scopes("github")["consented"]
 	if strings.Join(c.Let.Names(), ",") != "who,reacted,said" || c.Judge.Criteria != "consent-criteria.md" {
 		t.Errorf("consented = %+v", c)
 	}
 	if replies, _ := c.Fetch.Get("replies"); !replies.Paginate.All {
 		t.Error("replies should paginate")
 	}
-	if d := cfg.Scopes["descends-from-base"]; d.Inputs["base"] != "sha" || d.Verify.Image != "sandbox" {
+	if d := cfg.Scopes("github")["descends-from-base"]; d.Inputs["base"] != "sha" || d.Verify.Image != "sandbox" {
 		t.Errorf("descends-from-base = %+v", d)
 	}
 }
@@ -126,7 +128,7 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 // what today's rules approve.
 func TestWhenGreenEvaluates(t *testing.T) {
 	cfg := mustParse(t, docConfig(t))
-	allow := cfg.Scopes["when-green"].Allow
+	allow := cfg.Scopes("github")["when-green"].Allow
 	head := "0123456789abcdef0123456789abcdef01234567"
 	marker := "\n\n<!-- pr-reviewer run=3 call=1 sha=" + head + " -->"
 	thread := func(resolved bool, login, body string) map[string]any {
@@ -137,7 +139,7 @@ func TestWhenGreenEvaluates(t *testing.T) {
 	vars := func(threads []any, reviews []any) map[string]any {
 		return map[string]any{
 			"me":      "jgchn",
-			"config":  cfg.Values(),
+			"config":  cfg.Values("github"),
 			"request": map[string]any{"commit_id": head},
 			"run":     map[string]any{"head_sha": head},
 			"subject": map[string]any{},
@@ -177,8 +179,8 @@ func TestWhenGreenEvaluates(t *testing.T) {
 
 func TestDefaultsAndHelpers(t *testing.T) {
 	cfg := mustParse(t, docConfig(t))
-	if cfg.Limits.AgentJobs != 8 || cfg.Limits.AgentTimeout.D() != time.Hour || cfg.Review.StaleAfter.D() != 48*time.Hour {
-		t.Errorf("limits/review defaults = %+v %+v", cfg.Limits, cfg.Review)
+	if cfg.Limits.AgentJobs != 8 || cfg.Limits.AgentTimeout.D() != time.Hour || cfg.Limits.StaleAfter.D() != 48*time.Hour {
+		t.Errorf("limits defaults = %+v", cfg.Limits)
 	}
 	if cfg.Issues.AskTimeout.D() != 72*time.Hour || cfg.Cluster.APIProxyPort != 8082 || cfg.Cluster.AgentsKept != 5 {
 		t.Error("issues/cluster defaults wrong")
@@ -186,7 +188,7 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if len(cfg.Assigner.SensitivePaths) != 4 || cfg.CIApprover.MinAccountAge.D() != 30*24*time.Hour {
 		t.Error("assigner/ci_approver defaults wrong")
 	}
-	if cfg.PostingMode("JGChn") != ModeAuto || cfg.PostingMode("alice") != ModeManual {
+	if cfg.PostingMode("github", "JGChn") != ModeAuto || cfg.PostingMode("github", "alice") != ModeManual {
 		t.Error("PostingMode")
 	}
 	if got := cfg.ModelFor("pr-reviewer", "inherit"); got != "claude-opus-5-5" {
@@ -196,7 +198,7 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if name != "jgchn" || email != "jgchn@users.noreply.github.com" {
 		t.Errorf("CommitIdentity = %q %q", name, email)
 	}
-	if got := cfg.GrantRepos("pr-reviewer"); len(got) != 2 {
+	if got := cfg.GrantRepos("pr-reviewer", "github"); len(got) != 2 {
 		t.Errorf("GrantRepos = %v", got)
 	}
 	ny := cfg.Location()
@@ -209,20 +211,20 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if off := mustParse(t, []byte(minimal+"alerts: { quiet_hours: \"\" }\n")); off.InQuietHours(time.Date(2026, 12, 4, 23, 0, 0, 0, ny)) {
 		t.Error("quiet hours with no window")
 	}
-	if l, err := cfg.StringList("review.ignore_checks"); err != nil || len(l) != 1 || l[0] != "codecov/patch" {
+	if l, err := cfg.StringList("github", "review.ignore_checks"); err != nil || len(l) != 1 || l[0] != "codecov/patch" {
 		t.Errorf("StringList = %v, %v", l, err)
 	}
-	if v, ok := cfg.Lookup("review.approve"); !ok || v != true {
+	if v, ok := cfg.Lookup("github", "review.approve"); !ok || v != true {
 		t.Errorf("Lookup(review.approve) = %v, %v", v, ok)
 	}
-	if v, _ := cfg.Lookup("review.stale_after"); v != 48*time.Hour {
+	if v, _ := cfg.Lookup("github", "limits.stale_after"); v != 48*time.Hour {
 		t.Errorf("durations reach CEL as durations, got %T", v)
 	}
-	if _, ok := cfg.Values()["agents"]; ok {
+	if _, ok := cfg.Values("github")["agents"]; ok {
 		t.Error("Values should leave out grants")
 	}
 	// JSON readers get the same keys, durations in seconds, and Values unchanged.
-	js := cfg.JSONValues()
+	js := cfg.JSONValues("github")
 	b, err := json.Marshal(js)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +232,7 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if ci := js["ci_approver"].(map[string]any); ci["min_account_age"] != float64(30*24*3600) || !strings.Contains(string(b), `"owner":"jgchn"`) {
 		t.Errorf("JSONValues ci_approver = %v", ci)
 	}
-	if v, _ := cfg.Lookup("ci_approver.min_account_age"); v != 30*24*time.Hour {
+	if v, _ := cfg.Lookup("github", "ci_approver.min_account_age"); v != 30*24*time.Hour {
 		t.Errorf("JSONValues changed Values: %T", v)
 	}
 	t.Setenv("SLACK_WEBHOOK_URL", "https://example.com/x")
@@ -245,14 +247,17 @@ func TestDefaultsAndHelpers(t *testing.T) {
 
 const minimal = `
 owner: jgchn
-repos: [o/r]
 llm: { base_url: http://llm }
 images: { agent: a, sandbox: s }
-actions:
-  pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
-  pr.comment: { rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments" }], body_fields: [body] }
-scopes:
-  own: { allow: "true" }
+connections:
+  github:
+    adapter: github
+    repos: [o/r]
+    actions:
+      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
+      pr.comment: { rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments" }], body_fields: [body] }
+    scopes:
+      own: { allow: "true" }
 `
 
 func TestMinimalLoads(t *testing.T) {
@@ -268,31 +273,31 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "empty", base: " ", want: "empty"},
 		{name: "unknown top-level key", extra: "slack: { mode: webhook }\n", want: "field slack not found"},
 		{name: "control issue dropped", extra: "control: { issue: a/b#1 }\n", want: "field control not found"},
-		{name: "unknown nested key", extra: "review: { trigger: review-requested }\n", want: "field trigger not found"},
+		{name: "unknown nested key", extra: "issues: { trigger: review-requested }\n", want: "field trigger not found"},
 		{name: "fixer.authors moved to subjects", extra: "fixer: { authors: [jgchn] }\n", want: "field authors not found"},
 		{name: "no owner", base: strings.Replace(minimal, "owner: jgchn", "", 1), want: "owner: required"},
 		{name: "bad repo", base: strings.Replace(minimal, "[o/r]", "[o]", 1), want: "want owner/name"},
 		{name: "bad timezone", extra: "timezone: Mars/Base\n", want: "timezone"},
-		{name: "bad posting mode", extra: "posting: { my_prs: yolo }\n", want: "posting.my_prs"},
-		{name: "bad duration", extra: "review: { stale_after: 2 weeks }\n", want: "invalid duration"},
+		{name: "bad posting mode", base: strings.Replace(minimal, "repos: [o/r]", "repos: [o/r]\n    settings: { posting: { default: yolo } }", 1), want: "settings.posting.default"},
+		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},
 		{name: "bad quiet hours", extra: "alerts: { quiet_hours: late }\n", want: "alerts.quiet_hours"},
 		{name: "github sink without issue", extra: "alerts: { sink: github }\n", want: "alerts.github_issue"},
 		{name: "unknown sink", extra: "alerts: { sink: chime }\n", want: "alerts.sink"},
 		{name: "missing image", base: strings.Replace(minimal, "sandbox: s", "", 1), want: "images.sandbox: required"},
 		{name: "duplicate key", extra: "owner: other\n", want: "already defined"},
-		{name: "unknown action", extra: "agents: { a: { act: [pr.nope] } }\n", want: `unknown action "pr.nope"`},
-		{name: "unknown scope", extra: "agents: { a: { act: [pr.comment: mine] } }\n", want: `unknown scope "mine"`},
-		{name: "read under act", extra: "agents: { a: { act: [pr.read] } }\n", want: "is a read action"},
-		{name: "write under read", extra: "agents: { a: { read: [pr.comment] } }\n", want: "not a read action"},
-		{name: "two actions in one entry", extra: "agents: { a: { act: [{pr.comment: own, pr.read: own}] } }\n", want: "exactly one action"},
-		{name: "max 0", extra: "agents: { a: { act: [pr.comment: { max: 0 }] } }\n", want: "max must be at least 1"},
-		{name: "unknown entry key", extra: "agents: { a: { act: [pr.comment: { limit: 1 }] } }\n", want: "field limit not found"},
-		{name: "bad target", extra: "agents: { a: { act: [pr.comment: { target: org }] } }\n", want: "target must be"},
-		{name: "granted twice", extra: "agents: { a: { act: [pr.comment, pr.comment: own] } }\n", want: "granted twice"},
-		{name: "repo not watched", extra: "agents: { a: { repos: [x/y] } }\n", want: "not a watched repo"},
-		{name: "subjects syntax", extra: "agents: { a: { subjects: 'subject.author ==' } }\n", want: "agents.a.subjects"},
-		{name: "subjects uses request", extra: "agents: { a: { subjects: 'request.body == null' } }\n", want: "undeclared reference"},
-		{name: "subjects not bool", extra: "agents: { a: { subjects: '\"x\"' } }\n", want: "must be a bool"},
+		{name: "unknown action", extra: "agents: { a: { github: { act: [pr.nope] } } }\n", want: `unknown action "pr.nope"`},
+		{name: "unknown scope", extra: "agents: { a: { github: { act: [pr.comment: mine] } } }\n", want: `unknown scope "mine"`},
+		{name: "read under act", extra: "agents: { a: { github: { act: [pr.read] } } }\n", want: "is a read action"},
+		{name: "write under read", extra: "agents: { a: { github: { read: [pr.comment] } } }\n", want: "not a read action"},
+		{name: "two actions in one entry", extra: "agents: { a: { github: { act: [{pr.comment: own, pr.read: own}] } } }\n", want: "exactly one action"},
+		{name: "max 0", extra: "agents: { a: { github: { act: [pr.comment: { max: 0 }] } } }\n", want: "max must be at least 1"},
+		{name: "unknown entry key", extra: "agents: { a: { github: { act: [pr.comment: { limit: 1 }] } } }\n", want: "field limit not found"},
+		{name: "bad target", extra: "agents: { a: { github: { act: [pr.comment: { target: org }] } } }\n", want: "target must be"},
+		{name: "granted twice", extra: "agents: { a: { github: { act: [pr.comment, pr.comment: own] } } }\n", want: "granted twice"},
+		{name: "repo not watched", extra: "agents: { a: { github: { repos: [x/y] } } }\n", want: "not a repo of connection github"},
+		{name: "subjects syntax", extra: "agents: { a: { github: { subjects: 'subject.author ==' } } }\n", want: "agents.a.github.subjects"},
+		{name: "subjects uses request", extra: "agents: { a: { github: { subjects: 'request.body == null' } } }\n", want: "undeclared reference"},
+		{name: "subjects not bool", extra: "agents: { a: { github: { subjects: '\"x\"' } } }\n", want: "must be a bool"},
 		{name: "bad agent name", extra: "agents: { Pr_Reviewer: {} }\n", want: "agent names"},
 		{name: "action without routes", action: "issue.close: {}", want: "needs rest, graphql, or builtin"},
 		{name: "bad method", action: "pr.x: { rest: [{ method: FETCH, path: /a }] }", want: "method"},
@@ -305,7 +310,7 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "public GraphQL read", action: "pr.x: { token: public, graphql: [{ query: node }] }", want: "only REST reads"},
 		{name: "public read with no repo", action: "pr.x: { token: public, rest: [{ method: GET, path: /search/issues }] }", want: "names its repo"},
 		{name: "write token named", action: "pr.x: { token: write, rest: [{ method: GET, path: '/repos/{repo}' }] }", want: "only token"},
-		{name: "scoped read", extra: "agents: { a: { read: [pr.read: own] } }\n", want: "reads take no scope"},
+		{name: "scoped read", extra: "agents: { a: { github: { read: [pr.read: own] } } }\n", want: "reads take no scope"},
 		{name: "bad action name", action: "comment: { builtin: push }", want: "resource.action"},
 		{name: "redirects on a write", action: "pr.x: { rest: [{ method: POST, path: /a }], redirect_hosts: [h] }", want: "only read actions"},
 		{name: "no allow or verify", scope: "s: { fetch: { a: { snapshot: ci } } }", want: "needs allow or verify"},
@@ -335,10 +340,10 @@ func TestInvalidConfigs(t *testing.T) {
 			y = tt.base
 		}
 		if tt.action != "" {
-			y = strings.Replace(y, "actions:\n", "actions:\n  "+tt.action+"\n", 1)
+			y = strings.Replace(y, "actions:\n", "actions:\n      "+tt.action+"\n", 1)
 		}
 		if tt.scope != "" {
-			y = strings.Replace(y, "scopes:\n", "scopes:\n  "+tt.scope+"\n", 1)
+			y = strings.Replace(y, "scopes:\n", "scopes:\n      "+tt.scope+"\n", 1)
 		}
 		_, err := Parse([]byte(y + tt.extra))
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -348,7 +353,7 @@ func TestInvalidConfigs(t *testing.T) {
 }
 
 func TestAllErrorsReported(t *testing.T) {
-	_, err := Parse([]byte(minimal + "agents: { a: { act: [pr.nope, pr.read] } }\n"))
+	_, err := Parse([]byte(minimal + "agents: { a: { github: { act: [pr.nope, pr.read] } } }\n"))
 	if err == nil || !strings.Contains(err.Error(), "pr.nope") || !strings.Contains(err.Error(), "is a read action") {
 		t.Errorf("want both errors, got %v", err)
 	}
@@ -425,5 +430,112 @@ func TestNewWatcherFailsOnBadFirstLoad(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Load of a missing file = %v", err)
+	}
+}
+
+// connectionsExample is the issue's config.yaml example (#44, Part 5) for the
+// adapters compiled in: two GitHub connections and grants grouped by them.
+const connectionsExample = `
+owner: jgchn
+llm: { base_url: http://llm }
+images: { agent: a, sandbox: s }
+connections:
+  github:
+    adapter: github
+    secrets: { write: jingles-github, read: jingles-github-read }
+    repos: [inference-sim/inference-sim, inference-sim/blis]
+    settings:
+      posting: { default: manual, auto_authors: [jgchn] }
+      review: { approve: true, ignore_checks: [codecov/patch] }
+    actions:
+      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
+      pr.review: { rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/reviews" }], builtin: review-delivery }
+      pr.thread.resolve: { graphql: [{ mutation: resolveReviewThread }] }
+    scopes:
+      own: { allow: "true" }
+  github-jgchn:
+    adapter: github
+    secrets: { write: jingles-github-jgchn }
+    repos: [jgchn/jingles]
+    actions:
+      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
+      issue.create: { rest: [{ method: POST, path: "/repos/{repo}/issues" }] }
+    scopes:
+      filed: { allow: "true", target: repo }
+agents:
+  pr-reviewer:
+    github:
+      subjects: subject.author == me || subject.requested_ever
+      read: [pr.read]
+      act:
+        - pr.review: { max: 1 }
+        - pr.thread.resolve: own
+  digest:
+    github: { read: [pr.read], target: repo }
+    github-jgchn:
+      read: [pr.read: { target: repo }]
+      act: [issue.create: filed]
+`
+
+// TestConnections covers connections:, grants by connection, and the binding
+// rule, at load (Parse) and where an agent file meets config (CheckAgent).
+func TestConnections(t *testing.T) {
+	type agent struct {
+		name, conn string
+		kind       core.SubjectKind
+	}
+	reviewer, digest := agent{"pr-reviewer", "github", core.KindPR}, agent{name: "digest"}
+	tests := []struct {
+		name, old, new string
+		agent          agent
+		want           string // "" loads
+	}{
+		{name: "the example loads", agent: reviewer},
+		{name: "the digest needs no subject connection", agent: digest},
+		{name: "subjects on another kind", agent: agent{"pr-reviewer", "github", core.KindIssue}, want: "subject has no field requested_ever"},
+		{name: "source on an undefined connection", agent: agent{"pr-reviewer", "github-other", core.KindPR}, want: "github-other is not in config.yaml's connections"},
+		{name: "grant on an undefined connection", old: "  digest:\n", new: "  digest:\n    gitlab: { read: [pr.read] }\n", want: "agents.digest.gitlab: no connection gitlab"},
+		{name: "unknown adapter", old: "adapter: github\n    secrets: { write: jingles-github-jgchn }", new: "adapter: gitlab\n    secrets: { write: jingles-github-jgchn }", want: `unknown adapter "gitlab"`},
+		{name: "connection not an origin", old: "  github-jgchn:\n", new: "  github_jgchn:\n", want: "connections.github_jgchn: connection names"},
+		{name: "connection not named after its adapter", old: "  github-jgchn:\n", new: "  jgchn:\n", want: "named github or github-<suffix>"},
+		{name: "a read off the subject's connection without a target", agent: digest,
+			old: "github: { read: [pr.read], target: repo }", new: "github: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs target: repo"},
+		{name: "a write off the subject's connection without a scope target", agent: digest,
+			old: "filed: { allow: \"true\", target: repo }", new: "filed: { allow: \"true\" }", want: "issue.create is off the subject's connection (none), so it needs a scope"},
+		{name: "subjects off the source's connection", agent: digest,
+			old: "    github-jgchn:\n", new: "    github-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
+		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},
+	}
+	for _, tt := range tests {
+		y := connectionsExample
+		if tt.old != "" {
+			if !strings.Contains(y, tt.old) {
+				t.Fatalf("%s: %q is not in the example", tt.name, tt.old)
+			}
+			y = strings.Replace(y, tt.old, tt.new, 1)
+		}
+		cfg, err := Parse([]byte(y))
+		if err == nil && tt.agent.name != "" {
+			adp := ""
+			if tt.agent.conn != "" {
+				adp = "github"
+			}
+			err = cfg.CheckAgent(tt.agent.name, tt.agent.conn, adp, tt.agent.kind)
+		}
+		if tt.want == "" && err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+		} else if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
+		}
+	}
+	cfg := mustParse(t, []byte(connectionsExample))
+	if cfg.PostingMode("github", "JGChn") != ModeAuto || cfg.PostingMode("github", "alice") != ModeManual || cfg.PostingMode("github-jgchn", "jgchn") != ModeManual {
+		t.Error("posting modes")
+	}
+	if v, _ := cfg.Lookup("github", "review.approve"); v != true {
+		t.Errorf("config.review.approve on github = %v", v)
+	}
+	if g := cfg.AdapterGrant("digest", "github"); len(g.Read) != 1 || g.Read[0].Target != TargetRepo {
+		t.Errorf("a grant's target is its entries' default: %+v", g)
 	}
 }

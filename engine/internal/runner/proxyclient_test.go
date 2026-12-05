@@ -120,7 +120,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
-	os.WriteFile(cfg, []byte("owner: jgchn\nrepos: ["+testRepo+"]\nllm: { base_url: \"https://litellm.test\" }\n"+
+	os.WriteFile(cfg, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+testRepo+"] } }\nllm: { base_url: \"https://litellm.test\" }\n"+
 		"images: { agent: img, sandbox: img }\n"), 0o644)
 	os.Setenv("JINGLES_CONFIG", cfg)
 	code := m.Run()

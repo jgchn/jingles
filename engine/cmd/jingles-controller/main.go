@@ -208,7 +208,7 @@ func serve(ctx context.Context, o options) error {
 		}
 		died <- loopEnded(ctx, "engine loop")
 	}()
-	log.Info("controller started", "namespace", ns, "repos", first.Repos)
+	log.Info("controller started", "namespace", ns, "repos", first.Repos(config.ConnGitHub))
 
 	var failure error
 	select {

@@ -16,9 +16,9 @@ import (
 
 // RenderGrant is the agent's grant as its prompt sees it (cluster-prompt.md's
 // $JINGLES_GRANT), so the agent knows what it may do without the agent file
-// repeating the grant.
-func RenderGrant(cfg *config.Config, agent string) string {
-	g := cfg.Agents[agent]
+// repeating the grant. It is the grant on conn, the subject's connection.
+func RenderGrant(cfg *config.Config, agent, conn string) string {
+	g := cfg.Grant(agent, conn)
 	if g == nil {
 		return "No grant: every call through api-proxy is refused."
 	}
@@ -27,13 +27,13 @@ func RenderGrant(cfg *config.Config, agent string) string {
 	if !g.Subjects.IsZero() {
 		fmt.Fprintf(&b, "- Subjects: %s\n", strings.TrimSpace(g.Subjects.Source))
 	}
-	repos := cfg.GrantRepos(agent)
+	repos := cfg.GrantRepos(agent, conn)
 	fmt.Fprintf(&b, "- Repos: %s\n", strings.Join(repos, ", "))
 	if len(g.Read) > 0 {
 		var reads []string
 		for _, en := range g.Read {
 			var notes []string
-			if a := cfg.Actions[en.Action]; a != nil && a.Token == config.TokenPublic {
+			if a := cfg.Actions(conn)[en.Action]; a != nil && a.Token == config.TokenPublic {
 				notes = append(notes, "public repos outside the watched ones, any number")
 			} else if en.Target == config.TargetRepo {
 				notes = append(notes, "any number in the subject's repo")
@@ -95,7 +95,7 @@ func (s *Snapshots) Subject(ctx context.Context, kind core.SubjectKind, key core
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: s.Config().Review.IncludeTeamRequests})
+	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: s.Config().Settings(key.Origin).Review.IncludeTeamRequests})
 }
 
 func (s *Snapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error) {

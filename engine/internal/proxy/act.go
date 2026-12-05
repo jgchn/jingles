@@ -33,7 +33,7 @@ func (p *Proxy) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	c.entry.Action = req.Action
 	c.entry.Summary = summary(req)
-	a := c.cfg.Actions[req.Action]
+	a := c.cfg.Actions(c.conn())[req.Action]
 	switch {
 	case a.Builtin == config.BuiltinPush || a.Builtin == config.BuiltinCreateRef:
 		p.refuse(ctx, w, c, deny("%s is a push; ask for it at %s", req.Action, core.ProxyPushPath))
@@ -59,10 +59,10 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
 	}
-	// Posting modes are per PR (my_prs, others_prs): Python enqueued the issue
+	// Posting modes are per PR (by author, per connection): Python enqueued the issue
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(author) == config.ModeManual &&
+	if c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(c.conn(), author) == config.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
@@ -287,7 +287,7 @@ func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req
 		return
 	}
 	author, _ := c.subject["author"].(string)
-	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.cfg.PostingMode(author), Request: req, Marker: m})
+	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.cfg.PostingMode(c.conn(), author), Request: req, Marker: m})
 	if err != nil {
 		ref, refused := fromBuiltin(err)
 		out := core.AuditFailed
@@ -324,11 +324,11 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 		}
 	case a.Token == config.TokenPublic:
 		token = core.TokenPublic
-		if watched(c.cfg, req.Repo) {
+		if watched(c.cfg.Repos(c.conn()), req.Repo) {
 			ref = deny("%s reads only repos outside the watched ones", req.Action)
 		}
 	case req.GraphQL && req.Field == "repository":
-		if !watched(c.cfg, req.Repo) {
+		if !watched(c.cfg.Repos(c.conn()), req.Repo) {
 			ref = deny("%s reads only the watched repos", req.Action)
 		}
 	case e.Target == config.TargetRepo:

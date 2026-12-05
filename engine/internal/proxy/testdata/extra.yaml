@@ -1,61 +1,65 @@
 # Merged over config's testdata (base.yaml and the design doc's grants, actions,
 # and scopes): the rest of the vocabulary the proxy tests use, and test agents.
-posting:
-  my_prs: auto
-  others_prs: auto
+connections:
+  github:
+    settings:
+      posting: { default: auto }
+    actions:
+      issue.close:
+        rest: [{ method: PATCH, path: "/repos/{repo}/issues/{number}", when: "has(request.body.state)" }]
+      issue.edit:
+        rest: [{ method: PATCH, path: "/repos/{repo}/issues/{number}", when: "has(request.body.title) || has(request.body.body)" }]
+        body_fields: [body]
+      issue.create:
+        rest: [{ method: POST, path: "/repos/{repo}/issues" }]
+        body_fields: [body]
+      reaction.add:
+        graphql:
+          - { mutation: addReaction, node: { subjectId: IssueComment } }
+          - { mutation: addReaction, node: { subjectId: PullRequestReviewComment } }
+      pr.thread.reply:
+        graphql:
+          - { mutation: addPullRequestReviewThreadReply, node: { pullRequestReviewThreadId: PullRequestReviewThread } }
+        body_fields: [body]
 
-actions:
-  issue.close:
-    rest: [{ method: PATCH, path: "/repos/{repo}/issues/{number}", when: "has(request.body.state)" }]
-  issue.edit:
-    rest: [{ method: PATCH, path: "/repos/{repo}/issues/{number}", when: "has(request.body.title) || has(request.body.body)" }]
-    body_fields: [body]
-  issue.create:
-    rest: [{ method: POST, path: "/repos/{repo}/issues" }]
-    body_fields: [body]
-  reaction.add:
-    graphql:
-      - { mutation: addReaction, node: { subjectId: IssueComment } }
-      - { mutation: addReaction, node: { subjectId: PullRequestReviewComment } }
-  pr.thread.reply:
-    graphql:
-      - { mutation: addPullRequestReviewThreadReply, node: { pullRequestReviewThreadId: PullRequestReviewThread } }
-    body_fields: [body]
-
-  # base.yaml's pr.reviews.read also takes node queries, with no node to bind.
-  pr.reviews.read:
-    graphql: []
-  pr.threads.read:
-    graphql: [{ query: node, node: { id: PullRequest } }]
-  discussion.read:
-    graphql:
-      - { query: repository, when: 'request.body.owner + "/" + request.body.name in config.repos' }
-  search.read:
-    rest: [{ method: GET, path: "/search/issues" }]
-  user.teams.read:
-    rest: [{ method: GET, path: "/user/teams" }]
+      # base.yaml's pr.reviews.read also takes node queries, with no node to bind.
+      pr.reviews.read:
+        graphql: []
+      pr.threads.read:
+        graphql: [{ query: node, node: { id: PullRequest } }]
+      discussion.read:
+        graphql:
+          - { query: repository, when: 'request.body.owner + "/" + request.body.name in config.repos' }
+      search.read:
+        rest: [{ method: GET, path: "/search/issues" }]
+      user.teams.read:
+        rest: [{ method: GET, path: "/user/teams" }]
 
 agents:
-  # Everything at once, with no scopes, for classification and binding.
+    # Everything at once, with no scopes, for classification and binding.
   tester:
-    read: [pr.read, actions.logs.read, pr.reviews.read]
-    act:
-      - pr.review
-      - pr.comment: { max: 2 }
-      - issue.comment
-      - issue.close
-      - issue.edit
-      - issue.create: { target: repo }
-      - reaction.add
-      - pr.reaction.add
-      - pr.thread.reply
-      - pr.thread.resolve
-      - actions.rerun
-  # A reviewer that may review but not approve.
+    github:
+      read: [pr.read, actions.logs.read, pr.reviews.read]
+      act:
+        - pr.review
+        - pr.comment: { max: 2 }
+        - issue.comment
+        - issue.close
+        - issue.edit
+        - issue.create: { target: repo }
+        - reaction.add
+        - pr.reaction.add
+        - pr.thread.reply
+        - pr.thread.resolve
+        - actions.rerun
+    # A reviewer that may review but not approve.
   reviewer-lite:
-    act: [pr.review]
+    github:
+      act: [pr.review]
   pr-assigner:
-    read: [pr.read]
-  # The GraphQL and repo-less reads.
+    github:
+      read: [pr.read]
+    # The GraphQL and repo-less reads.
   reader:
-    read: [pr.threads.read, discussion.read, search.read, user.teams.read]
+    github:
+      read: [pr.threads.read, discussion.read, search.read, user.teams.read]

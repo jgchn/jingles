@@ -12,7 +12,7 @@ import (
 // Scenarios for what the shipped script agents' files declare.
 func TestShippedScriptAgents(t *testing.T) {
 	t.Run("the assigner waits for auto posting", func(t *testing.T) {
-		h := newHarness(t, withScripts, managed("{ my_prs: manual, others_prs: manual }"))
+		h := newHarness(t, withScripts, managed("{ default: manual }"))
 		h.gh.set(pr(1, notRequested, checks(green)))
 		h.step()
 		h.step()

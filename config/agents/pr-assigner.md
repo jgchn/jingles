@@ -16,10 +16,10 @@ triggers:
     (new.version != old.version || old.draft || old.state != "open")
 first_sight: new.state == "open" && !new.draft && new.version != last_version
 # In manual posting mode api-proxy refuses the request, so a candidate waits for
-# auto (others' PRs are always the assigner's).
+# auto: the PR's posting mode on its connection (config.posting).
 hold:
   for: [candidate, first_sight]
-  until: config.posting.others_prs == "auto"
+  until: config.posting.default == "auto" || config.posting.auto_authors.exists(l, l.lowerAscii() == new.author.lowerAscii())
 result_line: ASSIGNER
 ends:
   ASSIGN: {}

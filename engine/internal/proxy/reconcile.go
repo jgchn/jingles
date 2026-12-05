@@ -125,7 +125,7 @@ func (p *Proxy) Reconcile(ctx context.Context) error {
 	cfg := p.d.Config()
 	var errs []error
 	for _, e := range entries {
-		a := cfg.Actions[e.Action]
+		a := cfg.Actions(e.Subject.Origin)[e.Action]
 		switch {
 		case a != nil && a.Builtin != "":
 			e.Outcome, e.Reason = core.AuditFailed, "interrupted; the "+a.Builtin+" built-in reconciles its own work"

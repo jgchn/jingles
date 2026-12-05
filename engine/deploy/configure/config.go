@@ -25,8 +25,7 @@ const (
 const envSource = "jingles.env"
 
 // assembler builds config.yaml as one YAML mapping, remembering where each key
-// (and each key one level down) came from, so a key two files set is reported
-// with both.
+// came from, so a key two files set is reported with both.
 type assembler struct {
 	root *yaml.Node
 	from map[string]string
@@ -36,8 +35,21 @@ func newAssembler() *assembler {
 	return &assembler{root: &yaml.Node{Kind: yaml.MappingNode}, from: map[string]string{}}
 }
 
-// merge adds a file's top-level sections. Sections both have are merged one level
-// down; any key set twice is an error.
+// leafDepth is how deep files' mappings merge before a key is whole: a setting
+// (review.approve), an agent's grant on one connection (agents.pr-reviewer.github),
+// or one connection's action or scope (connections.github.actions.pr.read). Two
+// files setting the same whole key is an error.
+func leafDepth(top string) int {
+	switch top {
+	case "connections":
+		return 4
+	case "agents":
+		return 3
+	}
+	return 2
+}
+
+// merge adds a file's sections, merging mappings both have down to leafDepth.
 func (a *assembler) merge(src string, b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -51,37 +63,58 @@ func (a *assembler) merge(src string, b []byte) error {
 		return fmt.Errorf("%s: want a mapping at the top", src)
 	}
 	stripComments(m)
+	return a.mergeInto(a.root, m, "", 1, 0, src)
+}
+
+func (a *assembler) mergeInto(dst, m *yaml.Node, prefix string, depth, leaf int, src string) error {
 	for i := 0; i < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
-		cur := lookup(a.root, k.Value)
+		path, l := prefix+k.Value, leaf
+		if depth == 1 {
+			l = leafDepth(k.Value)
+		}
+		cur := lookup(dst, k.Value)
 		if cur == nil {
-			a.root.Content = append(a.root.Content, k, v)
-			a.from[k.Value] = src
-			if v.Kind == yaml.MappingNode {
-				for j := 0; j < len(v.Content); j += 2 {
-					a.from[k.Value+"."+v.Content[j].Value] = src
-				}
-			}
+			dst.Content = append(dst.Content, k, v)
+			a.mark(path, v, depth, l, src)
 			continue
 		}
-		if cur.Kind != yaml.MappingNode || v.Kind != yaml.MappingNode {
-			return fmt.Errorf("%s is set in both %s and %s", k.Value, a.from[k.Value], src)
+		if depth >= l || cur.Kind != yaml.MappingNode || v.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s is set in both %s and %s", path, a.source(path), src)
 		}
-		for j := 0; j < len(v.Content); j += 2 {
-			ck, cv := v.Content[j], v.Content[j+1]
-			path := k.Value + "." + ck.Value
-			if lookup(cur, ck.Value) != nil {
-				return fmt.Errorf("%s is set in both %s and %s", path, a.from[path], src)
-			}
-			cur.Content = append(cur.Content, ck, cv)
-			a.from[path] = src
+		if err := a.mergeInto(cur, v, path+".", depth+1, l, src); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// set puts a value from jingles.env at a path one or two keys deep, replacing a
-// settings default there.
+// mark records src as the source of path and of its keys down to the leaves.
+func (a *assembler) mark(path string, v *yaml.Node, depth, leaf int, src string) {
+	a.from[path] = src
+	if depth < leaf && v.Kind == yaml.MappingNode {
+		for j := 0; j < len(v.Content); j += 2 {
+			a.mark(path+"."+v.Content[j].Value, v.Content[j+1], depth+1, leaf, src)
+		}
+	}
+}
+
+// source is the file that set path, or the nearest key above it.
+func (a *assembler) source(path string) string {
+	for p := path; ; {
+		if s, ok := a.from[p]; ok {
+			return s
+		}
+		i := strings.LastIndex(p, ".")
+		if i < 0 {
+			return "?"
+		}
+		p = p[:i]
+	}
+}
+
+// set puts a value from jingles.env at a dotted path, creating the mappings above
+// it and replacing a settings default there.
 func (a *assembler) set(path string, value any) error {
 	var n yaml.Node
 	if err := n.Encode(value); err != nil {
@@ -89,11 +122,13 @@ func (a *assembler) set(path string, value any) error {
 	}
 	keys := strings.Split(path, ".")
 	parent := a.root
-	if len(keys) == 2 {
-		if parent = lookup(a.root, keys[0]); parent == nil {
-			parent = &yaml.Node{Kind: yaml.MappingNode}
-			a.root.Content = append(a.root.Content, scalar(keys[0]), parent)
+	for _, k := range keys[:len(keys)-1] {
+		next := lookup(parent, k)
+		if next == nil {
+			next = &yaml.Node{Kind: yaml.MappingNode}
+			parent.Content = append(parent.Content, scalar(k), next)
 		}
+		parent = next
 	}
 	key := keys[len(keys)-1]
 	if old := lookup(parent, key); old != nil {
@@ -171,10 +206,9 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		{"owner", v.get("GITHUB_USER")},
 		{"namespace", v.namespace},
 		{"timezone", v.get("TIMEZONE")},
-		{"repos", v.repos},
+		{"connections.github.repos", v.repos},
+		{"connections.github.settings.posting.default", v.posting},
 		{"llm.base_url", v.get("LITELLM_BASE_URL")},
-		{"posting.my_prs", v.posting},
-		{"posting.others_prs", v.posting},
 		{"ci_approver.mode", v.ciApproverMode},
 		{"issues.backfill", v.issuesBackfill},
 		{"alerts.sink", v.alertSink},

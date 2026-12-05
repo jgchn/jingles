@@ -116,7 +116,7 @@ func (e *Engine) retry(ctx context.Context, cfg *config.Config, f *core.Run) err
 		return err
 	}
 	snap := e.forAgent(ctx, cfg, set.Agents[f.Agent], shared)
-	if cur := snap.CEL(); snap.Version() != f.Version || !e.watched(set.Agents[f.Agent], cur) || !e.inGrant(ctx, cfg, f.Agent, cur) {
+	if cur := snap.CEL(); snap.Version() != f.Version || !e.watched(set.Agents[f.Agent], cur) || !e.inGrant(ctx, cfg, f.Agent, snap.Key().Origin, cur) {
 		return nil
 	}
 	r := &core.Run{

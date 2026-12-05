@@ -15,7 +15,7 @@ import (
 // tester is granted nothing to act on, so every call stops after classification
 // and its audit entry names the action the proxy saw.
 func withTester(cfg string) string {
-	return cfg + "\nagents:\n  tester: { read: [pr.read] }\n"
+	return cfg + "\nagents:\n  tester: { github: { read: [pr.read] } }\n"
 }
 
 // Every action of the vocabulary classifies, and calls that look like one but
@@ -166,12 +166,14 @@ func TestEveryActionIsClassified(t *testing.T) {
 		t.Fatal(err)
 	}
 	var core struct {
-		Actions map[string]any `yaml:"actions"`
+		Connections map[string]struct {
+			Actions map[string]any `yaml:"actions"`
+		} `yaml:"connections"`
 	}
-	if err := yaml.Unmarshal(b, &core); err != nil || len(core.Actions) == 0 {
+	if err := yaml.Unmarshal(b, &core); err != nil || len(core.Connections["github"].Actions) == 0 {
 		t.Fatalf("core.yaml actions: %v", err)
 	}
-	for name := range core.Actions {
+	for name := range core.Connections["github"].Actions {
 		if !strings.Contains(string(self), `"`+name+`"`) {
 			t.Errorf("action %s has no classification case", name)
 		}

@@ -11,6 +11,8 @@ import (
 	"slices"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // The kustomization fields configure writes.
@@ -112,9 +114,35 @@ func secrets(v *values) []secret {
 	return out
 }
 
+// connectionSecrets mounts every connection's Secrets into the controller, one
+// directory per role under config.ConnectionSecretsDir, so an adapter finds its
+// connection's tokens by name. configure renders only the github connection's
+// Secrets (from jingles.env); another connection's you create yourself, and the
+// controller does not start until they exist.
+func connectionSecrets(cfg *config.Config) (patch, bool) {
+	var ops []op
+	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		secrets := cfg.Connections[conn].Secrets
+		for _, role := range slices.Sorted(maps.Keys(secrets)) {
+			vol := config.SecretVolume(conn, role)
+			ops = append(ops,
+				op{"add", "/spec/template/spec/volumes/-", map[string]any{
+					"name": vol, "secret": map[string]any{"secretName": secrets[role]},
+				}},
+				op{"add", "/spec/template/spec/containers/0/volumeMounts/-", map[string]any{
+					"name": vol, "mountPath": config.ConnectionSecretsDir + "/" + conn + "/" + role, "readOnly": true,
+				}})
+		}
+	}
+	if len(ops) == 0 {
+		return patch{}, false
+	}
+	return jsonPatch("Deployment", "jingles-controller", ops...), true
+}
+
 // render writes the overlays into out, which it empties first: the main one and
 // verify/.
-func render(out, deployDir string, v *values, configYAML []byte, agents map[string]string, commit string) error {
+func render(out, deployDir string, v *values, cfg *config.Config, configYAML []byte, agents map[string]string, commit string) error {
 	if err := os.RemoveAll(out); err != nil {
 		return err
 	}
@@ -212,6 +240,9 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 			"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
 		}}),
 		jsonPatch("PersistentVolumeClaim", pvcName, op{"add", "/spec/storageClassName", v.storageClass}),
+	}
+	if p, ok := connectionSecrets(cfg); ok {
+		main.Patches = append(main.Patches, p)
 	}
 
 	verify := newKustomization(v, verifyDir)

@@ -49,7 +49,9 @@ func watchAgents(cfg *config.Config, set *agentfile.Set) map[core.SubjectKind][]
 	byKind := map[core.SubjectKind][]*agentfile.Agent{}
 	for _, name := range sortedKeys(set.Agents) {
 		a := set.Agents[name]
-		if a.Source != nil && cfg.Agents[name] != nil {
+		// The GitHub code here serves only the github connection until it moves
+		// behind the adapter.
+		if a.Source != nil && a.Source.Connection == agentfile.ConnGitHub && cfg.Agents[name] != nil {
 			byKind[a.Source.Kind] = append(byKind[a.Source.Kind], a)
 		}
 	}
@@ -68,7 +70,7 @@ func watchEvery(agents []*agentfile.Agent) time.Duration {
 func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, kind core.SubjectKind, agents []*agentfile.Agent) {
 	var repos []string
 	for _, a := range agents {
-		for _, r := range cfg.GrantRepos(a.Name) {
+		for _, r := range cfg.GrantRepos(a.Name, agentfile.ConnGitHub) {
 			if !slices.Contains(repos, r) {
 				repos = append(repos, r)
 			}
@@ -81,11 +83,11 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 			continue
 		}
 		for _, a := range agents {
-			if slices.Contains(cfg.GrantRepos(a.Name), repo) {
+			if slices.Contains(cfg.GrantRepos(a.Name, agentfile.ConnGitHub), repo) {
 				e.watchedSince(ctx, a.Name, repo) // recorded at the first listing, before any subject
 			}
 		}
-		opts := github.SnapshotOptions{IncludeTeams: cfg.Review.IncludeTeamRequests}
+		opts := github.SnapshotOptions{IncludeTeams: cfg.Settings(agentfile.ConnGitHub).Review.IncludeTeamRequests}
 		for _, ref := range keys {
 			key := github.Key(agentfile.ConnGitHub, kind, ref.Repo, ref.Number)
 			snap, err := e.d.GitHub.Snapshot(ctx, kind, ref, opts)
@@ -102,7 +104,7 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 				continue
 			}
 			for _, a := range agents {
-				if !slices.Contains(cfg.GrantRepos(a.Name), repo) {
+				if !slices.Contains(cfg.GrantRepos(a.Name, agentfile.ConnGitHub), repo) {
 					continue
 				}
 				if err := e.evaluate(ctx, cfg, p, a, snap); err != nil {
@@ -232,7 +234,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if err != nil {
 		return err
 	}
-	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, cur)
+	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, key.Origin, cur)
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
@@ -276,7 +278,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		// A subject that just entered the grant (an issue losing a skipped label, a
 		// PR that comes into scope) gets the first sight it never had inside it,
 		// unless a transition trigger already says why it entered.
-		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
+		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, key.Origin, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
 			if snap.Key().Kind == core.KindPR && st.LastVersion == "" {
 				st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
 				vars = e.watchVars(ctx, cfg, old, cur, st)
@@ -370,7 +372,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	case !st.Dormant:
 		e.ack(ctx, cfg, a, st, marks, snap)
 	}
-	stale := time.Duration(cfg.Review.StaleAfter)
+	stale := time.Duration(cfg.Limits.StaleAfter)
 	if stale <= 0 {
 		stale = DefaultStaleAfter
 	}
@@ -444,7 +446,7 @@ type comment struct {
 // waits for me; not to my own comments, bots', or Jingles' (marked); not to
 // comments from before the agent first saw the subject or its last run.
 func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) {
-	if a.Hold.Ack == nil || cfg.PostingMode(author(snap)) != config.ModeAuto {
+	if a.Hold.Ack == nil || cfg.PostingMode(snap.Key().Origin, author(snap)) != config.ModeAuto {
 		return
 	}
 	key := snap.Key()

@@ -163,8 +163,8 @@ func TestParseErrors(t *testing.T) {
 		{"run on claude", "model: inherit", "model: inherit\nrun: x.py", "run: is for runtime: script"},
 		{"bad checkout", "checkout: write", "checkout: all", "checkout must be"},
 		{"bad kind", "kind: pr }", "kind: discussion }", "source.kind"},
-		{"other connection", "connection: github", "connection: slack", "source.connection must be github"},
-		{"no connection", "connection: github, ", "", "source.connection must be github"},
+		{"connection of no adapter", "connection: github", "connection: gitlab", "source.connection must name a connection of an adapter"},
+		{"no connection", "connection: github, ", "", "source.connection must name a connection of an adapter"},
 		{"fast source", "kind: pr }", "kind: pr, every: 1s }", "at least 10s"},
 		{"unknown source key", "kind: pr }", "kind: pr, schedule: '0 8 * * *' }", "field schedule not found"},
 		{"old watch key", "source: { connection: github, kind: pr }", "watch: { subject: pr }", "watch: is now source:"},
@@ -221,8 +221,13 @@ func TestEndActionRules(t *testing.T) {
 		t.Errorf("not granted: err = %v", err)
 	}
 	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: pr }", "kind: issue }", 1))
-	if err == nil || !strings.Contains(err.Error(), "needs source: { connection: github, kind: pr }") {
+	if err == nil || !strings.Contains(err.Error(), "needs a source of kind pr on a github connection") {
 		t.Errorf("on issues: err = %v", err)
+	}
+	// A second GitHub connection is a github source too, without config.yaml.
+	b, err := Parse("pr-fixer.md", strings.Replace(text, "connection: github", "connection: github-jgchn", 1))
+	if err != nil || b.Source.Connection != "github-jgchn" || b.Source.Adapter != "github" {
+		t.Errorf("github-jgchn: %+v, %v", b, err)
 	}
 }
 

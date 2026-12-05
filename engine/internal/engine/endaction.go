@@ -21,7 +21,7 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 		return
 	}
 	act := agentfile.EndActions[end.Do]
-	if !grants(cfg, a.Name, act.Grant) {
+	if !grants(cfg, a.Name, r.Subject.Origin, act.Grant) {
 		key := r.Subject
 		e.alert(ctx, "config", fmt.Sprintf("%s: ends.%s.do: %s needs %s in its grant; skipped on %s", a.Name, state, end.Do, act.Grant, key), &key)
 		return
@@ -37,7 +37,7 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 // log as action, with the run's marker, as every write does; in manual mode it is
 // skipped like every other action.
 func (e *Engine) dismissStale(ctx context.Context, cfg *config.Config, action string, r *core.Run, snap core.Snapshot) {
-	if r.Subject.Kind != core.KindPR || !isOpen(snap.CEL()) || cfg.PostingMode(author(snap)) != config.ModeAuto {
+	if r.Subject.Kind != core.KindPR || !isOpen(snap.CEL()) || cfg.PostingMode(r.Subject.Origin, author(snap)) != config.ModeAuto {
 		return
 	}
 	key := r.Subject

@@ -306,10 +306,14 @@ func (p *Proxy) newCall(run *core.Run, r *http.Request) *call {
 	}
 }
 
+// conn is the connection the call is on. The proxy serves only the subject's own
+// connection until it routes /<connection>/ (a later change).
+func (c *call) conn() string { return c.run.Subject.Origin }
+
 // prepare loads what every GitHub-facing call needs: the grant, the subject's
 // snapshot, and the grant's subjects: predicate, checked on every call.
 func (p *Proxy) prepare(ctx context.Context, c *call) *refusal {
-	c.grant = c.cfg.Agents[c.run.Agent]
+	c.grant = c.cfg.Grant(c.run.Agent, c.conn())
 	if c.grant == nil {
 		return deny("agent %s has no grant", c.run.Agent)
 	}
@@ -320,7 +324,7 @@ func (p *Proxy) prepare(ctx context.Context, c *call) *refusal {
 	c.snap, c.subject = snap, snap.CEL()
 	if g := c.grant.Subjects; !g.IsZero() {
 		ok, err := g.Bool(ctx, map[string]any{
-			policy.VarSubject: c.subject, policy.VarMe: c.cfg.Owner, policy.VarConfig: c.cfg.Values(),
+			policy.VarSubject: c.subject, policy.VarMe: c.cfg.Owner, policy.VarConfig: c.cfg.Values(c.conn()),
 		})
 		if err != nil || !ok {
 			return deny("%s is outside %s's grant (subjects: %s)", c.run.Subject, c.run.Agent, g.Source)

@@ -21,7 +21,7 @@ var codecovRed = github.CheckRun{Name: "codecov/patch", Status: "completed", Con
 
 func managed(posting string) func(*string, map[string]string) {
 	return func(cfg *string, _ map[string]string) {
-		*cfg = strings.Replace(*cfg, "posting: { my_prs: auto, others_prs: auto }", "posting: "+posting, 1)
+		*cfg = strings.Replace(*cfg, "posting: { default: auto }", "posting: "+posting, 1)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestScenarios(t *testing.T) {
 		{
 			// acknowledge_held is auto mode only
 			name:  "manual mode skips acks",
-			edits: []func(*string, map[string]string){managed("{ my_prs: manual, others_prs: manual }")},
+			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
 				ptal := t0.Add(9 * time.Minute)
 				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &core.Response{Status: 200,
@@ -735,7 +735,7 @@ func TestScenarios(t *testing.T) {
 		},
 		{
 			name:  "manual mode dismisses nothing",
-			edits: []func(*string, map[string]string){managed("{ my_prs: manual, others_prs: manual }")},
+			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.marked[1] = []github.Posted{{ID: 77, State: "APPROVED", CommitID: shaA, Marker: policy.Marker{Agent: "pr-reviewer", Run: 1, SHA: shaA}}}
 				h.gh.set(pr(1, head(shaB), checks(green)))

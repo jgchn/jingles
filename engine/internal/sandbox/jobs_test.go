@@ -35,7 +35,10 @@ func testConfig(t *testing.T, dataDir, image string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 owner: jgchn
-repos: [%s]
+connections:
+  github:
+    adapter: github
+    repos: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: %q }
 cluster: { data_dir: %s }

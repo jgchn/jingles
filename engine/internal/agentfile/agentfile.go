@@ -50,14 +50,18 @@ type Agent struct {
 // MaxClosedWithin bounds source.closed_within, so the closed listing stays short.
 const MaxClosedWithin = 90 * 24 * time.Hour
 
-// ConnGitHub is the one connection a source may name for now: the GitHub repos
-// of config.yaml.
+// ConnGitHub is the connection the engine's GitHub code watches until that code
+// moves behind the adapter.
 const ConnGitHub = "github"
 
 // Source says where the agent's subjects come from, which kind, and how often
 // its triggers look at them.
 type Source struct {
-	Connection   string
+	Connection string // a connection of config.yaml, and its subjects' origin
+	// Adapter is the connection's adapter, implied by its name (github-jgchn is a
+	// github connection), so a file loads without config.yaml; config.CheckAgent
+	// confirms it against connections:.
+	Adapter      string
 	Kind         core.SubjectKind
 	Every        time.Duration
 	IgnoreChecks string // a config.yaml key listing checks to leave out of ci
@@ -96,20 +100,19 @@ type End struct {
 // EndAction is an action an end's do: names. The grant must list Grant under
 // act:, so an agent file cannot do more than its grant allows.
 type EndAction struct {
-	Connection string
-	Kind       core.SubjectKind
-	Grant      string
+	Adapter string
+	Kind    core.SubjectKind
+	Grant   string // granted on the source's connection
 }
 
 // EndActions are the actions do: may name: those every compiled-in adapter
-// declares. Until config.yaml has connections:, a connection is named after its
-// adapter.
+// declares, for a source on any connection of that adapter.
 var EndActions = func() map[string]EndAction {
 	out := map[string]EndAction{}
 	for _, name := range adapter.Names() {
 		info, _ := adapter.Lookup(name)
 		for act, ea := range info.EndActions {
-			out[act] = EndAction{Connection: name, Kind: ea.Kind, Grant: ea.Grant}
+			out[act] = EndAction{Adapter: name, Kind: ea.Kind, Grant: ea.Grant}
 		}
 	}
 	return out
@@ -360,14 +363,16 @@ func Parse(file, text string) (*Agent, error) {
 	watchEnv := policy.MustEnv(policy.WatchVars...)
 	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
 	if w := fm.Source; w != nil {
-		a.Source = &Source{Connection: w.Connection, Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
+		a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection),
+			Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
 			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
-		if w.Connection != ConnGitHub {
-			bad("source.connection must be %s, got %q", ConnGitHub, w.Connection)
+		if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
+			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
+				strings.Join(adapter.Names(), ", "), w.Connection)
 		}
 		// old, new, and subject are checked against the kind's schema; without a
 		// known kind they stay unchecked, and the bad source is reported instead.
-		if info, ok := adapter.Lookup(w.Connection); ok {
+		if info, ok := adapter.Lookup(a.Source.Adapter); ok {
 			if schema, ok := info.Kind(a.Source.Kind); ok {
 				t := schema.Type()
 				fields = map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
@@ -478,8 +483,8 @@ func Parse(file, text string) (*Agent, error) {
 			switch {
 			case !ok:
 				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions)), ", "))
-			case a.Source == nil || a.Source.Connection != act.Connection || a.Source.Kind != act.Kind:
-				bad("ends.%s.do: %s needs source: { connection: %s, kind: %s }", it.Name, end.Do, act.Connection, act.Kind)
+			case a.Source == nil || a.Source.Adapter != act.Adapter || a.Source.Kind != act.Kind:
+				bad("ends.%s.do: %s needs a source of kind %s on a %s connection", it.Name, end.Do, act.Kind, act.Adapter)
 			}
 		}
 	}

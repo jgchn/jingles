@@ -37,8 +37,8 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 		builtin = config.BuiltinCreateRef
 	}
 	var actions []string
-	for _, name := range sortedKeys(c.cfg.Actions) {
-		if c.cfg.Actions[name].Builtin == builtin {
+	for _, name := range sortedKeys(c.cfg.Actions(c.conn())) {
+		if c.cfg.Actions(c.conn())[name].Builtin == builtin {
 			actions = append(actions, name)
 		}
 	}
@@ -66,7 +66,7 @@ func (p *Proxy) servePush(ctx context.Context, w http.ResponseWriter, r *http.Re
 
 	unlock := p.lockRun(c.run.ID)
 	defer unlock()
-	if ref := p.authorize(ctx, c, req, c.cfg.Actions[req.Action]); ref != nil {
+	if ref := p.authorize(ctx, c, req, c.cfg.Actions(c.conn())[req.Action]); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
 	}

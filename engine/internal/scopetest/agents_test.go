@@ -34,6 +34,15 @@ func TestShippedAgents(t *testing.T) {
 		"issue-reviewer":    {"issue", "VERDICT", []string{"ACTED", "NOTHING", "REOPENED"}},
 		"issue-implementer": {"issue", "STATUS", []string{"ALREADY_DONE", "BLOCKED", "DONE", "NEEDS_INPUT"}},
 	}
+	// Every shipped agent's grant fits its source: subjects: against the kind, and
+	// nothing off the source's connection without a target.
+	for name, a := range set.Agents {
+		if a.Source != nil && cfg.Agents[name] != nil {
+			if err := cfg.CheckAgent(name, a.Source.Connection, a.Source.Adapter, a.Source.Kind); err != nil {
+				t.Error(err)
+			}
+		}
+	}
 	for _, name := range llmAgents {
 		a := set.Agents[name]
 		if a == nil {
@@ -44,11 +53,11 @@ func TestShippedAgents(t *testing.T) {
 		if string(a.Source.Kind) != w.subject || a.ResultLine != w.resultLine || strings.Join(a.EndStates(), " ") != strings.Join(w.ends, " ") {
 			t.Errorf("%s: watches %s, ends %s %v; want %s, %s %v", name, a.Source.Kind, a.ResultLine, a.EndStates(), w.subject, w.resultLine, w.ends)
 		}
-		if cfg.Agents[name] == nil {
+		if cfg.Grant(name, "github") == nil {
 			t.Errorf("%s has no grant", name)
 		}
 		// The prompt learns the grant from the run; the file never restates it.
-		if g := engine.RenderGrant(cfg, name); !strings.Contains(g, "Act:") {
+		if g := engine.RenderGrant(cfg, name, "github"); !strings.Contains(g, "Act:") {
 			t.Errorf("%s's rendered grant: %s", name, g)
 		}
 		for _, old := range []string{"REVIEW_OUT", "FIX_OUT", "TRIAGE_OUT", "IMPL_OUT", "JINGLES_ISSUE_CONTEXT", "JINGLES_REVIEW_CONTEXT", "JINGLES_CI_LOGS"} {

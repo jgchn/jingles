@@ -23,7 +23,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		t.Skip("python3 is not installed")
 	}
 	const repo = "inference-sim/inference-sim"
-	cfg, err := config.Parse([]byte("owner: jgchn\nrepos: [" + repo + "]\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
+	cfg, err := config.Parse([]byte("owner: jgchn\nconnections: { github: { adapter: github, repos: [" + repo + "] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		return p
 	}
 	subject := github.Key("", core.KindPR, repo, 10)
-	ctx, _ := json.Marshal(core.RunContext{Kind: core.KindPR, Subject: subject, Version: strings.Repeat("b", 40), Config: cfg.JSONValues()})
+	ctx, _ := json.Marshal(core.RunContext{Kind: core.KindPR, Subject: subject, Version: strings.Repeat("b", 40), Config: cfg.JSONValues("github")})
 	ctxFile := write("context.json", string(ctx))
 	token := write("token", "run-token")
 	show := "import importlib.util, json, os, sys\n" +

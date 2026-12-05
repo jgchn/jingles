@@ -58,11 +58,13 @@ func shipped(name string) string {
 // shipped grants files into it, as deploy does.
 const testConfigYAML = `
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings: { posting: { default: auto }, review: { ignore_checks: [codecov/patch] } }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
-posting: { my_prs: auto, others_prs: auto }
-review: { ignore_checks: [codecov/patch] }
 limits: { agent_jobs: 8 }
 cluster: { data_dir: "DATADIR" }
 `

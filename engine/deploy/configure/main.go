@@ -17,6 +17,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // maxAgentsBytes keeps the agents ConfigMap under Kubernetes' 1 MiB object limit,
@@ -80,7 +81,7 @@ func configure(o options, log io.Writer) error {
 	if err := checkAgents(set, cfg, log); err != nil {
 		return err
 	}
-	return render(o.out, o.deploy, v, configYAML, set.Files, sourceCommit(o.agents, log))
+	return render(o.out, o.deploy, v, cfg, configYAML, set.Files, sourceCommit(o.agents, log))
 }
 
 // readGrants reads every *.yaml in dir, by file name.
@@ -122,14 +123,26 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		if a.Image != "" && cfg.Images[a.Image] == "" {
 			errs = append(errs, fmt.Errorf("%s: image %q is not a key of images", a.File, a.Image))
 		}
+		var conn, adp string
+		var kind core.SubjectKind
+		if a.Source != nil {
+			conn, adp, kind = a.Source.Connection, a.Source.Adapter, a.Source.Kind
+		}
 		if a.Source != nil && a.Source.IgnoreChecks != "" {
-			if _, err := cfg.StringList(a.Source.IgnoreChecks); err != nil {
+			if _, err := cfg.StringList(conn, a.Source.IgnoreChecks); err != nil {
 				errs = append(errs, fmt.Errorf("%s: source.ignore_checks: %w", a.File, err))
 			}
 		}
-		if g := cfg.Agents[name]; g == nil {
+		if cfg.Agents[name] == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
-		} else if err := a.CheckGrant(func(act string) bool { return g.ActEntry(act) != nil }); err != nil {
+			continue
+		}
+		if err := cfg.CheckAgent(name, conn, adp, kind); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.File, err))
+		}
+		// End actions are granted on the source's own connection.
+		g := cfg.Grant(name, conn)
+		if err := a.CheckGrant(func(act string) bool { return g != nil && g.ActEntry(act) != nil }); err != nil {
 			errs = append(errs, err)
 		}
 	}
