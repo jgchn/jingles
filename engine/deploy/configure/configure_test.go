@@ -380,3 +380,33 @@ func TestRenderRepoAgents(t *testing.T) {
 	}
 	kustomize(t, out)
 }
+
+// tests/test_deploy_configure.py's per-value cases the table above does not have:
+// a digest image, CI_APPROVER_MODE, and the storage class.
+func TestRenderValues(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	out, log, err := run(t, env(t, map[string]string{"IMAGE": "registry.test:5000/team/jingles@" + digest, "CI_APPROVER_MODE": "auto"}), "testdata/agents")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	k, err := os.ReadFile(filepath.Join(out, "kustomization.yaml"))
+	if err != nil || !strings.Contains(string(k), "digest: "+digest) || !strings.Contains(string(k), "newName: registry.test:5000/team/jingles") {
+		t.Errorf("kustomization.yaml: %v\n%s", err, k)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(b)
+	if err != nil || cfg.CIApprover.Mode != "auto" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
+		t.Errorf("config: %v %+v %v", err, cfg.CIApprover, cfg.Images)
+	}
+	for name, e := range map[string]string{
+		"no storage class":  env(t, map[string]string{"STORAGE_CLASS": "REPLACE_ME_RWX_STORAGE_CLASS"}),
+		"bad approver mode": env(t, map[string]string{"CI_APPROVER_MODE": "sometimes"}),
+	} {
+		if _, _, err := run(t, e, "testdata/agents"); err == nil {
+			t.Errorf("%s: rendered", name)
+		}
+	}
+}

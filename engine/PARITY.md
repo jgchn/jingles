@@ -2,9 +2,9 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 272 mapped so far: 203 covered, 69 dropped on purpose, 0 open.
+569 tests in 34 files; 345 mapped so far: 271 covered, 74 dropped on purpose, 0 open.
 
-Still to map: `test_core_github.py`, `test_core_poller.py`, `test_core_statemachine.py`, `test_deploy_configure.py`, `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+Still to map: `test_core_statemachine.py`, `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
@@ -250,6 +250,100 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_parse_fix_keeps_known_fields_only` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
 | `test_parse_fix_rejects` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
 | `test_run_result_round_trips_fix_fields` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
+
+## test_core_github.py
+
+40 tests: 39 covered, 1 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_list_open_prs_follows_pagination_and_sends_auth` | covered | `engine/internal/github/list_test.go:TestListPagesAreConditionalEach` (the read token: client_test.go:TestTokens) |
+| `test_etag_304_reuses_cached_body_and_pages` | covered | `engine/internal/github/client_test.go:TestConditionalGet` (per page: list_test.go:TestListPagesAreConditionalEach) |
+| `test_get_pr_builds_full_snapshot` | covered | `engine/internal/github/snapshot_test.go:TestPRSnapshot` |
+| `test_mergeable_mapping` | covered | `engine/internal/github/snapshot_test.go:TestPRStates` |
+| `test_get_pr_reads_pull_request_runs_awaiting_approval` | covered | `engine/internal/github/snapshot_test.go:TestCI` (held pull_request runs only) |
+| `test_get_pr_without_actions_read_has_no_held_runs` | covered | `engine/internal/github/snapshot_test.go:TestCI` (a 403 on Actions reads as no held runs) |
+| `test_approve_workflow_run_posts_to_the_run` | covered | `engine/internal/e2e/scenarios_test.go:TestCIApproverSuggests` (the CI approver posts actions/runs/{id}/approve through api-proxy, scope held-at-head; tests/agents/test_ci_approver_script.py::test_auto_mode_approves_what_the_model_finds_safe) |
+| `test_get_pr_ignores_superseded_runs_and_earlier_attempts` | covered | `engine/internal/github/snapshot_test.go:TestCI` |
+| `test_get_pr_keeps_same_named_checks_of_other_workflows` | covered | `engine/internal/github/snapshot_test.go:TestCI` |
+| `test_get_pr_without_actions_access_still_drops_earlier_attempts` | covered | `engine/internal/github/snapshot_test.go:TestCI` |
+| `test_get_pr_diff_uses_diff_media_type` | dropped | the controller no longer reads diffs; the script agents diff on the mirror, and an agent's own Accept header passes through api-proxy (proxy/reads.go acceptHeader) |
+| `test_list_issues_skips_prs_and_sends_since` | covered | `engine/internal/github/list_test.go:TestListIssuesSkipsPRs` (the closed listing's since: list_test.go:TestListClosed) |
+| `test_get_user_teams` | covered | `engine/internal/github/snapshot_test.go:TestTeamsAreCachedForADay` |
+| `test_post_review_sends_one_review` | covered | `engine/internal/builtin/review/review_test.go:TestAutoPostsTheReviewAsSent` (one review per run: grant max 1) |
+| `test_dismiss_review_and_reactions_use_rest` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (reactions: scopes_test.go:TestScopeReactable) |
+| `test_review_threads_pages_through_graphql_and_resolves` | covered | `engine/internal/github/pages_test.go:TestQueryPages` (resolves: scopes_test.go:TestScopeOwn, threads: marked_test.go:TestMarkedThreads) |
+| `test_graphql_errors_raise` | covered | `engine/internal/github/pages_test.go:TestQuerySurfacesErrors` |
+| `test_find_review_matches_only_a_final_marker_line` | covered | `engine/internal/github/marked_test.go:TestFindMarked` |
+| `test_post_review_rejection_raises_without_retry` | covered | `engine/internal/builtin/review/review_test.go:TestRefusedReviewIsReportedAndAlertedOnce` |
+| `test_error_mapping` | covered | `engine/internal/github/client_test.go:TestErrorMapping` |
+| `test_rate_limit_backs_off_then_retries` | covered | `engine/internal/github/client_test.go:TestRateLimits` |
+| `test_rate_limit_too_long_raises_not_auth` | covered | `engine/internal/github/client_test.go:TestRateLimitGivesUp` |
+| `test_server_errors_and_transport_errors_are_retried_for_get` | covered | `engine/internal/github/client_test.go:TestRetries` |
+| `test_persistent_server_error_raises` | covered | `engine/internal/github/client_test.go:TestRetries` |
+| `test_create_pending_review_sends_no_event` | covered | `engine/internal/builtin/review/review_test.go:TestManualCreatesMyPendingReview` |
+| `test_my_pending_review_is_mine_and_pending` | covered | `engine/internal/builtin/review/review_test.go:TestMyOwnPendingReviewIsNeverTouched` |
+| `test_get_review_and_a_deleted_one` | covered | `engine/internal/builtin/review/review_test.go:TestDeletedPendingReviewIsDiscarded` |
+| `test_delete_pending_review` | covered | `engine/internal/builtin/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` |
+| `test_list_review_comments_falls_back_to_original_line` | covered | `engine/internal/builtin/review/review_test.go:TestFeedbackMatchesByPositionWithoutALine` |
+| `test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit` | covered | `engine/internal/github/client_test.go:TestRateLimitGivesUp` (anonymous with no wait allowed; no token: client_test.go:TestTokens) |
+| `test_reply_and_pr_comment` | covered | `engine/internal/scopetest/scopes_test.go:TestGrantsBindAgents` (the fixer's PR comment, at most one; replies in engine/internal/e2e/scenarios_test.go:TestMyPRLoop) |
+| `test_failed_job_logs_follow_the_redirect_without_the_token` | covered | `engine/internal/proxy/proxy_test.go:TestReads` (redirects only to declared hosts, without a token, the last 64 KiB) |
+| `test_rerun_failed_jobs_only_once_per_run` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOnce` |
+| `test_request_review_posts_the_login` | covered | `engine/internal/e2e/scenarios_test.go:TestAssignerRequestsMe` (scope me-once: engine/internal/config/script_grants_test.go) |
+| `test_request_review_raises_when_github_refuses` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
+| `test_commit_login` | covered | `tests/agents/test_assigner_script.py::test_commit_emails_resolve_once_through_the_api_and_are_kept` |
+| `test_get_discussion_collects_pr_participants` | covered | `tests/agents/test_assigner_script.py::test_linked_discussion_i_took_part_in_is_evidence` |
+| `test_get_discussion_of_an_issue_skips_review_endpoints` | covered | `tests/agents/test_assigner_script.py::test_linked_discussion_i_took_part_in_is_evidence` (one GraphQL read of issueOrPullRequest) |
+| `test_cross_references_read_the_timeline` | covered | `tests/agents/test_assigner_script.py::test_linked_discussion_i_took_part_in_is_evidence` |
+| `test_reviewed_prs_searches_reviewed_by` | covered | `tests/agents/test_assigner_script.py::test_codeowners_and_past_reviews_are_evidence` |
+
+## test_core_poller.py
+
+13 tests: 12 covered, 1 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_poll_observes_prs_and_upserts_issues` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen)` (PRs in every scenario of scenarios_test.go) |
+| `test_refetches_only_changed_prs_but_mine_every_cycle` | covered | `engine/internal/github/snapshot_test.go:TestSnapshotCostsNothingWhenUnchanged` (listing changes: list_test.go:TestListPRsReportsChanges; mine every cycle: engine/watch.go toSnapshot, used by scenarios_test.go (a reviewer CONTINUE hands to the fixer only on my PRs)) |
+| `test_held_review_is_polled_until_ci_passes_and_ptal_gets_eyes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (PTAL gets eyes once while held)` |
+| `test_held_runs_are_not_refetched_without_the_ci_approver` | dropped | held subjects are re-snapshotted for any agent holding a run, and runs awaiting approval while their CI moves; the extra reads are the price of one generic rule |
+| `test_pr_missing_from_open_list_is_refetched_and_done` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` (a listing reports a PR gone from it: list_test.go:TestListPRsReportsChanges) |
+| `test_teams_refreshed_daily_and_used` | covered | `engine/internal/github/snapshot_test.go:TestTeamsAreCachedForADay` (used: scenarios_test.go (team requests follow review.include_team_requests)) |
+| `test_issues_since_last_cycle` | covered | `engine/internal/github/list_test.go:TestListIssuesSkipsPRs` (ETag-cached open listing instead of since=) |
+| `test_auth_error_alerts_and_other_repos_continue` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a repo whose listing fails alerts and spares the other repos)` (a 403 alerts as github_auth) |
+| `test_one_pr_error_alerts_and_continues` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a failed snapshot alerts, is listed again, and spares the others)` |
+| `test_poll_sweeps_dormant` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a held subject goes dormant after 48h and wakes on a change)` |
+| `test_run_forever_survives_errors_and_stops` | covered | `engine/cmd/jingles-controller/main_test.go:TestServesHealthAndStopsOnCancel` (Step never returns an error; Run stops on cancel) |
+| `test_unexpected_pr_error_is_isolated_and_alerts_after_three_cycles` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a failed snapshot alerts, is listed again, and spares the others)` (alerts are rate limited hourly instead of after three cycles) |
+| `test_failing_repo_does_not_stop_other_repos_or_sweep` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a repo whose listing fails alerts and spares the other repos)` |
+
+## test_deploy_configure.py
+
+20 tests: 17 covered, 3 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_renders_overlay_without_printing_secrets` | covered | `engine/deploy/configure/configure_test.go:TestRender` |
+| `test_app_mode_renders_tokens_and_dm_user` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
+| `test_slack_keys_required_per_mode` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (github sink)` (each sink's keys; the app mode is gone) |
+| `test_bad_webhook_url_fails_without_printing_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (bad webhook)` |
+| `test_unknown_slack_mode_fails` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
+| `test_missing_and_placeholder_values_fail_clearly` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (placeholder)` |
+| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `engine/deploy/configure/configure_test.go:TestRender` (old keys are ignored with a note; the control issue is gone (Decisions)) |
+| `test_bad_control_issue_fails` | dropped | the control issue goes at cutover (Decisions) |
+| `test_unknown_key_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (unknown key)` |
+| `test_storage_class_is_required` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (no storage class) |
+| `test_bad_deps_cidr_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (bad deps cidr)` |
+| `test_image_must_be_a_sha_tag_or_digest` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (moving tag)` |
+| `test_image_digest_renders` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` |
+| `test_fixer_is_off_by_default_and_on_enables_it_for_me` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_assigner_is_off_by_default_and_on_enables_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_bad_assigner_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_ci_approver_is_off_by_default_and_on_enables_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE; the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_ci_approver_auto_enables_it_in_auto_mode` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE=auto) |
+| `test_bad_ci_approver_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (bad approver mode) |
+| `test_bad_fixer_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
 
 ## test_deploy_transcript.py
 

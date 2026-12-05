@@ -344,12 +344,14 @@ type fakeGitHub struct {
 	restResp map[string]*core.Response // "METHOD path-without-query"
 	snapOpts []github.SnapshotOptions
 	snapErr  map[int]error
+	listErr  map[string]error // by repo
 	rechecks []core.SubjectKey
 }
 
 func newFakeGitHub() *fakeGitHub {
 	return &fakeGitHub{prs: map[int]*core.PR{}, issues: map[int]*core.Issue{}, version: map[int]int{}, listed: map[int]int{},
-		marked: map[int][]github.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{}}
+		marked: map[int][]github.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{},
+		listErr: map[string]error{}}
 }
 
 // set changes a PR on "GitHub": the next listing reports it changed.
@@ -370,6 +372,9 @@ func (f *fakeGitHub) quietly(p *core.PR) {
 func (f *fakeGitHub) ListPRs(_ context.Context, r string) (*github.Listing, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.listErr[r]; err != nil {
+		return nil, err
+	}
 	out := &github.Listing{}
 	for _, n := range slices.Sorted(maps.Keys(f.prs)) {
 		k := core.SubjectKey{Repo: r, Number: n}

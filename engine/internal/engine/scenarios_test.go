@@ -638,6 +638,21 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			// test_auth_error_alerts_and_other_repos_continue,
+			// test_failing_repo_does_not_stop_other_repos_or_sweep
+			name:  "a repo whose listing fails alerts and spares the other repos",
+			edits: []func(*string, map[string]string){withConfig("repos: [inference-sim/inference-sim]", "repos: [inference-sim/other, inference-sim/inference-sim]")},
+			run: func(t *testing.T, h *harness) {
+				h.gh.listErr["inference-sim/other"] = &github.StatusError{Method: "GET", Path: "/repos/inference-sim/other/pulls", Status: 403}
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/running/a")
+				if !slices.Contains(h.alerts.kinds(), "github_auth") {
+					t.Errorf("alerts = %q", h.alerts.kinds())
+				}
+			},
+		},
+		{
 			name: "a gate that says no queues nothing; one that fails keeps the change",
 			edits: []func(*string, map[string]string){func(_ *string, files map[string]string) {
 				files["pr-reviewer.md"] = strings.Replace(reviewerMD, "result_line: VERDICT", "gate: needs-review.md\nresult_line: VERDICT", 1)
