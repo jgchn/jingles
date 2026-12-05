@@ -43,10 +43,14 @@ Always-on personal PR assistant. **Jingles** is a single controller process that
 Requires Python 3.12 or newer.
 
 ```bash
-make venv   # create .venv and install the package with dev deps
-make test   # pytest; no network, cluster, or real credentials needed
-make lint   # ruff check and ruff format --check
-make fmt    # auto-fix lint and formatting
+make venv          # create .venv and install the package with dev deps
+make test          # pytest; no network, cluster, or real credentials needed
+make lint          # ruff check and ruff format --check
+make fmt           # auto-fix lint and formatting
+make test-agents   # pytest for the script agents' code in config/agents/
+make go-test       # go test ./... for the Go engine in engine/
+make go-vet        # go vet ./... for the Go engine in engine/
+make go-fmt-check  # fail if gofmt would change any file in engine/
 ```
 
 Tests use in-memory fakes (`FakeGitHub`, `FakeLauncher`, a fake Kubernetes batch API, a fake `claude`), so nothing calls GitHub, Slack, LiteLLM, or a cluster. `tests/test_e2e.py` runs one PR from a team review request through the poller, launcher, agent run, pending review, and my submitting it on GitHub. `tests/test_deploy_configure.py` renders the deploy overlay with dummy values and is skipped without `oc` or `kubectl`.
