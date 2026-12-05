@@ -16,7 +16,7 @@ $(STAMP): pyproject.toml
 test: venv
 	$(PY) -m pytest
 
-# The script agents' code files in config/agents/ (assigner.py, ci_approver.py). They use
+# The script agents' code files in config/agents/ (assigner.py, ci_approver.py, handoff.py). They use
 # only the standard library, so their tests skip the jingles package's conftest.
 test-agents: venv
 	$(PY) -m pytest tests/agents --confcutdir=tests/agents
