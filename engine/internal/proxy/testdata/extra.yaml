@@ -22,6 +22,19 @@ actions:
       - { mutation: addPullRequestReviewThreadReply, node: { pullRequestReviewThreadId: PullRequestReviewThread } }
     body_fields: [body]
 
+  # base.yaml's pr.reviews.read also takes node queries, with no node to bind.
+  pr.reviews.read:
+    graphql: []
+  pr.threads.read:
+    graphql: [{ query: node, node: { id: PullRequest } }]
+  discussion.read:
+    graphql:
+      - { query: repository, when: 'request.body.owner + "/" + request.body.name in config.repos' }
+  search.read:
+    rest: [{ method: GET, path: "/search/issues" }]
+  user.teams.read:
+    rest: [{ method: GET, path: "/user/teams" }]
+
 agents:
   # Everything at once, with no scopes, for classification and binding.
   tester:
@@ -43,3 +56,6 @@ agents:
     act: [pr.review]
   pr-assigner:
     read: [pr.read]
+  # The GraphQL and repo-less reads.
+  reader:
+    read: [pr.threads.read, discussion.read, search.read, user.teams.read]

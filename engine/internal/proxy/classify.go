@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -127,6 +128,11 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 			if n, ok := params["number"]; ok {
 				req.Number, _ = strconv.Atoi(n)
 			}
+			if req.Repo == "" && strings.HasPrefix(rt.Path, "/search/") {
+				if req.Repo, err = searchRepo(query.Get("q")); err != nil {
+					return nil, deny("%v", err)
+				}
+			}
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
 			if a.Token == config.TokenPublic {
@@ -151,6 +157,35 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 		return nil, deny("%s is not this run's repo, %s", elsewhere, c.run.Subject.Repo)
 	}
 	return pick(cands, r.Method+" "+ghPath)
+}
+
+var (
+	// Any of these words before a colon counts as a qualifier, even inside another
+	// word: refusing too much is safe, and GitHub's parsing is not documented.
+	qualifierRE = regexp.MustCompile(`(?i)(repo|org|user|owner)\s*:\s*"?([^\s"]*)`)
+	repoNameRE  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+// searchRepo is the one repo a search's q names with repo:, which binds it as a
+// path's {repo} binds any other read. Without it, a search would reach every repo
+// the token can read; org:, user:, and owner: would widen it again.
+func searchRepo(q string) (string, error) {
+	var repo string
+	for _, m := range qualifierRE.FindAllStringSubmatch(q, -1) {
+		switch {
+		case !strings.EqualFold(m[1], "repo"):
+			return "", fmt.Errorf("a search may not use %s: qualifiers; name its repo with repo:", strings.ToLower(m[1]))
+		case !repoNameRE.MatchString(m[2]):
+			return "", errors.New("a search's repo: qualifier must be owner/name")
+		case repo != "" && !strings.EqualFold(repo, m[2]):
+			return "", errors.New("a search names one repo")
+		}
+		repo = m[2]
+	}
+	if repo == "" {
+		return "", errors.New("a search must name its repo with a repo: qualifier")
+	}
+	return repo, nil
 }
 
 // watched reports whether repo is one of config's repos; GitHub ignores case.
@@ -184,6 +219,15 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 	if err != nil {
 		return nil, nil, deny("%v", err)
 	}
+	// A repository root names its repo, which read binds to the watched repos.
+	var repoRoot string
+	if !g.mutation && g.field.Name == "repository" {
+		owner, _ := g.body["owner"].(string)
+		name, _ := g.body["name"].(string)
+		if repoRoot = owner + "/" + name; !repoNameRE.MatchString(repoRoot) {
+			return nil, nil, deny("GraphQL repository needs its owner and name")
+		}
+	}
 	var cands []*Request
 	for _, name := range sortedKeys(c.cfg.Actions) {
 		a := c.cfg.Actions[name]
@@ -201,7 +245,7 @@ func (p *Proxy) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (
 			}
 			req := &Request{
 				Action: name, Method: http.MethodPost, Path: core.ProxyGraphQLPath,
-				GraphQL: true, Field: g.field.Name, Body: g.body, Nodes: nodes,
+				GraphQL: true, Field: g.field.Name, Body: g.body, Nodes: nodes, Repo: repoRoot,
 			}
 			for _, v := range sortedKeys(nodes) {
 				n := nodes[v]

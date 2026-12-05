@@ -21,9 +21,6 @@ const (
 func (p *Proxy) bind(ctx context.Context, c *call, req *Request, mode bindMode) *refusal {
 	subj := c.run.Subject
 	if req.Repo == "" {
-		if mode == bindRead {
-			return nil // a GraphQL read with no declared node ids; the read token reaches only watched repos
-		}
 		return deny("cannot tell which repo %s acts on; declare its node ids", req.Action)
 	}
 	if !strings.EqualFold(req.Repo, subj.Repo) {

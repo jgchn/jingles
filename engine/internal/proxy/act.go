@@ -303,8 +303,9 @@ func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req
 
 // read forwards a read with the read token, or a public read with the public one.
 // A read is bound to the run's subject unless its grant entry has target: repo; a
-// public read, which classification kept outside the watched repos, is bound to
-// nothing. A read entry's max counts as an act: entry's does.
+// public read to a repo outside the watched ones; a GraphQL repository read to a
+// watched repo. Only a REST read whose entry has target: repo may name no repo
+// (/user/teams, say). A read entry's max counts as an act: entry's does.
 func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
 	e := c.grant.ReadEntry(req.Action)
 	if e == nil {
@@ -312,19 +313,29 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 		return
 	}
 	token := core.TokenRead
+	var ref *refusal
 	switch {
+	case req.Repo == "":
+		if req.GraphQL || e.Target != config.TargetRepo {
+			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
+		}
 	case a.Token == config.TokenPublic:
 		token = core.TokenPublic
+		if watched(c.cfg, req.Repo) {
+			ref = deny("%s reads only repos outside the watched ones", req.Action)
+		}
+	case req.GraphQL && req.Field == "repository":
+		if !watched(c.cfg, req.Repo) {
+			ref = deny("%s reads only the watched repos", req.Action)
+		}
 	case e.Target == config.TargetRepo:
-		if ref := p.bind(ctx, c, req, bindRepo); ref != nil {
-			p.refuse(ctx, w, c, ref)
-			return
-		}
+		ref = p.bind(ctx, c, req, bindRepo)
 	default:
-		if ref := p.bind(ctx, c, req, bindRead); ref != nil {
-			p.refuse(ctx, w, c, ref)
-			return
-		}
+		ref = p.bind(ctx, c, req, bindRead)
+	}
+	if ref != nil {
+		p.refuse(ctx, w, c, ref)
+		return
 	}
 	if e.Max > 0 {
 		unlock := p.lockRun(c.run.ID)
