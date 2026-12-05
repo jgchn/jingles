@@ -41,6 +41,7 @@ jobs:
           filters: |
             go:
               - adapterkit/**
+              - adapters/**
               - engine/**
               - runtime/**
               - go.work
