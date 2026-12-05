@@ -52,6 +52,10 @@ CREATE TABLE script_keys (
 		`
 ALTER TABLE runs ADD COLUMN end_applied INTEGER NOT NULL DEFAULT 0;
 UPDATE runs SET end_applied = 1 WHERE status NOT IN ('queued', 'running');
+`,
+		// 6: the head a pinging run started on when it pushed a newer one.
+		`
+ALTER TABLE pending_pings ADD COLUMN run_head TEXT NOT NULL DEFAULT '';
 `)
 }
 
@@ -95,10 +99,13 @@ func (s *Store) PutMarks(ctx context.Context, agent string, key core.SubjectKey,
 
 // PendingPing is a ping an end state asked for that has not gone out yet.
 type PendingPing struct {
-	Agent     string
-	Subject   core.SubjectKey
-	Kind      string
-	Head      string
+	Agent   string
+	Subject core.SubjectKey
+	Kind    string
+	Head    string
+	// RunHead is the head the run started on when it pushed Head, which the
+	// subject still shows until the watch sees the push; "" otherwise.
+	RunHead   string
 	Detail    string
 	CreatedAt time.Time
 }
@@ -107,9 +114,10 @@ type PendingPing struct {
 // subject: its newer end state is what counts.
 func (s *Store) PutPendingPing(ctx context.Context, p PendingPing) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_pings (agent, repo, number, kind, head,
-		detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number) DO UPDATE SET
-		kind = excluded.kind, head = excluded.head, detail = excluded.detail, created_at = excluded.created_at`,
-		p.Agent, p.Subject.Repo, p.Subject.Number, p.Kind, p.Head, p.Detail, ts(p.CreatedAt))
+		run_head, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number)
+		DO UPDATE SET kind = excluded.kind, head = excluded.head, run_head = excluded.run_head,
+		detail = excluded.detail, created_at = excluded.created_at`,
+		p.Agent, p.Subject.Repo, p.Subject.Number, p.Kind, p.Head, p.RunHead, p.Detail, ts(p.CreatedAt))
 	return err
 }
 
@@ -122,8 +130,8 @@ func (s *Store) DeletePendingPing(ctx context.Context, agent string, key core.Su
 
 // PendingPings are every pending ping, oldest first.
 func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT agent, repo, number, kind, head, detail, created_at
-		FROM pending_pings ORDER BY created_at, agent, repo, number`)
+	rows, err := s.db.QueryContext(ctx, `SELECT agent, repo, number, kind, head, run_head, detail,
+		created_at FROM pending_pings ORDER BY created_at, agent, repo, number`)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +140,7 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 	for rows.Next() {
 		var p PendingPing
 		var at int64
-		if err := rows.Scan(&p.Agent, &p.Subject.Repo, &p.Subject.Number, &p.Kind, &p.Head, &p.Detail, &at); err != nil {
+		if err := rows.Scan(&p.Agent, &p.Subject.Repo, &p.Subject.Number, &p.Kind, &p.Head, &p.RunHead, &p.Detail, &at); err != nil {
 			return nil, err
 		}
 		p.CreatedAt = fromTS(at)

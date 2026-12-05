@@ -82,20 +82,20 @@ func (e *Engine) applyEnd(ctx context.Context, cfg *config.Config, p pinned, a *
 	if !e.endHolds(ctx, cfg, a, st, snap, end) {
 		return nil
 	}
-	head := snap.Head()
+	head, runHead := snap.Head(), ""
 	if run != nil {
 		head = run.HeadSHA
 		pushed, err := e.pushedHead(ctx, run)
 		if err != nil {
 			return err
 		}
-		if pushed != "" {
-			head = pushed
+		if pushed != "" && pushed != head {
+			head, runHead = pushed, run.HeadSHA
 		}
 	}
 	if end.Ping != "" {
 		err := e.d.Store.PutPendingPing(ctx, store.PendingPing{
-			Agent: a.Name, Subject: snap.Key(), Kind: end.Ping, Head: head, Detail: detail, CreatedAt: e.now(),
+			Agent: a.Name, Subject: snap.Key(), Kind: end.Ping, Head: head, RunHead: runHead, Detail: detail, CreatedAt: e.now(),
 		})
 		if err != nil {
 			return err

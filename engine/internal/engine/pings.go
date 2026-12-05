@@ -26,7 +26,8 @@ const (
 
 // flushPings sends the pending pings that are due: never in quiet hours (they wait
 // for the end), once per kind and head, and only while the head they are about is
-// still the subject's. Pings are not engine alerts: no hourly limit applies.
+// still the subject's (a run's push waits for the watch to see it). Pings are not
+// engine alerts: no hourly limit applies.
 func (e *Engine) flushPings(ctx context.Context, cfg *config.Config) {
 	if e.d.Pings == nil || cfg.InQuietHours(e.now()) {
 		return
@@ -50,6 +51,9 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	}
 	if err != nil {
 		return err
+	}
+	if isOpen(shared.CEL()) && p.RunHead != "" && shared.Head() == p.RunHead {
+		return nil // the run pushed p.Head, which the watch has not seen yet
 	}
 	if !isOpen(shared.CEL()) || shared.Head() != p.Head {
 		// Closed, or moved on: the ping is about a state that is gone.

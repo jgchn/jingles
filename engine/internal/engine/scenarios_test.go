@@ -338,6 +338,26 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			// The fixer pushed, then blocked: its ping is about the pushed head, which
+			// the watch sees a cycle later.
+			name: "a ping of a run that pushed waits for the watch to see the push",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.finish(1, "BLOCKED", "the rest needs a schema change", h.pushed(shaB))
+				h.e.Step(h.ctx)
+				if len(h.pings.sent) != 0 {
+					t.Fatalf("pinged before the push was seen: %+v", h.pings.sent)
+				}
+				h.gh.set(pr(1, mine, head(shaB), checks(pending)))
+				h.step()
+				if len(h.pings.sent) != 1 || !strings.Contains(h.pings.sent[0].Text, "the rest needs a schema change") {
+					t.Errorf("pings = %+v", h.pings.sent)
+				}
+			},
+		},
+		{
 			// DESIGN 4.4: CONTINUE with nothing done becomes BLOCKED
 			name: "a hand-off that changed nothing ends stuck",
 			run: func(t *testing.T, h *harness) {

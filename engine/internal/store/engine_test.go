@@ -35,7 +35,7 @@ func TestPendingPings(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A newer end state replaces the agent's pending ping.
-	p.Kind, p.Detail, p.CreatedAt = "rejected", "duplicate", t0.Add(time.Minute)
+	p.Kind, p.Head, p.RunHead, p.Detail, p.CreatedAt = "rejected", "def", "abc", "duplicate", t0.Add(time.Minute)
 	if err := s.PutPendingPing(ctx, p); err != nil {
 		t.Fatal(err)
 	}
