@@ -26,7 +26,10 @@ import (
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
@@ -294,14 +297,15 @@ type harness struct {
 	verify  *fakeVerifier
 	clock   *core.FakeClock
 	http    roundTrip
-	// deps are each connection's; the proxy opens a connection's API over its
-	// deps and h.cfg on every call, so a test may change either first.
+	// deps are each connection's; its adapter opens the connection's API over
+	// them when it first opens, and again when h.cfg changes the connection.
 	deps map[string]ghapi.Deps
 	// hosts are the connections' Hosts, the controller's own over st.
 	hosts *host.Hosts
 	// vocab, when set, changes each API's vocabulary after it opens, for what
 	// config.yaml would refuse at load.
 	vocab func(*ghconf.Vocabulary)
+	ads   *localtest.Adapters // the connections, as the controller reaches them
 	pdeps proxy.Deps
 	p     *proxy.Proxy
 }
@@ -349,19 +353,35 @@ func newHarness(t *testing.T) *harness {
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
 	}}
-	h.pdeps = proxy.Deps{
-		Store: st, Config: func() *config.Config { return h.cfg }, AgentSets: agentSets, Clock: h.clock,
-		API: func(_ context.Context, conn string) (adapter.API, error) {
-			d, ok := h.deps[conn]
-			_, c, ok2 := h.cfg.AdapterConnection(conn)
-			if !ok || !ok2 {
-				return nil, fmt.Errorf("no connection %s", conn)
+	// Each connection's adapter runs as its pod would, its API over the
+	// connection's deps.
+	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &loopback.Adapters{
+		Infos: []adapter.Info{ghadapter.Info(nil)},
+		Host:  func(conn string) adapter.Host { return h.hosts.For(conn) },
+		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			d, ok := h.deps[c.Name]
+			if !ok {
+				return nil, fmt.Errorf("no deps for connection %s", c.Name)
 			}
-			api, err := ghapi.New(h.hosts.Connection(c), d)
+			api, err := ghapi.New(c, d)
 			if err == nil && h.vocab != nil {
 				h.vocab(api.Vocabulary())
 			}
 			return api, err
+		},
+	}, h.hosts.Connection)
+	h.pdeps = proxy.Deps{
+		Store: st, Config: func() *config.Config { return h.cfg }, AgentSets: agentSets, Clock: h.clock,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			hd, err := h.ads.Conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			api, ok := adapter.As[adapter.API](hd)
+			if !ok {
+				return nil, fmt.Errorf("connection %s takes no calls", conn)
+			}
+			return api, nil
 		},
 	}
 	h.p = proxy.New(h.pdeps)

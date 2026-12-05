@@ -19,12 +19,12 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/adapterkit/remote"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
@@ -236,8 +236,7 @@ type harness struct {
 	reviews *fakeReviews
 	pusher  *fakePusher
 	p       *proxy.Proxy
-	// down takes the github connection's adapter down.
-	down bool
+	ads     *localtest.Adapters // the connections, as the controller reaches them
 }
 
 func newHarness(t *testing.T, edit ...func(string) string) *harness {
@@ -261,26 +260,36 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	cfg := func() *config.Config { return h.cfg }
 	agentSets := func(string) (*agentfile.Set, error) { return set, nil }
 	clock := core.NewFakeClock(t0)
-	_, conn, _ := h.cfg.AdapterConnection("github")
 	hosts := host.New(host.Deps{Store: st, Config: cfg, AgentSets: agentSets, DataDir: h.cfg.Cluster.DataDir})
-	api, err := ghapi.New(hosts.Connection(conn), ghapi.Deps{
+	// The github connection's adapter runs as its pod would, its API over the
+	// test's fakes.
+	deps := ghapi.Deps{
 		GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher, Clock: clock,
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no network in tests")
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	h.ads = localtest.New(t, cfg, &loopback.Adapters{
+		Infos: all.Infos,
+		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
+		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
+			if adp != ghadapter.Name {
+				return nil, fmt.Errorf("no fake of adapter %s", adp)
+			}
+			return ghapi.New(c, deps)
+		},
+	}, hosts.Connection)
 	h.p = proxy.New(proxy.Deps{
 		Store: st, Config: cfg, AgentSets: agentSets, Clock: clock,
-		API: func(_ context.Context, conn string) (adapter.API, error) {
-			switch {
-			case conn != "github":
-				return nil, fmt.Errorf("no connection %s", conn)
-			case h.down:
-				return nil, fmt.Errorf("connection github: %w: %w", engadapter.ErrUnavailable, remote.ErrDown)
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			hd, err := h.ads.Conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			api, ok := adapter.As[adapter.API](hd)
+			if !ok {
+				return nil, fmt.Errorf("connection %s takes no calls", conn)
 			}
 			return api, nil
 		},

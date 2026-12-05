@@ -1,6 +1,7 @@
 package ghapitest
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -27,6 +28,7 @@ func TestCallsOffTheSubjectsConnection(t *testing.T) {
 	d := h.deps["github"]
 	d.GitHub = ghB
 	h.deps["github-b"] = d
+	h.ads.Conns.Discover(context.Background()) // github-b's adapter reports, as on a reload
 	token, run := h.newRun("tester")
 
 	if res := h.do(token, "GET", "/github-b/repos/other/b/pulls/5", nil); res.status != 200 {

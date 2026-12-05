@@ -519,6 +519,7 @@ func TestPushOffTheSubjectsConnection(t *testing.T) {
 	h.cfg.Connections["github-b"] = &b
 	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
 	h.deps["github-b"] = h.deps["github"]
+	h.ads.Conns.Discover(context.Background()) // github-b's adapter reports, as on a reload
 	token, _ := h.newRun("pr-fixer")
 
 	res := h.do(token, "POST", "/github-b"+core.PushPath, core.PushRequest{Commit: head2})
