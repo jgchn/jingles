@@ -82,6 +82,16 @@ type EndActor interface {
 	Do(ctx context.Context, action string, run Run, snap core.Snapshot) error
 }
 
+// Notifier delivers the engine's alerts and pings through the connection that
+// config.yaml's alerts.connection names, so the alert sink holds no credential
+// of its own.
+type Notifier interface {
+	// Notify sends text to `to`, a destination on the connection as alerts:
+	// names it (a Slack connection's webhook, a GitHub issue owner/repo#N). Its
+	// errors never carry a credential.
+	Notify(ctx context.Context, to, text string) error
+}
+
 // Alert is an error a Source or another capability returns that the core
 // reports as an alert of Kind (alerts are rate limited per kind).
 type Alert struct {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,14 +236,6 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if v, _ := cfg.Lookup("github", "ci_approver.min_account_age"); v != 30*24*time.Hour {
 		t.Errorf("JSONValues changed Values: %T", v)
 	}
-	t.Setenv("SLACK_WEBHOOK_URL", "https://example.com/x")
-	if _, err := cfg.SlackWebhookURL(); err == nil || strings.Contains(err.Error(), "example.com") {
-		t.Errorf("SlackWebhookURL error = %v", err)
-	}
-	t.Setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/triggers/x")
-	if _, err := cfg.SlackWebhookURL(); err != nil {
-		t.Error(err)
-	}
 }
 
 const minimal = `
@@ -260,8 +253,30 @@ connections:
       own: { allow: "true" }
 `
 
+// slackConn adds a Slack connection to minimal's connections.
+const slackConn = `  slack-digest:
+    adapter: slack
+    secrets: { digest: jingles-slack-digest }
+    actions:
+      slack.post: { webhook: digest }
+`
+
 func TestMinimalLoads(t *testing.T) {
 	mustParse(t, []byte(minimal))
+}
+
+// A Slack post names its own target, the webhook, so an agent may be granted it
+// off its source's connection with no scope (the digest's grant).
+func TestSlackGrantOffTheSubjectsConnection(t *testing.T) {
+	cfg := mustParse(t, []byte(minimal+slackConn+"agents: { daily-digest: { slack-digest: { act: [slack.post] } } }\n"+
+		"alerts: { connection: slack-digest, webhook: digest }\n"))
+	if err := cfg.CheckAgent("daily-digest", "", "", ""); err != nil {
+		t.Error(err)
+	}
+	_, conn, _ := cfg.AdapterConnection("slack-digest")
+	if hooks := conn.Actions["slack.post"]["webhooks"]; !slices.Equal(hooks.([]string), []string{"digest"}) {
+		t.Errorf("slack.post's webhooks = %v", hooks)
+	}
 }
 
 func TestInvalidConfigs(t *testing.T) {
@@ -281,8 +296,13 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "bad posting mode", base: strings.Replace(minimal, "repos: [o/r]", "repos: [o/r]\n    settings: { posting: { default: yolo } }", 1), want: "settings.posting.default"},
 		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},
 		{name: "bad quiet hours", extra: "alerts: { quiet_hours: late }\n", want: "alerts.quiet_hours"},
-		{name: "github sink without issue", extra: "alerts: { sink: github }\n", want: "alerts.github_issue"},
-		{name: "unknown sink", extra: "alerts: { sink: chime }\n", want: "alerts.sink"},
+		{name: "alerts on no connection", extra: "alerts: { connection: chime }\n", want: "alerts.connection: no connection chime"},
+		{name: "github alerts without issue", extra: "alerts: { connection: github }\n", want: "alerts.issue"},
+		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.webhook"},
+		{name: "slack post to an unknown webhook", base: strings.Replace(minimal+slackConn, "webhook: digest", "webhook: [digest, team]", 1), want: `webhook "team" is not one of the connection's secrets`},
+		{name: "slack action unknown", base: minimal + slackConn + "      slack.dm: {}\n", want: "only action is slack.post"},
+		{name: "routes on a slack action", base: strings.Replace(minimal+slackConn, "webhook: digest", "builtin: push", 1), want: "takes only the adapter's settings"},
+		{name: "unknown action field", action: "pr.x: { builtin: push, webhook: a }", want: "unknown field webhook"},
 		{name: "missing image", base: strings.Replace(minimal, "sandbox: s", "", 1), want: "images.sandbox: required"},
 		{name: "duplicate key", extra: "owner: other\n", want: "already defined"},
 		{name: "unknown action", extra: "agents: { a: { github: { act: [pr.nope] } } }\n", want: `unknown action "pr.nope"`},

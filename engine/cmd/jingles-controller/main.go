@@ -102,15 +102,12 @@ func serve(ctx context.Context, o options) error {
 	}
 	defer st.Close()
 
-	// Alerts: pings go straight to the sink; engine problems at most hourly per kind.
-	sink := &alert.Sink{Config: cfg, Log: log}
-	if tok := os.Getenv(alert.EnvGitHubToken); tok != "" {
-		ac, err := github.New(github.Options{Owner: first.Owner, Tokens: github.Tokens{Write: tok}, BaseURL: o.githubURL})
-		if err != nil {
-			return err
-		}
-		sink.GitHub = ac
-	}
+	// Alerts: pings go straight to the sink, through alerts.connection's
+	// Notifier; engine problems at most hourly per kind. conns is set below.
+	var conns *adapter.Connections
+	sink := &alert.Sink{Config: cfg, Log: log, Notifier: func(ctx context.Context, conn string) (adapter.Notifier, error) {
+		return conns.Notifier(ctx, conn)
+	}}
 	alerts := &alert.Limited{Sink: sink, Store: st, Clock: clock}
 	sendAlert := func(kind, text string) {
 		if err := alerts.Send(context.WithoutCancel(ctx), core.Alert{Kind: kind, Text: text}); err != nil {
@@ -125,7 +122,7 @@ func serve(ctx context.Context, o options) error {
 		Store: st, Mirrors: mirrors, Clock: clock,
 		Reviews: func(api ghadapter.API) adapter.Upkeep { return reviewDelivery(api, st, sendAlert, clock, log) },
 	}
-	conns := &adapter.Connections{
+	conns = &adapter.Connections{
 		Connection: func(name string) (string, adapter.Connection, error) {
 			adp, c, ok := cfg().AdapterConnection(name)
 			if !ok {

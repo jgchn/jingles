@@ -13,12 +13,21 @@ import (
 
 // Names in base/ that config.yaml must agree with.
 const (
-	pvcName         = "jingles-engine-data"
-	configMapName   = "jingles-config"
-	agentsName      = "jingles-agents"
-	agentsLabel     = "jingles.io/agents"
-	agentSA         = "jingles-agent"
-	slackWebhookEnv = "SLACK_WEBHOOK_URL"
+	pvcName       = "jingles-engine-data"
+	configMapName = "jingles-config"
+	agentsName    = "jingles-agents"
+	agentsLabel   = "jingles.io/agents"
+	agentSA       = "jingles-agent"
+)
+
+// The alerts connection ALERT_SINK makes: a Slack webhook (the role alerts) or
+// a GitHub connection whose only token comments on ALERT_ISSUE.
+const (
+	alertsSlackConn    = "slack-alerts"
+	alertsSlackSecret  = "jingles-slack-alerts"
+	alertsWebhook      = "alerts"
+	alertsGitHubConn   = "github-alerts"
+	alertsGitHubSecret = "jingles-github-alerts"
 )
 
 // source names a file for duplicate key errors.
@@ -211,12 +220,21 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		{"llm.base_url", v.get("LITELLM_BASE_URL")},
 		{"ci_approver.mode", v.ciApproverMode},
 		{"issues.backfill", v.issuesBackfill},
-		{"alerts.sink", v.alertSink},
 		{"images.agent", v.get("IMAGE")},
 		{"images.sandbox", v.get("IMAGE")},
 	}
-	if v.alertSink == "github" {
-		sets = append(sets, setting{"alerts.github_issue", v.get("ALERT_ISSUE")})
+	switch v.alertSink {
+	case "slack":
+		sets = append(sets,
+			setting{"connections." + alertsSlackConn, map[string]any{
+				"adapter": "slack", "secrets": map[string]string{alertsWebhook: alertsSlackSecret}}},
+			setting{"alerts.connection", alertsSlackConn}, setting{"alerts.webhook", alertsWebhook})
+	case "github":
+		repo, _, _ := strings.Cut(v.get("ALERT_ISSUE"), "#")
+		sets = append(sets,
+			setting{"connections." + alertsGitHubConn, map[string]any{
+				"adapter": "github", "secrets": map[string]string{"write": alertsGitHubSecret}, "repos": []string{repo}}},
+			setting{"alerts.connection", alertsGitHubConn}, setting{"alerts.issue", v.get("ALERT_ISSUE")})
 	}
 	for _, s := range sets {
 		if err := a.set(s.path, s.value); err != nil {
@@ -289,7 +307,6 @@ func checkWiring(cfg *config.Config) error {
 		{"cluster.health_port", c.HealthPort, 8080},
 		{"cluster.sandbox_api_port", c.SandboxAPIPort, 8081},
 		{"cluster.api_proxy_port", c.APIProxyPort, 8082},
-		{"alerts.slack_webhook_env", cfg.Alerts.SlackWebhookEnv, slackWebhookEnv},
 	} {
 		if w.got != w.want {
 			return fmt.Errorf("%s is %v, but base/ is wired for %v", w.key, w.got, w.want)

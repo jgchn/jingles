@@ -87,7 +87,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("config.yaml: %v", err)
 	}
 	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
-		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Sink != config.SinkSlack ||
+		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
@@ -108,6 +108,29 @@ func TestRender(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(out, "secrets", "jingles-github", "GITHUB_TOKEN"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("secret file: %v %v", fi, err)
+	}
+}
+
+// ALERT_SINK=github makes the github-alerts connection, with the alerts token
+// as its only Secret.
+func TestRenderGitHubAlerts(t *testing.T) {
+	out, log, err := run(t, env(t, map[string]string{"ALERT_SINK": "github", "ALERT_ISSUE": "jgchn/jingles#7",
+		"GITHUB_ALERTS_TOKEN": "alerts-token"}), "testdata/agents")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cn := cfg.Connections[alertsGitHubConn]
+	if cfg.Alerts.Connection != alertsGitHubConn || cfg.Alerts.Issue != "jgchn/jingles#7" || cn == nil ||
+		cn.Secrets["write"] != alertsGitHubSecret || len(cn.Secrets) != 1 || cfg.Connections[alertsSlackConn] != nil {
+		t.Errorf("alerts = %+v, connection %+v", cfg.Alerts, cn)
 	}
 }
 
@@ -341,17 +364,17 @@ func TestKustomize(t *testing.T) {
 		}
 		mounts = append(mounts, get(m, "mountPath").(string))
 	}
-	// The github connection's Secrets, by role, where its adapter looks for them.
-	for _, role := range []string{"write", "read"} {
-		if !slices.Contains(mounts, config.ConnectionSecretsDir+"/github/"+role) {
-			t.Errorf("the controller does not mount the github connection's %s Secret: %v", role, mounts)
+	// The github and alerts connections' Secrets, by role, where their adapters look.
+	for _, dir := range []string{"github/write", "github/read", alertsSlackConn + "/" + alertsWebhook} {
+		if !slices.Contains(mounts, config.ConnectionSecretsDir+"/"+dir) {
+			t.Errorf("the controller does not mount connection Secret %s: %v", dir, mounts)
 		}
 	}
 	var envNames []string
 	for _, e := range get(c, "env").([]any) {
 		envNames = append(envNames, get(e, "name").(string))
 	}
-	for _, n := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "LITELLM_KEY", "SLACK_WEBHOOK_URL", "GITHUB_ALERTS_TOKEN"} {
+	for _, n := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "LITELLM_KEY"} {
 		if !slices.Contains(envNames, n) {
 			t.Errorf("the controller has no %s", n)
 		}
@@ -359,7 +382,7 @@ func TestKustomize(t *testing.T) {
 	if get(find(t, objs, "PersistentVolumeClaim", "jingles-engine-data"), "spec", "storageClassName") != "rwx" {
 		t.Error("the PVC has no StorageClass")
 	}
-	for _, s := range []string{"jingles-github", "jingles-github-read", "jingles-litellm", "jingles-alerts"} {
+	for _, s := range []string{"jingles-github", "jingles-github-read", "jingles-litellm", alertsSlackSecret} {
 		find(t, objs, "Secret", s)
 	}
 

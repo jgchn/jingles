@@ -4,4 +4,5 @@ package all
 
 import (
 	_ "github.com/jgchn/jingles/engine/internal/adapter/github"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/slack"
 )

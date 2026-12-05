@@ -113,9 +113,13 @@ connections:
     adapter: github
     repos: [inference-sim/inference-sim]
     settings: { posting: { default: auto }, review: { include_team_requests: false, approve: true } }
+  github-alerts:
+    adapter: github
+    secrets: { write: jingles-github-alerts }
+    repos: [jgchn/jingles]
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
-alerts: { sink: github, github_issue: "jgchn/jingles#1", quiet_hours: "" }
+alerts: { connection: github-alerts, issue: "jgchn/jingles#1", quiet_hours: "" }
 cluster: { data_dir: DATADIR }
 `
 
@@ -194,12 +198,12 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alertsGH, err := github.New(github.Options{Owner: owner, BaseURL: srv.URL, Tokens: github.Tokens{Write: "alerts-token"}})
+	// The alerts connection has its own token, as deploy's github-alerts does.
+	alertsGH, err := github.New(github.Options{Owner: owner, Origin: "github-alerts", BaseURL: srv.URL, Tokens: github.Tokens{Write: "alerts-token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mirrors := &mirror.Mirrors{DataDir: w.dataDir, Remote: "file://" + remotes}
-	sink := &alert.Sink{Config: conf, GitHub: alertsGH, Log: log}
 	reviews := &review.Delivery{Store: st, GitHub: gh, Clock: w.clock, Log: log}
 	host := ghadapter.Host{Store: st, Mirrors: mirrors, Clock: w.clock,
 		Reviews: func(ghadapter.API) adapter.Upkeep { return reviews }}
@@ -220,6 +224,9 @@ func newWorld(t *testing.T) *world {
 		// The connection works through the test's client, which has the fake's
 		// tokens, and shares it with its API as jingles-controller does.
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			if c.Name == "github-alerts" {
+				return ghadapter.New(c, alertsGH, ghadapter.Host{Store: st, Clock: w.clock})
+			}
 			conn, err := ghadapter.New(c, gh, host)
 			if err != nil {
 				return nil, err
@@ -231,6 +238,7 @@ func newWorld(t *testing.T) *world {
 			}), nil
 		},
 	}
+	sink := &alert.Sink{Config: conf, Notifier: conns.Notifier, Log: log}
 	px := proxy.New(proxy.Deps{
 		Store: st, Config: conf, AgentSets: agentSets, Clock: w.clock, Log: log,
 		API: func(ctx context.Context, conn string) (adapter.API, error) {
