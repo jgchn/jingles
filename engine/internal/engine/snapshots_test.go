@@ -1,51 +1,18 @@
 package engine
 
 import (
-	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
-// legacySource is the fake source with an adapter's own reading of old
-// snapshots, which fails while broken is set.
-type legacySource struct {
-	*fakeSource
-	broken bool
-	polls  int
-	read   []string
-}
-
-func (s *legacySource) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
-	s.polls++
-	// The adapter gets its own type, as from its own pod.
-	for k, snap := range w.Last {
-		if _, ok := snap.(*item); !ok {
-			return nil, errors.New("Last of " + k.String() + " is not the fake's own type")
-		}
-	}
-	return s.fakeSource.Poll(ctx, w)
-}
-
-func (s *legacySource) DecodeLegacy(_ context.Context, stored string) (core.Snapshot, error) {
-	if s.broken {
-		return nil, errors.New("adapter down")
-	}
-	s.read = append(s.read, stored)
-	return core.DecodeSnapshot(stored)
-}
-
-var _ engadapter.LegacyDecoder = (*legacySource)(nil)
-
 // Snapshots stored before the wire form are migrated through the adapter
-// before the connection's first Poll, which waits until they are.
+// before the connection's first Poll, which waits until they are: while the
+// adapter is down, nothing polls.
 func TestLegacySnapshotsMigrateBeforeTheFirstPoll(t *testing.T) {
 	h := newHarness(t)
 	h.src.set("a", "v1")
@@ -70,11 +37,9 @@ func TestLegacySnapshotsMigrateBeforeTheFirstPoll(t *testing.T) {
 		}
 	}
 	db.Close()
-	src := &legacySource{fakeSource: h.src, broken: true}
-	h.deps.Sources = &engadapter.Connections{
-		Connection: h.deps.Sources.(*engadapter.Connections).Connection,
-		Open:       func(context.Context, string, adapter.Connection) (any, error) { return src, nil },
-	}
+	src := h.src
+	src.polls = 0
+	h.ads.SetDown(fake, true)
 	h.e = New(h.deps)
 	if err := h.e.Start(h.ctx); err != nil {
 		t.Fatal(err)
@@ -84,10 +49,13 @@ func TestLegacySnapshotsMigrateBeforeTheFirstPoll(t *testing.T) {
 		t.Errorf("polled %d times before the snapshots were migrated, alerts %v", src.polls, h.alerts.sent)
 	}
 
-	src.broken = false
+	h.ads.SetDown(fake, false)
 	h.step()
-	if src.polls != 1 || len(src.read) != 2 {
-		t.Errorf("polls %d, old snapshots read %d", src.polls, len(src.read))
+	if src.polls != 1 {
+		t.Errorf("polls %d", src.polls)
+	}
+	if left, err := h.st.LegacySnapshots(h.ctx, fake); err != nil || len(left) != 0 {
+		t.Errorf("snapshots left in the old form: %v, %v", left, err)
 	}
 	snap, err := h.st.GetSubject(h.ctx, itemKey("a"))
 	if err != nil {
@@ -99,9 +67,5 @@ func TestLegacySnapshotsMigrateBeforeTheFirstPoll(t *testing.T) {
 	// The agent's state kept its baseline, so the same version runs nothing.
 	if got := h.summary("a"); !slices.Equal(got, []string{"first_sight/succeeded/v1"}) {
 		t.Errorf("runs after the migration = %q", got)
-	}
-	h.step()
-	if len(src.read) != 2 {
-		t.Errorf("migrated again: %d reads", len(src.read))
 	}
 }

@@ -15,8 +15,11 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/github/wire" // the subjects' connection
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -76,12 +79,9 @@ func newHarness(t *testing.T) *harness {
 		io.WriteString(w, body)
 	}))
 	t.Cleanup(h.hooks.Close)
-	cfg, err := config.Parse([]byte(testConfig))
+	raw, err := config.Parse([]byte(testConfig))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := cfg.CheckAgent("daily-digest", "", "", ""); err != nil {
-		t.Fatalf("a slack.post grant off the subject's connection: %v", err)
 	}
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "jingles.db"))
 	if err != nil {
@@ -89,22 +89,36 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
-	_, c, _ := cfg.AdapterConnection("slack-digest")
-	c.Secrets = map[string][]byte{
-		"digest": []byte(h.hooks.URL + secretPath),
-		"team":   []byte(h.hooks.URL + "/services/T0/B1/other"),
-	}
-	conn, err := open(c, h.hooks.Client(), h.hooks.URL)
-	if err != nil {
-		t.Fatal(err)
+	hosts := host.New(host.Deps{Store: st, Config: func() *config.Config { return raw }})
+	// The connection runs as its pod would, posting to the test's webhooks.
+	ads := localtest.New(t, func() *config.Config { return raw }, &engadapter.Local{
+		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
+			if adp != Name {
+				return nil, fmt.Errorf("no fake of adapter %s", adp)
+			}
+			c.Secrets = map[string][]byte{
+				"digest": []byte(h.hooks.URL + secretPath),
+				"team":   []byte(h.hooks.URL + "/services/T0/B1/other"),
+			}
+			return open(c, h.hooks.Client(), h.hooks.URL)
+		},
+	}, nil)
+	if err := ads.Config().CheckAgent("daily-digest", "", "", ""); err != nil {
+		t.Fatalf("a slack.post grant off the subject's connection: %v", err)
 	}
 	h.p = proxy.New(proxy.Deps{
-		Store: st, Config: func() *config.Config { return cfg }, Clock: core.SystemClock{},
-		API: func(_ context.Context, name string) (adapter.API, error) {
+		Store: st, Config: ads.Config, Clock: core.SystemClock{},
+		API: func(ctx context.Context, name string) (adapter.API, error) {
 			if name != "slack-digest" {
 				return nil, fmt.Errorf("no connection %s", name)
 			}
-			return conn, nil
+			hd, err := ads.Conns.Handle(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			api, _ := adapter.As[adapter.API](hd)
+			return api, nil
 		},
 	})
 	return h

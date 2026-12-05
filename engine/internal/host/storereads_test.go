@@ -21,6 +21,7 @@ func TestStoreReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Schemas = testSchemas
 	defer st.Close()
 	t0 := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
 	key := core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: "o/r#7"}

@@ -57,7 +57,7 @@ func (r *reports) add(cm string, err error) { r.got = append(r.got, cm+": "+err.
 
 func TestNewestValidSetWins(t *testing.T) {
 	r := &reports{}
-	a := NewAgentSets(nil, ns, agentsLabel, r.add)
+	a := NewAgentSets(nil, ns, agentsLabel, nil, r.add)
 	old := agentsCM("agents-old", 2*time.Hour, validData())
 	mid := agentsCM("agents-mid", time.Hour, validData())
 	a.Update([]*corev1.ConfigMap{old, mid})
@@ -127,7 +127,7 @@ func TestStartWatchesTheLabeledConfigMaps(t *testing.T) {
 	unlabeled := agentsCM("other", -time.Hour, validData())
 	unlabeled.Labels = nil
 	client := fake.NewClientset(agentsCM("agents-a", time.Hour, validData()), unlabeled)
-	a := NewAgentSets(client, ns, agentsLabel, nil)
+	a := NewAgentSets(client, ns, agentsLabel, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := a.Start(ctx); err != nil {
@@ -159,7 +159,7 @@ func TestPruneKeepsTheNewestAndPinned(t *testing.T) {
 	other.Labels = nil
 	objs = append(objs, other)
 	client := fake.NewClientset(objs...)
-	a := NewAgentSets(client, ns, agentsLabel, nil)
+	a := NewAgentSets(client, ns, agentsLabel, nil, nil)
 	a.Update(cms)
 
 	pinned := func(context.Context) (map[string]bool, error) { return map[string]bool{"a4": true}, nil }
@@ -182,7 +182,7 @@ func TestPruneKeepsTheNewestAndPinned(t *testing.T) {
 	bad := validData()
 	delete(bad, "CLAUDE.md")
 	client = fake.NewClientset(agentsCM("bad1", 0, bad), agentsCM("bad2", time.Minute, bad), agentsCM("good", time.Hour, validData()))
-	a = NewAgentSets(client, ns, agentsLabel, nil)
+	a = NewAgentSets(client, ns, agentsLabel, nil, nil)
 	a.Update([]*corev1.ConfigMap{agentsCM("bad1", 0, bad), agentsCM("bad2", time.Minute, bad), agentsCM("good", time.Hour, validData())})
 	none := func(context.Context) (map[string]bool, error) { return nil, nil }
 	if deleted, err := a.Prune(ctx, 1, none); err != nil || !slices.Equal(deleted, []string{"bad2"}) {

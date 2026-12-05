@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -58,8 +59,13 @@ func (it *item) CEL() map[string]any {
 // itemKey is the key of item id.
 func itemKey(id string) core.SubjectKey { return (&item{ID: id}).Key() }
 
-// fakeSource lists its items, in ID order, to every watching agent.
-type fakeSource struct{ items map[string]*item }
+// fakeSource lists its items, in ID order, to every watching agent, and
+// counts its polls. It refuses a Last that is not its own type, as an
+// adapter's code would.
+type fakeSource struct {
+	items map[string]*item
+	polls int
+}
 
 func newFakeSource() *fakeSource { return &fakeSource{items: map[string]*item{}} }
 
@@ -72,6 +78,12 @@ func (*fakeSource) Kinds() []adapter.KindSchema {
 }
 
 func (s *fakeSource) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error) {
+	s.polls++
+	for k, snap := range w.Last {
+		if _, ok := snap.(*item); !ok {
+			return nil, fmt.Errorf("Last of %s is not the fake's own type", k)
+		}
+	}
 	agents := slices.Sorted(maps.Keys(w.Agents))
 	if w.Listed != nil {
 		w.Listed("all", agents)

@@ -3,7 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
-	"reflect"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 var (
@@ -90,6 +91,10 @@ func (c *Config) validate() error {
 			ports[p.n] = p.name
 		}
 	}
+	if u, err := url.Parse(c.AdapterURL("x")); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		!strings.Contains(c.Cluster.AdapterURL, "{connection}") {
+		e.add("cluster.adapter_url", "want an http URL with {connection} for the connection's name, got %q", c.Cluster.AdapterURL)
+	}
 	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
 		e.add("issues.reviewers", "must be between 0 and 10")
 	}
@@ -122,7 +127,7 @@ func (c *Config) validate() error {
 			e.add(path, "empty grant")
 		}
 		for _, conn := range sortedKeys(c.Agents[name]) {
-			if c.Connections[conn] == nil && builtinActions(conn) == nil {
+			if c.Connections[conn] == nil && !engadapter.Builtin(conn) {
 				e.add(path+"."+conn, "no connection %s in connections:", conn)
 				continue
 			}
@@ -150,15 +155,14 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 	if !core.ValidOrigin(name) {
 		e.add(path, "connection names are lowercase words joined by -, as they name subjects' origin")
 	}
-	info, ok := adapter.Lookup(cn.Adapter)
 	switch {
 	case cn.Adapter == "":
-		e.add(path+".adapter", "required (%s)", strings.Join(adapter.Names(), ", "))
-	case !ok:
-		e.add(path+".adapter", "unknown adapter %q (%s)", cn.Adapter, strings.Join(adapter.Names(), ", "))
-	case info.Builtin:
+		e.add(path+".adapter", "required")
+	case !core.ValidOrigin(cn.Adapter):
+		e.add(path+".adapter", "%q is not an adapter's name", cn.Adapter)
+	case engadapter.Builtin(cn.Adapter):
 		e.add(path+".adapter", "%s is built in: agent files use it with no connection", cn.Adapter)
-	case adapter.ForConnection(name) != cn.Adapter:
+	case name != cn.Adapter && !strings.HasPrefix(name, cn.Adapter+"-"):
 		// Agent files load without config.yaml, and find a source's adapter by its
 		// connection's name alone.
 		e.add(path, "a connection of adapter %s is named %s or %s-<suffix>", cn.Adapter, cn.Adapter, cn.Adapter)
@@ -170,35 +174,7 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 			e.add(path+".secrets."+role, "connection and role names too long for a volume name")
 		}
 	}
-	if ok && info.Settings != nil {
-		raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
-		raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
-		set, err := info.Settings(raw)
-		if err != nil {
-			e.add(path, "%v", err)
-		} else {
-			delete(set, "repos") // stays in Repos, which grants check against
-			cn.Settings = set
-		}
-	}
 	c.connValues[name] = c.valuesOn(cn)
-	switch {
-	case !ok: // an unknown adapter, reported above
-	case info.Actions != nil:
-		v, err := info.Actions(adapter.Definitions{
-			Actions: cn.Actions, Scopes: cn.Scopes, Secrets: sortedKeys(cn.Secrets),
-			Values: c.connValues[name], Images: sortedKeys(c.Images),
-		})
-		// Each problem's message leads with its path under the connection.
-		for _, err := range unjoin(err) {
-			*e = append(*e, fmt.Errorf("%s.%w", path, err))
-		}
-		if err == nil {
-			cn.Vocabulary = v
-		}
-	case len(cn.Actions) > 0 || len(cn.Scopes) > 0:
-		e.add(path, "a %s connection has no actions or scopes", cn.Adapter)
-	}
 }
 
 // unjoin is a joined error's errors; nil for nil.
@@ -210,20 +186,6 @@ func unjoin(err error) []error {
 		return nil
 	}
 	return []error{err}
-}
-
-// subjectFields are the schemas a connection's subjects may have: one per kind
-// of its adapter.
-func (c *Config) subjectFields(conn string) []map[string]adapter.Type {
-	info, ok := adapter.Lookup(c.Connections[conn].Adapter)
-	if !ok {
-		return nil
-	}
-	var out []map[string]adapter.Type
-	for _, k := range info.Kinds {
-		out = append(out, map[string]adapter.Type{policy.VarSubject: k.Type()})
-	}
-	return out
 }
 
 // CheckAgent checks agent's grants against its source, the join of an agent file
@@ -242,9 +204,8 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 		case cn.Adapter != adp:
 			e.add(agent, "source.connection %s is a %s connection, not %s", conn, cn.Adapter, adp)
 		default:
-			info, _ := adapter.Lookup(adp)
-			if g := grants[conn]; g != nil && !g.Subjects.IsZero() && info != nil {
-				if schema, ok := info.Kind(kind); ok {
+			if g := grants[conn]; g != nil && !g.Subjects.IsZero() {
+				if schema, ok := c.schema(conn, kind); ok {
 					// A copy, so the shared, compiled program stays the one load made.
 					x := g.Subjects
 					e.wrap(fmt.Sprintf("agents.%s.%s.subjects", agent, conn),
@@ -323,25 +284,15 @@ func (c *Config) validateAlerts(e *errs) {
 	}
 }
 
+// validateGrant checks what a grant says on its own; checkGrant, what it
+// names of its connection's adapter.
 func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	if g == nil {
 		e.add(path, "empty grant")
 		return
 	}
 	if !g.Subjects.IsZero() {
-		// The agent's kind is known only with its file (CheckAgent), so here the
-		// predicate must fit at least one kind of the connection's adapter.
-		env := policy.MustEnv(policy.SubjectVars...)
-		err := g.Subjects.Compile(env, true)
-		if fields := c.subjectFields(conn); err == nil && len(fields) > 0 {
-			for _, f := range fields {
-				x := g.Subjects
-				if err = x.CompileFields(env, true, f); err == nil {
-					break
-				}
-			}
-		}
-		e.wrap(path+".subjects", err)
+		e.wrap(path+".subjects", g.Subjects.Compile(policy.MustEnv(policy.SubjectVars...), true))
 	}
 	for i, r := range g.Repos {
 		if !slices.Contains(c.Repos(conn), r) {
@@ -359,27 +310,55 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 			}
 		}
 	}
+	for _, x := range []struct {
+		name string
+		es   []GrantEntry
+	}{{"read", g.Read}, {"act", g.Act}} {
+		for i, en := range x.es {
+			p := fmt.Sprintf("%s.%s[%d]", path, x.name, i)
+			if x.name == "read" && en.Scope != "" {
+				e.add(p, "reads take no scope")
+			}
+			if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
+				e.add(p, "target must be subject or repo, got %q", en.Target)
+			}
+			if slices.IndexFunc(x.es, func(o GrantEntry) bool { return o.Action == en.Action }) != i {
+				// Two entries for one action would make matching ambiguous.
+				e.add(p, "%s is granted twice", en.Action)
+			}
+		}
+	}
+}
+
+// checkGrant checks a grant against its connection's vocabulary, and its
+// subjects: against the kinds of the connection's adapter: the agent's kind is
+// known only with its file (CheckAgent), so here the predicate must fit at
+// least one.
+func (c *Config) checkGrant(path, conn string, g *Grant, e *errs) {
+	if !g.Subjects.IsZero() {
+		env := policy.MustEnv(policy.SubjectVars...)
+		var err error
+		for _, k := range c.kinds[conn] {
+			x := g.Subjects
+			if err = x.CompileFields(env, true, map[string]adapter.Type{policy.VarSubject: k.Type()}); err == nil {
+				break
+			}
+		}
+		e.wrap(path+".subjects", err)
+	}
 	actions, scopes := c.Actions(conn), c.Scopes(conn)
 	for i, en := range g.Read {
 		p := fmt.Sprintf("%s.read[%d]", path, i)
-		a, ok := actions[en.Action]
-		switch {
+		switch a, ok := actions[en.Action]; {
 		case !ok:
 			e.add(p, "unknown action %q", en.Action)
 		case !a.Read:
 			e.add(p, "%s is not a read action; grant it under act:", en.Action)
-		case en.Scope != "":
-			e.add(p, "reads take no scope")
-		case en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo:
-			e.add(p, "target must be subject or repo, got %q", en.Target)
-		case slices.IndexFunc(g.Read, func(o GrantEntry) bool { return o.Action == en.Action }) != i:
-			e.add(p, "%s is granted twice", en.Action)
 		}
 	}
 	for i, en := range g.Act {
 		p := fmt.Sprintf("%s.act[%d]", path, i)
-		a, ok := actions[en.Action]
-		switch {
+		switch a, ok := actions[en.Action]; {
 		case !ok:
 			e.add(p, "unknown action %q", en.Action)
 		case a.Read:
@@ -387,13 +366,6 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 		}
 		if _, ok := scopes[en.Scope]; en.Scope != "" && !ok {
 			e.add(p, "unknown scope %q", en.Scope)
-		}
-		if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
-			e.add(p, "target must be subject or repo, got %q", en.Target)
-		}
-		if slices.IndexFunc(g.Act, func(o GrantEntry) bool { return o.Action == en.Action }) != i {
-			// Two entries for one action would make matching ambiguous.
-			e.add(p, "%s is granted twice", en.Action)
 		}
 	}
 }

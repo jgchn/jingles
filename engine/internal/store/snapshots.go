@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 )
@@ -37,37 +36,26 @@ func encodeSnapshot(snap core.Snapshot) (string, error) {
 	return string(b), err
 }
 
-func decodeSnapshot(s string) (core.Snapshot, error) {
-	if s == "" {
+func (s *Store) decodeSnapshot(stored string) (core.Snapshot, error) {
+	if stored == "" {
 		return nil, nil
 	}
 	var w rpc.Wire
-	if err := json.Unmarshal([]byte(s), &w); err != nil {
+	if err := json.Unmarshal([]byte(stored), &w); err != nil {
 		return nil, err
 	}
 	// The old form has a type and a value, and no key.
 	if w.Key.IsZero() {
 		return nil, fmt.Errorf("a stored %s snapshot: %w", w.Type, ErrLegacySnapshot)
 	}
-	schema, err := schemaOf(w.Key)
+	if s.Schemas == nil {
+		return nil, fmt.Errorf("subject %s: no adapter schemas to read it with", w.Key)
+	}
+	schema, err := s.Schemas(w.Key)
 	if err != nil {
 		return nil, err
 	}
 	return rpc.DecodeSnapshot(w, schema)
-}
-
-// schemaOf is the schema of key's kind, from its origin's adapter.
-func schemaOf(key core.SubjectKey) (adapter.KindSchema, error) {
-	name := adapter.ForConnection(key.Origin)
-	info, ok := adapter.Lookup(name)
-	if !ok {
-		return adapter.KindSchema{}, fmt.Errorf("subject %s: no adapter for origin %s", key, key.Origin)
-	}
-	schema, ok := info.Kind(key.Kind)
-	if !ok {
-		return adapter.KindSchema{}, fmt.Errorf("subject %s: adapter %s has no kind %s", key, name, key.Kind)
-	}
-	return schema, nil
 }
 
 // LegacySnapshot is one stored snapshot in the form before the wire form.

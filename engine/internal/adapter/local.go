@@ -2,141 +2,127 @@ package adapter
 
 import (
 	"context"
-	"log/slog"
-	"regexp"
-	"time"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"sync"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
 	"github.com/jgchn/jingles/adapterkit/rpc"
+	"github.com/jgchn/jingles/adapterkit/serve"
 )
 
-// LegacyDecoder reads a snapshot the store kept before the wire form
-// (core.EncodeSnapshot's), of its adapter's own type, with the adapter's code.
-// Every handle Connections opens is one, as is a remote one.
-type LegacyDecoder interface {
-	DecodeLegacy(ctx context.Context, stored string) (core.Snapshot, error)
+// Local runs the adapters compiled into this binary, each connection's on its
+// own loopback listener through serve, as its own pod runs it, so the
+// controller reaches them only as it reaches a remote adapter (Client). It is
+// how the controller runs them until they leave its binary, and how tests run
+// adapters over fakes. It is safe for concurrent use.
+type Local struct {
+	// Open opens connection c of adapter adp; nil means the registered
+	// adapter's Info.Open. Tests open adapters over fakes with it; a built-in
+	// always opens with its own.
+	Open func(ctx context.Context, adp string, c adapter.Connection) (any, error)
+	// Host is connection conn's Host; nil leaves the adapter none.
+	Host func(conn string) adapter.Host
+	// Secrets reads connection conn's secrets each time it opens; nil opens
+	// it with none.
+	Secrets func(conn string) (map[string][]byte, error)
+	// Calls is the clients' Calls, through which an adapter's Host reaches
+	// the Ledger of a call it handles; nil gives Local its own.
+	Calls *remote.Calls
+
+	mu      sync.Mutex
+	own     remote.Calls
+	servers map[string]*localServer
+	closed  bool
 }
 
-// local is a handle opened in the controller's process. The store gives back
-// snapshots in their wire form (*rpc.Snapshot); local hands the adapter each
-// as its own type (rpc.Local), as serve does for an adapter in its own pod, so
-// its code is the same either way. It has what its handle has.
-type local struct{ h any }
+type localServer struct {
+	adapter string
+	client  *remote.Client
+	srv     *http.Server
+}
 
-var _ LegacyDecoder = local{}
-
-func (l local) Capabilities() []adapter.Capability { return adapter.CapabilitiesOf(l.h) }
-
-// own is snap as its adapter's own type; a snapshot not from the store is one.
-func own(snap core.Snapshot) (core.Snapshot, error) {
-	w, ok := snap.(*rpc.Snapshot)
+// Client is the client of connection conn's adapter adp, started on first
+// use.
+func (l *Local) Client(conn, adp string) (*remote.Client, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil, errors.New("local adapters are closed")
+	}
+	if s := l.servers[conn]; s != nil && s.adapter == adp {
+		return s.client, nil
+	} else if s != nil {
+		s.srv.Close()
+	}
+	reg, ok := adapter.Lookup(adp)
 	if !ok {
-		return snap, nil
+		return nil, fmt.Errorf("adapter %s is not compiled in", adp)
 	}
-	return rpc.Local(w.Wire())
-}
-
-// ownOr is own(snap), or snap itself, logged, when it cannot be read, for a
-// method that has no error to return.
-func ownOr(snap core.Snapshot) core.Snapshot {
-	o, err := own(snap)
-	if err != nil {
-		slog.Error("adapter: reading a stored snapshot", "subject", snap.Key(), "err", err)
-		return snap
+	info := *reg
+	if l.Open != nil && !Builtin(adp) {
+		info.Open = func(ctx context.Context, c adapter.Connection) (any, error) { return l.Open(ctx, adp, c) }
 	}
-	return o
-}
-
-func (l local) DecodeLegacy(ctx context.Context, stored string) (core.Snapshot, error) {
-	if d, ok := l.h.(LegacyDecoder); ok {
-		return d.DecodeLegacy(ctx, stored)
+	calls := l.Calls
+	if calls == nil {
+		calls = &l.own
 	}
-	return core.DecodeSnapshot(stored)
-}
-
-func (l local) Kinds() []adapter.KindSchema { return l.h.(adapter.Source).Kinds() }
-
-func (l local) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
-	last := w.Last
-	w.Last = make(map[core.SubjectKey]core.Snapshot, len(last))
-	for k, snap := range last {
-		o, err := own(snap)
-		if err != nil {
-			return nil, err
-		}
-		w.Last[k] = o
-	}
-	changes, err := l.h.(adapter.Source).Poll(ctx, w)
-	// Each change's Old is the core's, as it gave it.
-	for i := range changes {
-		if old, ok := last[changes[i].Key]; ok {
-			changes[i].Old = old
+	var host adapter.Host
+	if l.Host != nil {
+		if h := l.Host(conn); h != nil {
+			host = localHost{Host: h, conn: conn, calls: calls}
 		}
 	}
-	return changes, err
-}
-
-func (l local) View(snap core.Snapshot, options map[string]any) core.Snapshot {
-	return l.h.(adapter.Viewer).View(ownOr(snap), options)
-}
-
-func (l local) LastActed(ctx context.Context, agent string, key core.SubjectKey) (string, error) {
-	return l.h.(adapter.Baseliner).LastActed(ctx, agent, key)
-}
-
-func (l local) Acknowledge(ctx context.Context, snap core.Snapshot, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error) {
-	o, err := own(snap)
+	token := rand.Text()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	return l.h.(adapter.Acknowledger).Acknowledge(ctx, o, since, match, reaction)
-}
-
-func (l local) RunVars(snap core.Snapshot) map[string]string {
-	return l.h.(adapter.RunVars).RunVars(ownOr(snap))
-}
-
-func (l local) Do(ctx context.Context, action string, run adapter.Run, snap core.Snapshot) error {
-	o, err := own(snap)
-	if err != nil {
-		return err
+	srv := &http.Server{Handler: serve.Handler(serve.Config{Info: info, Host: host, Token: token, Connection: conn, Secrets: l.Secrets})}
+	go srv.Serve(ln)
+	if l.servers == nil {
+		l.servers = map[string]*localServer{}
 	}
-	return l.h.(adapter.EndActor).Do(ctx, action, run, o)
+	c := &remote.Client{URL: "http://" + ln.Addr().String(), Token: token, Calls: calls}
+	l.servers[conn] = &localServer{adapter: adp, client: c, srv: srv}
+	return c, nil
 }
 
-func (l local) Notify(ctx context.Context, to, text string) error {
-	return l.h.(adapter.Notifier).Notify(ctx, to, text)
+// Close stops every adapter.
+func (l *Local) Close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	for _, s := range l.servers {
+		s.srv.Close()
+	}
 }
 
-func (l local) Handle(ctx context.Context, call adapter.Call, grant adapter.Grant) (adapter.Response, error) {
-	return l.h.(adapter.API).Handle(ctx, call, grant)
+// localHost is the Host of an adapter in this process: its stored subjects
+// come back as its own type, as serve's Host client gives them, and a call's
+// Ledger is the one its client keeps, as the host API answers.
+type localHost struct {
+	adapter.Host
+	conn  string
+	calls *remote.Calls
 }
-
-func (l local) Settle(ctx context.Context, unknown []*adapter.AuditEntry) error {
-	return l.h.(adapter.API).Settle(ctx, unknown)
-}
-
-func (l local) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, error) {
-	return l.h.(adapter.Workspace).Prepare(ctx, run)
-}
-
-func (l local) Cleanup(ctx context.Context, run adapter.Run) error {
-	return l.h.(adapter.Workspace).Cleanup(ctx, run)
-}
-
-func (l local) Tick(ctx context.Context) error { return l.h.(adapter.Upkeep).Tick(ctx) }
-
-func (l local) Reconcile(ctx context.Context) error { return l.h.(adapter.Upkeep).Reconcile(ctx) }
-
-// localHost is the Host of an adapter in the controller's process: its stored
-// subjects come back as its own type, as serve's Host client gives them.
-type localHost struct{ adapter.Host }
 
 func (h localHost) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapshot, error) {
 	snap, err := h.Host.GetSubject(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	return own(snap)
+	if w, ok := snap.(*rpc.Snapshot); ok {
+		return rpc.Local(w.Wire())
+	}
+	return snap, nil
+}
+
+func (h localHost) Ledger(callID string) (adapter.Ledger, error) {
+	return h.calls.Ledger(h.conn, callID)
 }

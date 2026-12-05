@@ -23,35 +23,38 @@ import (
 // AgentSets discovers the agents ConfigMaps (those with the agents label) and
 // keeps the newest one that validates current. A newer one that fails keeps the
 // last good one current, so a bad deploy never stops the agents. Runs pin a
-// ConfigMap by name, and Lookup finds older ones for them.
+// ConfigMap by name, and Lookup finds older ones for them. Agents are checked
+// against what their adapters reported, again whenever that changes (Recheck).
 type AgentSets struct {
 	client    kubernetes.Interface
 	namespace string
 	label     string // a label key; any value marks an agents ConfigMap
-	// report is called once per ConfigMap with what is wrong with it: why it is not
-	// a valid set, or which agents a set that became current had to disable.
+	adapters  agentfile.Adapters
+	// report is called with what is wrong with a ConfigMap: once with why it is
+	// not a valid set, and for the current set, whenever the agents it has to
+	// disable change.
 	report func(configMap string, err error)
 
 	mu       sync.Mutex
 	sets     map[string]*loadedSet // every agents ConfigMap seen, by name
 	current  string
-	reported map[types.UID]bool
+	reported map[types.UID]string // what was reported of each ConfigMap
 }
 
 type loadedSet struct {
-	uid     types.UID
-	created metav1.Time
-	set     *agentfile.Set // nil when err != nil
-	err     error
+	cm  *corev1.ConfigMap
+	set *agentfile.Set // nil when err != nil
+	err error
 }
 
-// NewAgentSets watches namespace for ConfigMaps with label. report may be nil.
-func NewAgentSets(client kubernetes.Interface, namespace, label string, report func(configMap string, err error)) *AgentSets {
+// NewAgentSets watches namespace for ConfigMaps with label, checking their
+// agents against adapters. report may be nil.
+func NewAgentSets(client kubernetes.Interface, namespace, label string, adapters agentfile.Adapters, report func(configMap string, err error)) *AgentSets {
 	if report == nil {
 		report = func(string, error) {}
 	}
-	return &AgentSets{client: client, namespace: namespace, label: label, report: report,
-		sets: map[string]*loadedSet{}, reported: map[types.UID]bool{}}
+	return &AgentSets{client: client, namespace: namespace, label: label, adapters: adapters, report: report,
+		sets: map[string]*loadedSet{}, reported: map[types.UID]string{}}
 }
 
 // Start lists and then watches the agents ConfigMaps until ctx ends. It returns
@@ -90,29 +93,44 @@ func (a *AgentSets) Start(ctx context.Context) error {
 // Update loads cms, the agents ConfigMaps now present, and picks the current one.
 // Start calls it on every change; tests call it directly.
 func (a *AgentSets) Update(cms []*corev1.ConfigMap) {
-	// Reports go out after the lock is released, so report may call Current.
+	a.mu.Lock()
+	seen := map[string]*loadedSet{}
+	for _, cm := range cms {
+		ls := a.sets[cm.Name]
+		if ls == nil || ls.cm.UID != cm.UID {
+			ls = load(cm, a.adapters)
+		}
+		seen[cm.Name] = ls
+	}
+	a.sets = seen
+	a.settle()
+}
+
+// Recheck checks every set's agents again, after their adapters reported
+// something new.
+func (a *AgentSets) Recheck() {
+	a.mu.Lock()
+	for name, ls := range a.sets {
+		a.sets[name] = load(ls.cm, a.adapters)
+	}
+	a.settle()
+}
+
+// settle picks the current set and reports what is new; a.mu is held, and is
+// released before the reports go out, so report may call Current.
+func (a *AgentSets) settle() {
 	type report struct {
 		name string
 		err  error
 	}
 	var reports []report
 	defer func() {
+		a.mu.Unlock()
 		for _, r := range reports {
 			a.report(r.name, r.err)
 		}
 	}()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	seen := map[string]*loadedSet{}
-	for _, cm := range cms {
-		ls := a.sets[cm.Name]
-		if ls == nil || ls.uid != cm.UID {
-			ls = load(cm)
-		}
-		seen[cm.Name] = ls
-	}
-	a.sets = seen
-
+	seen := a.sets
 	a.current = ""
 	for _, name := range newestFirst(seen) {
 		if seen[name].err == nil {
@@ -122,30 +140,34 @@ func (a *AgentSets) Update(cms []*corev1.ConfigMap) {
 	}
 	for _, name := range newestFirst(seen) {
 		ls := seen[name]
-		if a.reported[ls.uid] {
-			continue
-		}
+		var err error
 		switch {
 		case ls.err != nil:
-			a.reported[ls.uid] = true
-			err := ls.err
+			err = ls.err
 			if a.current != "" {
 				err = fmt.Errorf("%w; keeping %s", err, a.current)
 			}
-			reports = append(reports, report{name, err})
 		case name == a.current && len(ls.set.Problems) > 0:
-			a.reported[ls.uid] = true
 			var errs []error
 			for _, p := range ls.set.Problems {
 				errs = append(errs, p)
 			}
-			reports = append(reports, report{name, fmt.Errorf("agents disabled: %w", errors.Join(errs...))})
+			err = fmt.Errorf("agents disabled: %w", errors.Join(errs...))
+		}
+		// A set error is reported once; the agents a current set disables, each
+		// time they change.
+		uid := ls.cm.UID
+		if err != nil && a.reported[uid] != err.Error() && (ls.err == nil || a.reported[uid] == "") {
+			a.reported[uid] = err.Error()
+			reports = append(reports, report{name, err})
+		} else if err == nil && name == a.current {
+			a.reported[uid] = ""
 		}
 	}
 }
 
-func load(cm *corev1.ConfigMap) *loadedSet {
-	ls := &loadedSet{uid: cm.UID, created: cm.CreationTimestamp}
+func load(cm *corev1.ConfigMap, adapters agentfile.Adapters) *loadedSet {
+	ls := &loadedSet{cm: cm}
 	switch {
 	// Runs pin a ConfigMap by name; only an immutable one cannot change under them.
 	case cm.Immutable == nil || !*cm.Immutable:
@@ -153,7 +175,7 @@ func load(cm *corev1.ConfigMap) *loadedSet {
 	case len(cm.BinaryData) > 0:
 		ls.err = errors.New("has binaryData; agent files are text")
 	default:
-		ls.set, ls.err = agentfile.Load(cm.Data)
+		ls.set, ls.err = agentfile.Load(cm.Data, adapters)
 	}
 	return ls
 }
@@ -166,7 +188,7 @@ func newestFirst(sets map[string]*loadedSet) []string {
 		names = append(names, n)
 	}
 	slices.SortFunc(names, func(x, y string) int {
-		if c := sets[y].created.Compare(sets[x].created.Time); c != 0 {
+		if c := sets[y].cm.CreationTimestamp.Compare(sets[x].cm.CreationTimestamp.Time); c != 0 {
 			return c
 		}
 		return strings.Compare(y, x)
@@ -214,8 +236,8 @@ func (a *AgentSets) Prune(ctx context.Context, kept int, pinned func(context.Con
 	}
 	current, _ := a.Current()
 	byAge := map[string]*loadedSet{}
-	for _, cm := range list.Items {
-		byAge[cm.Name] = &loadedSet{created: cm.CreationTimestamp}
+	for i, cm := range list.Items {
+		byAge[cm.Name] = &loadedSet{cm: &list.Items[i]}
 	}
 	var deleted []string
 	var errs []error

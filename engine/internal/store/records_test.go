@@ -155,6 +155,7 @@ func TestRecordsMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Schemas = testSchemas
 	defer s.Close()
 	var draft struct {
 		ID       int64           `json:"id"`

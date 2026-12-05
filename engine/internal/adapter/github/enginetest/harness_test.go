@@ -28,6 +28,7 @@ import (
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
@@ -144,7 +145,11 @@ type harness struct {
 	// none.
 	mirrors *fakeMirrors
 	reviews adapter.Upkeep
+	ads     *localtest.Adapters
 }
+
+// config is the test's config as its adapters checked it.
+func (h *harness) config() *config.Config { return h.ads.Config() }
 
 // newHarness builds an engine on fakes and a real store in a temp dir. edit may
 // change the config YAML and the agent files before they load.
@@ -165,13 +170,6 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := agentfile.Load(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(set.Problems) > 0 {
-		t.Fatalf("agent problems: %v", set.Problems)
-	}
 	st, err := store.Open(context.Background(), filepath.Join(dataDir, "jingles.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -180,37 +178,41 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	h := &harness{
 		t: t, ctx: context.Background(), st: st, cfg: cfg, dataDir: dataDir,
 		gh: newFakeGitHub(), l: newFakeLauncher(), clock: core.NewFakeClock(t0),
-		sets:   &fakeSets{name: "agents-1", sets: map[string]*agentfile.Set{"agents-1": set}},
 		alerts: &recordSink{}, pings: &recordSink{}, gate: &fakeGate{yes: true},
 	}
 	h.fakes = map[string]*fakeGitHub{"github": h.gh}
 	h.mirrors = &fakeMirrors{dataDir: dataDir}
-	hosts := host.New(host.Deps{Store: st, Config: func() *config.Config { return h.cfg }, DataDir: dataDir})
+	hosts := host.New(host.Deps{Store: st, Config: h.config, DataDir: dataDir})
+	// Each connection's adapter runs as its pod would, over the test's fakes.
+	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &engadapter.Local{
+		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
+			if adp != ghadapter.Name {
+				return nil, fmt.Errorf("no fake of adapter %s", adp)
+			}
+			if h.fakes[c.Name] == nil {
+				h.fakes[c.Name] = newFakeGitHub()
+			}
+			d := ghadapter.Deps{Mirrors: h.mirrors, Clock: h.clock}
+			if c.Name == "github" {
+				d.Reviews = func(ghadapter.API) adapter.Upkeep { return h.reviews }
+			}
+			return ghadapter.New(c, h.fakes[c.Name], d)
+		},
+	}, hosts.Connection)
+	st.Schemas = h.ads.Registry.Schema
+	set, err := agentfile.Load(files, h.ads.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Problems) > 0 {
+		t.Fatalf("agent problems: %v", set.Problems)
+	}
+	h.sets = &fakeSets{name: "agents-1", sets: map[string]*agentfile.Set{"agents-1": set}}
 	h.deps = engine.Deps{
 		Store: st, Launcher: h.l, Agents: h.sets,
-		Sources: &engadapter.Connections{
-			Connection: func(name string) (string, adapter.Connection, error) {
-				adp, c, ok := h.cfg.AdapterConnection(name)
-				if !ok {
-					return "", c, fmt.Errorf("no connection %s", name)
-				}
-				return adp, hosts.Connection(c), nil
-			},
-			Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
-				if adp != ghadapter.Name {
-					return nil, fmt.Errorf("no fake of adapter %s", adp)
-				}
-				if h.fakes[c.Name] == nil {
-					h.fakes[c.Name] = newFakeGitHub()
-				}
-				d := ghadapter.Deps{Mirrors: h.mirrors, Clock: h.clock}
-				if c.Name == "github" {
-					d.Reviews = func(ghadapter.API) adapter.Upkeep { return h.reviews }
-				}
-				return ghadapter.New(c, h.fakes[c.Name], d)
-			},
-		},
-		Config: func() *config.Config { return h.cfg },
+		Sources: h.ads.Conns, Registry: h.ads.Registry,
+		Config: h.config,
 		Gate:   h.gate, Alerts: h.alerts, Pings: h.pings, Clock: h.clock,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

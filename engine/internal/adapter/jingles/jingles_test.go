@@ -18,6 +18,7 @@ import (
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -47,12 +48,9 @@ var t0 = time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
 
 func TestRunsThroughProxy(t *testing.T) {
 	ctx := context.Background()
-	cfg, err := config.Parse([]byte(cfgYAML))
+	raw, err := config.Parse([]byte(cfgYAML))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := cfg.CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
-		t.Errorf("CheckAgent: %v", err)
 	}
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "jingles.db"))
 	if err != nil {
@@ -60,18 +58,22 @@ func TestRunsThroughProxy(t *testing.T) {
 	}
 	defer st.Close()
 	clock := core.NewFakeClock(t0)
-	conns := &engadapter.Connections{
-		Connection: func(string) (string, adapter.Connection, error) { return "", adapter.Connection{}, fmt.Errorf("none") },
-		Host:       func(string) adapter.Host { return host.New(host.Deps{Store: st}).For(host.Jingles) },
+	hosts := host.New(host.Deps{Store: st})
+	ads := localtest.New(t, func() *config.Config { return raw }, &engadapter.Local{
+		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+	}, nil)
+	if err := ads.Config().CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
+		t.Errorf("CheckAgent: %v", err)
 	}
 	px := proxy.New(proxy.Deps{
-		Store: st, Config: func() *config.Config { return cfg }, Clock: clock,
+		Store: st, Config: ads.Config, Clock: clock,
 		API: func(ctx context.Context, conn string) (adapter.API, error) {
-			h, err := conns.Handle(ctx, conn)
+			h, err := ads.Conns.Handle(ctx, conn)
 			if err != nil {
 				return nil, err
 			}
-			return h.(adapter.API), nil
+			api, _ := adapter.As[adapter.API](h)
+			return api, nil
 		},
 	})
 

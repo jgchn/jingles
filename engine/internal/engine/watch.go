@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -26,11 +27,12 @@ var errGate = errors.New("gate did not answer")
 // once.
 func (e *Engine) watch(ctx context.Context, cfg *config.Config, p pinned) {
 	now := e.now()
-	for _, w := range watches(cfg, p.set) {
+	for _, w := range e.watches(cfg, p.set) {
 		if last, ok := e.lastWatch[w.key]; ok && now.Sub(last) < watchEvery(w.agents) {
 			continue
 		}
-		if !e.migrateSnapshots(ctx, w.key.conn) {
+		// A connection that is not ready waits; its next look catches up.
+		if !e.ready[w.key.conn] {
 			continue
 		}
 		e.lastWatch[w.key] = now
@@ -51,7 +53,7 @@ type watchGroup struct {
 
 // watches are the set's watches: its agents with a source and a grant, by
 // connection and then kind, in the order the adapter publishes its kinds.
-func watches(cfg *config.Config, set *agentfile.Set) []watchGroup {
+func (e *Engine) watches(cfg *config.Config, set *agentfile.Set) []watchGroup {
 	byKey := map[watchKey][]*agentfile.Agent{}
 	adapters := map[string]string{}
 	for _, name := range sortedKeys(set.Agents) {
@@ -64,10 +66,8 @@ func watches(cfg *config.Config, set *agentfile.Set) []watchGroup {
 	}
 	var out []watchGroup
 	for _, conn := range sortedKeys(adapters) {
-		info, ok := adapter.Lookup(adapters[conn])
-		if !ok {
-			continue // agentfile only loads sources of registered adapters
-		}
+		// Agent files load only sources of adapters that reported.
+		info, _ := e.d.Registry.Info(adapters[conn])
 		for _, ks := range info.Kinds {
 			if k := (watchKey{conn, ks.Kind}); len(byKey[k]) > 0 {
 				out = append(out, watchGroup{k, byKey[k]})
@@ -91,7 +91,7 @@ func watchEvery(agents []*agentfile.Agent) time.Duration {
 func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g watchGroup) {
 	src, err := e.d.Sources.Source(ctx, g.key.conn)
 	if err != nil {
-		e.alert(ctx, "config", err.Error(), nil)
+		e.adapterAlerts(ctx, g.key.conn, nil, err)
 		return
 	}
 	w := adapter.Watch{Kind: g.key.kind, ClosedWithin: closedWithin(g.agents), Agents: map[string]adapter.Grant{},
@@ -171,6 +171,11 @@ func (e *Engine) adapterAlerts(ctx context.Context, conn string, key *core.Subje
 		errs = j.Unwrap()
 	}
 	for _, err := range errs {
+		if engadapter.Unavailable(err) {
+			// The outage is alerted once where it is found (discover).
+			e.d.Log.Warn("adapter unavailable", "connection", conn, "err", err)
+			continue
+		}
 		kind := conn
 		var a *adapter.Alert
 		if errors.As(err, &a) {

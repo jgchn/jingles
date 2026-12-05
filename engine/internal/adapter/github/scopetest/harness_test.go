@@ -22,6 +22,7 @@ import (
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
@@ -87,7 +88,7 @@ func shippedConfig(t *testing.T, edit ...func(string) string) *config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse(b)
+	cfg, err := localtest.Parse(t, b)
 	if err != nil {
 		t.Fatalf("the shipped config does not load: %v", err)
 	}
@@ -242,7 +243,7 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	set, err := agentfile.LoadDir(agentsDir)
+	set, err := agentfile.LoadDir(agentsDir, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}

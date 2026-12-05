@@ -22,6 +22,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/adapterkit/yamlutil"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Agent is one validated agent file.
@@ -56,7 +57,7 @@ type Source struct {
 	Connection string // a connection of config.yaml, and its subjects' origin
 	// Adapter is the connection's adapter, implied by its name (github-jgchn is a
 	// github connection), so a file loads without config.yaml; config.CheckAgent
-	// confirms it against connections:.
+	// confirms it against connections:. "" when the file loaded without adapters.
 	Adapter      string
 	Kind         core.SubjectKind
 	Every        time.Duration
@@ -65,14 +66,15 @@ type Source struct {
 	// on them (a reopen request, say). Zero means open subjects only.
 	ClosedWithin time.Duration
 	// Options are the source's options as its adapter resolved them
-	// (Info.Options), which Watch.Options carries; nil for none.
+	// (Info.Options), which Watch.Options carries; nil for none. Loaded without
+	// adapters, they are as written.
 	Options map[string]any
 }
 
 // Conn is the config.yaml connection the source names: "" for a built-in
 // source, which has none (and so no grant entry).
 func (s *Source) Conn() string {
-	if s == nil || adapter.Builtin(s.Connection) {
+	if s == nil || engadapter.Builtin(s.Connection) {
 		return ""
 	}
 	return s.Connection
@@ -103,6 +105,9 @@ type End struct {
 	// Do is an end action (one of EndActions), carried out whenever a run ends
 	// in this state, whatever if: says: what it undoes is not only the owner's.
 	Do string
+	// Action is what Do names, as its adapter declares it; zero when the file
+	// loaded without adapters.
+	Action EndAction
 }
 
 // EndAction is an action an end's do: names. The grant must list Grant under
@@ -113,13 +118,26 @@ type EndAction struct {
 	Grant   string // granted on the source's connection
 }
 
-// EndActions are the actions do: may name: those every registered adapter
-// declares, for a source on any connection of that adapter. It reads the
-// registry when called, after every adapter's init has run.
-func EndActions() map[string]EndAction {
+// Adapters are what agent files are checked against: the adapters as they
+// reported themselves. *engadapter.Registry is one.
+type Adapters interface {
+	// Adapter is adapter name's Info; an error says why there is none (it has
+	// not reported).
+	Adapter(name string) (*adapter.Info, error)
+	// ForConnection is the adapter a connection's name implies; "" for none.
+	ForConnection(conn string) string
+	Names() []string
+}
+
+// EndActions are the actions do: may name: those every adapter declares, for
+// a source on any connection of that adapter.
+func EndActions(adapters Adapters) map[string]EndAction {
 	out := map[string]EndAction{}
-	for _, name := range adapter.Names() {
-		info, _ := adapter.Lookup(name)
+	for _, name := range adapters.Names() {
+		info, err := adapters.Adapter(name)
+		if err != nil {
+			continue
+		}
 		for act, ea := range info.EndActions {
 			out[act] = EndAction{Adapter: name, Kind: ea.Kind, Grant: ea.Grant}
 		}
@@ -269,7 +287,10 @@ func checkImports(text string) error {
 // files (duplicate names, next:, run:, gate:). A file without frontmatter gives
 // ErrNoFrontmatter: it is criteria, not an agent. With validation errors it still
 // returns the agent as far as it parsed, so Load can tell which name it claims.
-func Parse(file, text string) (*Agent, error) {
+// Its source, CEL, and end actions are checked against adapters, the source's
+// adapter's schema and options; with nil adapters (a run pod, which has none)
+// only as far as they go without them.
+func Parse(file, text string, adapters Adapters) (*Agent, error) {
 	head, body, err := splitFrontmatter(text)
 	if err != nil {
 		return nil, err
@@ -374,7 +395,7 @@ func Parse(file, text string) (*Agent, error) {
 	watchEnv := policy.MustEnv(policy.WatchVars...)
 	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
 	if fm.Source != nil {
-		fields = a.parseSource(fm, bad)
+		fields = a.parseSource(fm, adapters, bad)
 	}
 	needsSource := func(what string) {
 		if a.Source == nil {
@@ -457,14 +478,16 @@ func Parse(file, text string) (*Agent, error) {
 				bad("ends.%s.until: %w", it.Name, err)
 			}
 		}
-		if end.Do != "" {
-			act, ok := EndActions()[end.Do]
+		if end.Do != "" && adapters != nil {
+			acts := EndActions(adapters)
+			act, ok := acts[end.Do]
 			switch {
 			case !ok:
-				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions())), ", "))
+				bad("ends.%s.do: %q is not an end action of an adapter that reported (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(acts)), ", "))
 			case a.Source == nil || a.Source.Adapter != act.Adapter || a.Source.Kind != act.Kind:
 				bad("ends.%s.do: %s needs a source of kind %s on a %s connection", it.Name, end.Do, act.Kind, act.Adapter)
 			}
+			end.Action = act
 		}
 	}
 	if len(a.Ends) > 0 && a.ResultLine == "" {
@@ -489,7 +512,7 @@ func Parse(file, text string) (*Agent, error) {
 // Its subjects are new by nature (a slot is due once), so its first sight is
 // its run: the agent takes no triggers or first_sight, and gets an implied
 // first_sight of true.
-func (a *Agent) parseSource(fm frontmatter, bad func(string, ...any)) map[string]adapter.Type {
+func (a *Agent) parseSource(fm frontmatter, adapters Adapters, bad func(string, ...any)) map[string]adapter.Type {
 	w := fm.Source
 	opts, err := plainData(w.Options)
 	if err != nil {
@@ -499,27 +522,30 @@ func (a *Agent) parseSource(fm frontmatter, bad func(string, ...any)) map[string
 	if w.Every != nil {
 		every = w.Every.D()
 	}
-	a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection), Kind: core.SubjectKind(w.Kind),
+	a.Source = &Source{Connection: w.Connection, Kind: core.SubjectKind(w.Kind),
 		Every: every, IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
-	info := builtinSource(opts)
-	if info != nil {
+	if b := builtinSource(opts); b != "" {
 		if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
-			bad("source.%s takes no connection, kind, ignore_checks, or closed_within", info.Name)
+			bad("source.%s takes no connection, kind, ignore_checks, or closed_within", b)
 		}
-		a.Source = &Source{Connection: info.Name, Adapter: info.Name, Kind: info.Kinds[0].Kind, Every: every}
+		a.Source = &Source{Connection: b, Adapter: b, Every: every}
 		if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
-			bad("a %s source runs each subject once, at its first sight; it takes no triggers or first_sight", info.Name)
+			bad("a %s source runs each subject once, at its first sight; it takes no triggers or first_sight", b)
 		}
 		a.Triggers = nil
 		a.FirstSight = policy.Expr{Source: "true"}
 	} else {
-		if adapter.Builtin(a.Source.Adapter) {
+		switch {
+		case engadapter.Builtin(w.Connection):
 			bad("source.connection: %s is built in, not a connection: write source: { %s: ... } with its options", w.Connection, w.Connection)
-		} else if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
-			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
-				strings.Join(adapter.Names(), ", "), w.Connection)
+		case !core.ValidOrigin(w.Connection):
+			bad("source.connection must name a connection, lowercase words joined by -, got %q", w.Connection)
+		case adapters != nil:
+			if a.Source.Adapter = adapters.ForConnection(w.Connection); a.Source.Adapter == "" {
+				bad("source.connection %s is named after no adapter that reported (%s): a connection is named <adapter> or <adapter>-<suffix>",
+					w.Connection, strings.Join(adapters.Names(), ", "))
+			}
 		}
-		info, _ = adapter.Lookup(a.Source.Adapter)
 		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
 			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
 		}
@@ -530,8 +556,20 @@ func (a *Agent) parseSource(fm frontmatter, bad func(string, ...any)) map[string
 	if every < 10*time.Second {
 		bad("source.every must be at least 10s")
 	}
-	if info == nil {
+	if adapters == nil {
+		a.Source.Options = opts
 		return nil
+	}
+	if a.Source.Adapter == "" {
+		return nil
+	}
+	info, err := adapters.Adapter(a.Source.Adapter)
+	if err != nil {
+		bad("source: %w", err)
+		return nil
+	}
+	if a.Source.Kind == "" && engadapter.Builtin(a.Source.Adapter) && len(info.Kinds) > 0 {
+		a.Source.Kind = info.Kinds[0].Kind
 	}
 	schema, ok := info.Kind(a.Source.Kind)
 	if !ok {
@@ -563,13 +601,13 @@ func (a *Agent) parseSource(fm frontmatter, bad func(string, ...any)) map[string
 }
 
 // builtinSource is the built-in source an option names, if any.
-func builtinSource(opts map[string]any) *adapter.Info {
+func builtinSource(opts map[string]any) string {
 	for _, k := range slices.Sorted(maps.Keys(opts)) {
-		if info, ok := adapter.Lookup(k); ok && info.Builtin && len(info.Kinds) > 0 {
-			return info
+		if engadapter.Builtin(k) {
+			return k
 		}
 	}
-	return nil
+	return ""
 }
 
 // plainData is v as plain JSON data (YAML's ints become float64, as on the
@@ -602,8 +640,8 @@ func errParts(err error) []error {
 func (a *Agent) CheckGrant(granted func(action string) bool) error {
 	var e []error
 	for _, state := range a.EndStates() {
-		if do := a.Ends[state].Do; do != "" && !granted(EndActions()[do].Grant) {
-			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, do, EndActions()[do].Grant))
+		if end := a.Ends[state]; end.Do != "" && !granted(end.Action.Grant) {
+			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, end.Do, end.Action.Grant))
 		}
 	}
 	return errors.Join(e...)

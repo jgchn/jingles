@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -180,13 +179,6 @@ func Register(info Info) {
 	registry[info.Name] = &info
 }
 
-// Builtin reports whether name is a built-in adapter, and so an origin no
-// config.yaml connection defines.
-func Builtin(name string) bool {
-	info, ok := Lookup(name)
-	return ok && info.Builtin
-}
-
 // Lookup returns the adapter named name.
 func Lookup(name string) (*Info, bool) {
 	mu.RLock()
@@ -210,18 +202,4 @@ func (info *Info) Kind(kind core.SubjectKind) (KindSchema, bool) {
 		}
 	}
 	return KindSchema{}, false
-}
-
-// ForConnection is the adapter a connection's name implies: a connection is named
-// after its adapter, alone or with a -suffix (github, github-jgchn), so agent
-// files find a source's adapter without config.yaml. "" when none matches; the
-// longest adapter name wins.
-func ForConnection(conn string) string {
-	best := ""
-	for _, name := range Names() {
-		if (conn == name || strings.HasPrefix(conn, name+"-")) && len(name) > len(best) {
-			best = name
-		}
-	}
-	return best
 }

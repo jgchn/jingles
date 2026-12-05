@@ -67,6 +67,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.Schemas = testSchemas
 	t.Cleanup(func() { st.Close() })
 	cfg, err := config.Parse([]byte(cfgYAML))
 	if err != nil {
@@ -74,7 +75,7 @@ func newEnv(t *testing.T) *env {
 	}
 	set, err := agentfile.Load(map[string]string{
 		agentfile.ClaudeMD: "Shared.", agentfile.ClusterPrompt: "Cluster.", "consent.md": "Did they consent?\n",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,6 +72,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Schemas = testSchemas
 	defer s.Close()
 	pr1 := ghKey(core.KindPR, "o/r#1")
 	issue2 := ghKey(core.KindIssue, "o/r#2")

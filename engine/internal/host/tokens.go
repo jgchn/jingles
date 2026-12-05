@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"crypto/subtle"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -19,6 +20,19 @@ type Tokens struct {
 	// Connections are those that may call: config.yaml's and the built-ins
 	// (config.Config.Origins).
 	Connections func() []string
+}
+
+// Token is connection conn's token, as mounted.
+func (t Tokens) Token(conn string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(t.Dir, conn, TokenFile))
+	if err != nil {
+		return "", fmt.Errorf("connection %s's adapter token: %w", conn, err)
+	}
+	tok := string(bytes.TrimSpace(b))
+	if tok == "" {
+		return "", fmt.Errorf("connection %s's adapter token is empty", conn)
+	}
+	return tok, nil
 }
 
 // Lookup is the connection whose token is token; one without a token mounted

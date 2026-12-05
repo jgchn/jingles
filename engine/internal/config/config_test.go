@@ -15,7 +15,7 @@ import (
 
 func mustParse(t *testing.T, b []byte) *Config {
 	t.Helper()
-	cfg, err := Parse(b)
+	cfg, err := parseChecked(t, b)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestInvalidConfigs(t *testing.T) {
 		if tt.scope != "" {
 			y = strings.Replace(y, "scopes:\n", "scopes:\n      "+tt.scope+"\n", 1)
 		}
-		_, err := Parse([]byte(y + tt.extra))
+		_, err := parseChecked(t, []byte(y+tt.extra))
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
 		}
@@ -131,7 +131,7 @@ func TestInvalidConfigs(t *testing.T) {
 }
 
 func TestAllErrorsReported(t *testing.T) {
-	_, err := Parse([]byte(minimal + "agents: { a: { fake: { act: [pr.nope, pr.read] } } }\n"))
+	_, err := parseChecked(t, []byte(minimal+"agents: { a: { fake: { act: [pr.nope, pr.read] } } }\n"))
 	if err == nil || !strings.Contains(err.Error(), "pr.nope") || !strings.Contains(err.Error(), "is a read action") {
 		t.Errorf("want both errors, got %v", err)
 	}
@@ -273,7 +273,7 @@ func TestConnections(t *testing.T) {
 		{name: "subjects on another kind", agent: agent{"pr-reviewer", "fake", adaptertest.KindNote}, want: "subject has no field requested_ever"},
 		{name: "source on an undefined connection", agent: agent{"pr-reviewer", "fake-other", adaptertest.KindItem}, want: "fake-other is not in config.yaml's connections"},
 		{name: "grant on an undefined connection", old: "  digest:\n", new: "  digest:\n    gitlab: { read: [pr.read] }\n", want: "agents.digest.gitlab: no connection gitlab"},
-		{name: "unknown adapter", old: "adapter: fake\n    secrets: { write: jingles-fake-jgchn }", new: "adapter: gitlab\n    secrets: { write: jingles-fake-jgchn }", want: `unknown adapter "gitlab"`},
+		{name: "unknown adapter", old: "adapter: fake\n    secrets: { write: jingles-fake-jgchn }", new: "adapter: gitlab\n    secrets: { write: jingles-fake-jgchn }", want: "a connection of adapter gitlab is named gitlab"},
 		{name: "connection not an origin", old: "  fake-jgchn:\n", new: "  fake_jgchn:\n", want: "connections.fake_jgchn: connection names"},
 		{name: "connection not named after its adapter", old: "  fake-jgchn:\n", new: "  jgchn:\n", want: "named fake or fake-<suffix>"},
 		{name: "a read off the subject's connection without a target", agent: digest,
@@ -292,7 +292,7 @@ func TestConnections(t *testing.T) {
 			}
 			y = strings.Replace(y, tt.old, tt.new, 1)
 		}
-		cfg, err := Parse([]byte(y))
+		cfg, err := parseChecked(t, []byte(y))
 		if err == nil && tt.agent.name != "" {
 			adp := ""
 			if tt.agent.conn != "" {

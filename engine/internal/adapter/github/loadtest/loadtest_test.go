@@ -8,12 +8,13 @@ import (
 
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 func parse(t *testing.T, b []byte) *config.Config {
 	t.Helper()
-	cfg, err := config.Parse(b)
+	cfg, err := localtest.Parse(t, b)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

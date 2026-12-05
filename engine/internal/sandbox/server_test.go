@@ -66,7 +66,7 @@ ends:
   READY: {}
 ---
 body
-`})
+`}, nil)
 	if err != nil || set.Agents["pr-reviewer"] == nil {
 		t.Fatalf("set: %v, %v", err, set.Problems)
 	}

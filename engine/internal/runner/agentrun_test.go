@@ -71,7 +71,7 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 	writeFile(t, token, "run-test")
 	os.Chmod(token, 0o400)
 	runDir := filepath.Join(m.data, "runs", "5")
-	a, err := agentfile.Parse("pr-test.md", text)
+	a, err := agentfile.Parse("pr-test.md", text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

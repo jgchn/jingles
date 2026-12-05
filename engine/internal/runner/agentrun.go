@@ -157,7 +157,7 @@ func (r *AgentRun) Run(ctx context.Context) core.RunResult {
 }
 
 func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
-	set, err := agentfile.LoadDir(r.AgentsDir)
+	set, err := agentfile.LoadDir(r.AgentsDir, nil)
 	if err != nil {
 		return core.RunResult{}, fmt.Errorf("agents %s: %w", r.AgentsDir, err)
 	}

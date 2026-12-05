@@ -310,7 +310,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	set, err := agentfile.Load(agentFiles)
+	set, err := agentfile.Load(agentFiles, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}

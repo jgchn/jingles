@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	adapterserve "github.com/jgchn/jingles/adapterkit/serve"
 )
@@ -32,20 +33,25 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// setup writes a config.yaml on free ports and a fake GitHub that has nothing.
+// setup writes a config.yaml on free ports and a fake GitHub that has nothing,
+// for a controller that runs its compiled-in adapters.
 func setup(t *testing.T, health, hostAPI int) options {
+	t.Helper()
+	return setupWith(t, health, hostAPI, "github: { adapter: github, repos: [inference-sim/inference-sim] }", "http://unused/{connection}")
+}
+
+// setupWith is setup with config.yaml's connections and cluster.adapter_url.
+func setupWith(t *testing.T, health, hostAPI int, connections, adapterURL string) options {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`
 owner: jgchn
 connections:
-  github:
-    adapter: github
-    repos: [inference-sim/inference-sim]
+  %s
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
-cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d, host_api_port: %d }
-`, dir, health, freePort(t), freePort(t), hostAPI)
+cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d, host_api_port: %d, adapter_url: %q }
+`, connections, dir, health, freePort(t), freePort(t), hostAPI, adapterURL)
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -56,8 +62,8 @@ cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: 
 	}))
 	t.Cleanup(gh.Close)
 	return options{configPath: path, kube: fake.NewClientset(), tokensDir: filepath.Join(dir, "tokens"),
-		connection: func(c *adapter.Connection) { c.Settings["api_url"] = gh.URL },
-		log:        slog.New(slog.NewTextHandler(io.Discard, nil))}
+		connection: func(c *adapter.Connection) { c.Settings["api_url"] = gh.URL }, local: true,
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 func TestServesHealthAndStopsOnCancel(t *testing.T) {
@@ -148,4 +154,35 @@ func TestServesTheHostAPIByToken(t *testing.T) {
 			t.Errorf("token %q: %v", tok, err)
 		}
 	}
+}
+
+// With remote adapters, the controller reaches each connection's adapter at
+// cluster.adapter_url with the token mounted for it, checks the connection, and
+// connects it: its Upkeep reconciles before any run on it.
+func TestReachesRemoteAdapters(t *testing.T) {
+	things := adaptertest.NewThings()
+	srv := httptest.NewServer(http.StripPrefix("/full", adapterserve.Handler(adapterserve.Config{
+		Info: adaptertest.FullInfo(things), Token: "full-token", Connection: adaptertest.FullName,
+	})))
+	defer srv.Close()
+	o := setupWith(t, freePort(t), freePort(t), "full: { adapter: full }", srv.URL+"/{connection}")
+	o.local = false
+	dir := filepath.Join(o.tokensDir, adaptertest.FullName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("full-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, o) }()
+	defer func() { cancel(); <-done }()
+	for range 500 {
+		if _, reconciled := things.Upkeep(); reconciled > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the remote adapter's connection was never connected")
 }

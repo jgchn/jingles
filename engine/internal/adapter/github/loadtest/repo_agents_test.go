@@ -15,7 +15,7 @@ const repoAgentsDir = "../../../../../config/agents"
 // it, its CEL checked against its source kind's schema, and the script agents as
 // they run.
 func TestRepoAgentsLoad(t *testing.T) {
-	s, err := agentfile.LoadDir(repoAgentsDir)
+	s, err := agentfile.LoadDir(repoAgentsDir, testAdapters())
 	if err != nil {
 		t.Fatalf("LoadDir: %v", err)
 	}

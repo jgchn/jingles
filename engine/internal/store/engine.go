@@ -99,6 +99,48 @@ func (s *Store) MarkEndApplied(ctx context.Context, id int64) error {
 	return err
 }
 
+// endActionsMigration is migration 13 (subjectkeys.go appends it, after
+// records): the end state of a run whose end action waits for its
+// connection's adapter, "" when none does.
+const endActionsMigration = `ALTER TABLE runs ADD COLUMN end_action_due TEXT NOT NULL DEFAULT '';`
+
+// SetEndActionDue records that the end action of the run's end state waits
+// for its connection's adapter; "" records that it no longer does.
+func (s *Store) SetEndActionDue(ctx context.Context, id int64, state string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE runs SET end_action_due = ? WHERE id = ?", state, id)
+	return err
+}
+
+// EndActionsDue are the runs whose end action waits, oldest first, each with
+// the end state it is of.
+func (s *Store) EndActionsDue(ctx context.Context) ([]*core.Run, []string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, end_action_due FROM runs WHERE end_action_due != '' ORDER BY id")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	var states []string
+	for rows.Next() {
+		var id int64
+		var state string
+		if err := rows.Scan(&id, &state); err != nil {
+			return nil, nil, err
+		}
+		ids, states = append(ids, id), append(states, state)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	runs := make([]*core.Run, len(ids))
+	for i, id := range ids {
+		if runs[i], err = s.GetRun(ctx, id); err != nil {
+			return nil, nil, err
+		}
+	}
+	return runs, states, nil
+}
+
 // EndsToApply are the succeeded runs whose end was not carried out, oldest first.
 func (s *Store) EndsToApply(ctx context.Context) ([]*core.Run, error) {
 	return s.queryRuns(ctx, "SELECT "+runCols+" FROM runs WHERE status = ? AND end_applied = 0 ORDER BY id",
@@ -198,7 +240,7 @@ func (s *Store) OpenSnapshots(ctx context.Context, origin string, kind core.Subj
 		if err := rows.Scan(&js); err != nil {
 			return nil, err
 		}
-		snap, err := decodeSnapshot(js)
+		snap, err := s.decodeSnapshot(js)
 		if err != nil {
 			return nil, err
 		}

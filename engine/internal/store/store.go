@@ -15,12 +15,16 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Store is an open database.
 type Store struct {
 	db *sql.DB
+	// Schemas give the schema of a stored snapshot's kind, from its origin's
+	// adapter (engadapter.Registry.Schema), to read it with; nil reads none.
+	Schemas func(key core.SubjectKey) (adapter.KindSchema, error)
 }
 
 // Open opens (creating if needed) the database at path and applies migrations.
@@ -240,7 +244,7 @@ func (s *Store) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snaps
 	if err != nil {
 		return nil, notFound(err)
 	}
-	return decodeSnapshot(js)
+	return s.decodeSnapshot(js)
 }
 
 // AgentSubject is one agent's state on one subject.
@@ -275,7 +279,7 @@ func (s *Store) GetAgentSubject(ctx context.Context, agent string, key core.Subj
 	if err != nil {
 		return nil, notFound(err)
 	}
-	if a.Snapshot, err = decodeSnapshot(js); err != nil {
+	if a.Snapshot, err = s.decodeSnapshot(js); err != nil {
 		return nil, err
 	}
 	a.FirstSeen, a.HoldSince, a.UpdatedAt = fromTS(first), fromTS(holdSince), fromTS(updated)

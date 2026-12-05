@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
@@ -75,7 +75,12 @@ func configure(o options, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	set, err := agentfile.LoadDir(o.agents)
+	cfg, reg, done, err := checkAdapters(context.Background(), cfg)
+	defer done()
+	if err != nil {
+		return err
+	}
+	set, err := agentfile.LoadDir(o.agents, reg)
 	if err != nil {
 		return fmt.Errorf("%s: %w", o.agents, err)
 	}

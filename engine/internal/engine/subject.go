@@ -10,6 +10,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -52,7 +53,7 @@ func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.
 // a no. A built-in source (the schedule) has no grant entry: the agent's grant
 // covers its own subjects there.
 func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn string, subject map[string]any) bool {
-	if adapter.Builtin(conn) {
+	if engadapter.Builtin(conn) {
 		return cfg.Agents[agent] != nil
 	}
 	g := cfg.Grant(agent, conn)

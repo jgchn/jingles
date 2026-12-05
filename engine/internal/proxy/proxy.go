@@ -18,12 +18,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -197,7 +197,7 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 		// Not quoted: it is the agent's value, not a name config.yaml could have.
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves /<connection>/..., and the path names no connection"})
 		return
-	case c.cfg.Connections[conn] == nil && !builtinAPI(conn):
+	case c.cfg.Connections[conn] == nil && !engadapter.Builtin(conn):
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves no connection " + conn})
 		return
 	}
@@ -208,7 +208,13 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 	api, err := p.d.API(ctx, conn)
 	if err != nil {
 		p.d.Log.Error("api-proxy: opening a connection", "conn", conn, "err", err)
-		p.refuse(ctx, w, c, &refusal{status: http.StatusBadGateway, reason: fmt.Sprintf("connection %s is not available", conn)})
+		// An adapter that is down, or a connection that is off, is back later:
+		// the agent may try again.
+		status := http.StatusBadGateway
+		if engadapter.Unavailable(err) {
+			status = http.StatusServiceUnavailable
+		}
+		p.refuse(ctx, w, c, &refusal{status: status, reason: fmt.Sprintf("connection %s is not available", conn)})
 		return
 	}
 	var raw string
@@ -244,13 +250,6 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
-}
-
-// builtinAPI reports whether conn is a built-in adapter that takes calls (the
-// jingles API): it has no connection in config.yaml, and the grant alone admits.
-func builtinAPI(conn string) bool {
-	info, ok := adapter.Lookup(conn)
-	return ok && info.Builtin && slices.Contains(info.Capabilities, adapter.CapAPI)
 }
 
 // call is one request's state as it goes through the proxy, and its audit entry.

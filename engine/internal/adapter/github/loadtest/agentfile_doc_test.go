@@ -22,7 +22,7 @@ func docReviewer(t *testing.T) string {
 }
 
 func TestDesignDocReviewer(t *testing.T) {
-	a, err := agentfile.Parse("pr-reviewer.md", docReviewer(t))
+	a, err := agentfile.Parse("pr-reviewer.md", docReviewer(t), testAdapters())
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

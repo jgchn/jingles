@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -83,6 +84,11 @@ func TestRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := config.Parse(b)
+	if err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
+	cfg, _, done, err := checkAdapters(context.Background(), cfg)
+	defer done()
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}

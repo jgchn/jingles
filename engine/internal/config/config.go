@@ -30,6 +30,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/policy"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Paths and environment variables.
@@ -79,6 +80,9 @@ type Config struct {
 	// connValues is values as seen from each connection: its repos and settings
 	// added at the top, so config.review.approve keeps reading as before.
 	connValues map[string]map[string]any
+	// checks is what its adapters said of it (Checked); nil before.
+	checks *checks
+	kinds  map[string][]adapter.KindSchema // each origin's, as its adapter reported them
 }
 
 // Connection is one configured use of an adapter: its Secrets, repos, settings,
@@ -90,12 +94,12 @@ type Connection struct {
 	Secrets map[string]string `yaml:"secrets"`
 	Repos   []string          `yaml:"repos"`
 	// Settings are the adapter's, which only it reads: as written, and once
-	// config.yaml loads, as its Info.Settings returned them (with defaults).
+	// its adapter checked them (Checked), as it returned them (with defaults).
 	Settings map[string]any `yaml:"settings"`
 	// Actions and Scopes are as written, for the adapter to parse.
 	Actions Definitions `yaml:"actions"`
 	Scopes  Definitions `yaml:"scopes"`
-	// Vocabulary is what the adapter's Info.Actions returned for them at load.
+	// Vocabulary is what the adapter's check returned for them (Checked).
 	Vocabulary adapter.Vocabulary `yaml:"-"`
 }
 
@@ -204,21 +208,24 @@ type Resources struct {
 
 // Cluster is deployment wiring shared by the controller, its Jobs, and deploy/.
 type Cluster struct {
-	PVC                   string    `yaml:"pvc"`
-	DataDir               string    `yaml:"data_dir"`
-	AgentServiceAccount   string    `yaml:"agent_service_account"`
-	ControllerInternalURL string    `yaml:"controller_internal_url"`
-	HealthPort            int       `yaml:"health_port"`
-	SandboxAPIPort        int       `yaml:"sandbox_api_port"`
-	APIProxyPort          int       `yaml:"api_proxy_port"`
-	HostAPIPort           int       `yaml:"host_api_port"` // adapters' calls back to the controller
-	JobTTL                Duration  `yaml:"job_ttl"`
-	ConfigMap             string    `yaml:"config_map"`   // jingles-config, mounted at /etc/jingles
-	AgentsLabel           string    `yaml:"agents_label"` // marks the agents ConfigMaps
-	AgentsKept            int       `yaml:"agents_kept"`  // newest agents ConfigMaps kept besides pinned ones
-	AgentResources        Resources `yaml:"agent_resources"`
-	SandboxResources      Resources `yaml:"sandbox_resources"`
-	SandboxWorktreeSize   string    `yaml:"sandbox_worktree_size"`
+	PVC                   string `yaml:"pvc"`
+	DataDir               string `yaml:"data_dir"`
+	AgentServiceAccount   string `yaml:"agent_service_account"`
+	ControllerInternalURL string `yaml:"controller_internal_url"`
+	HealthPort            int    `yaml:"health_port"`
+	SandboxAPIPort        int    `yaml:"sandbox_api_port"`
+	APIProxyPort          int    `yaml:"api_proxy_port"`
+	HostAPIPort           int    `yaml:"host_api_port"` // adapters' calls back to the controller
+	// AdapterURL is where each connection's adapter is reached, with
+	// {connection} for the connection's name.
+	AdapterURL          string    `yaml:"adapter_url"`
+	JobTTL              Duration  `yaml:"job_ttl"`
+	ConfigMap           string    `yaml:"config_map"`   // jingles-config, mounted at /etc/jingles
+	AgentsLabel         string    `yaml:"agents_label"` // marks the agents ConfigMaps
+	AgentsKept          int       `yaml:"agents_kept"`  // newest agents ConfigMaps kept besides pinned ones
+	AgentResources      Resources `yaml:"agent_resources"`
+	SandboxResources    Resources `yaml:"sandbox_resources"`
+	SandboxWorktreeSize string    `yaml:"sandbox_worktree_size"`
 	// RunCacheSize caps a run's dependency cache on the PVC: a deps Job that
 	// fills more empties it and stops, and the run's tests go without.
 	RunCacheSize string `yaml:"run_cache_size"`
@@ -263,8 +270,9 @@ func defaults() Config {
 			PVC: "jingles-data", DataDir: "/data", AgentServiceAccount: "jingles-agent",
 			ControllerInternalURL: "http://jingles-controller-internal:8081",
 			HealthPort:            8080, SandboxAPIPort: 8081, APIProxyPort: 8082, HostAPIPort: 8083,
-			JobTTL:    Duration(time.Hour),
-			ConfigMap: "jingles-config", AgentsLabel: "jingles.io/agents", AgentsKept: 5,
+			AdapterURL: "http://jingles-adapter-{connection}:8090",
+			JobTTL:     Duration(time.Hour),
+			ConfigMap:  "jingles-config", AgentsLabel: "jingles.io/agents", AgentsKept: 5,
 			AgentResources: Resources{
 				Requests: map[string]string{"cpu": "500m", "memory": "1Gi"},
 				Limits:   map[string]string{"cpu": "2", "memory": "4Gi"},
@@ -321,8 +329,8 @@ func Parse(b []byte) (*Config, error) {
 // Location is the configured time zone.
 func (c *Config) Location() *time.Location { return c.loc }
 
-// Settings is connection conn's settings, as its adapter returned them at load;
-// nil when conn is not configured.
+// Settings is connection conn's settings, as its adapter's check returned
+// them; nil when conn is not configured.
 func (c *Config) Settings(conn string) map[string]any {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Settings
@@ -333,13 +341,25 @@ func (c *Config) Settings(conn string) map[string]any {
 // Origins are what subjects may come from, and what adapters run for: the
 // connections, sorted, then the built-in adapters.
 func (c *Config) Origins() []string {
-	out := slices.Sorted(maps.Keys(c.Connections))
-	for _, name := range adapter.Names() {
-		if adapter.Builtin(name) {
-			out = append(out, name)
-		}
+	return append(slices.Sorted(maps.Keys(c.Connections)), engadapter.Builtins...)
+}
+
+// Adapters are the origins' adapters, by origin: each connection's, and each
+// built-in its own.
+func (c *Config) Adapters() map[string]string {
+	out := map[string]string{}
+	for name, cn := range c.Connections {
+		out[name] = cn.Adapter
+	}
+	for _, name := range engadapter.Builtins {
+		out[name] = name
 	}
 	return out
+}
+
+// AdapterURL is where connection conn's adapter is reached.
+func (c *Config) AdapterURL(conn string) string {
+	return strings.ReplaceAll(c.Cluster.AdapterURL, "{connection}", conn)
 }
 
 // Repos is connection conn's repos.
@@ -354,26 +374,15 @@ func (c *Config) Repos(conn string) []string {
 func (c *Config) Grant(agent, conn string) *Grant { return c.Agents[agent][conn] }
 
 // Actions is connection conn's action vocabulary, or a built-in API's (the
-// jingles API), which has no connection.
+// jingles API), which has no connection, as their adapters' checks returned it.
 func (c *Config) Actions(conn string) map[string]adapter.ActionSpec {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Vocabulary.Actions
 	}
-	return builtinActions(conn)
-}
-
-// builtinActions are the actions a built-in API declares, as a connection of it
-// would hold them; nil for anything else. Its actions take no settings.
-func builtinActions(name string) map[string]adapter.ActionSpec {
-	info, ok := adapter.Lookup(name)
-	if !ok || !info.Builtin || info.Actions == nil {
-		return nil
+	if c.checks != nil {
+		return c.checks.builtins[conn].Actions
 	}
-	v, err := info.Actions(adapter.Definitions{})
-	if err != nil {
-		return nil
-	}
-	return v.Actions
+	return nil
 }
 
 // Scopes is connection conn's scopes.

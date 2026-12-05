@@ -26,6 +26,7 @@ func open(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Schemas = testSchemas
 	t.Cleanup(func() { s.Close() })
 	return s, path
 }
@@ -57,6 +58,7 @@ func TestMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s2.Schemas = testSchemas
 	if v, _ := s2.GetKV(ctx, "k"); v != "v" {
 		t.Errorf("kv after reopen = %q", v)
 	}

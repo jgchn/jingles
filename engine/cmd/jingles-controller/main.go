@@ -8,11 +8,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -22,8 +20,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,7 +30,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/remote"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -59,7 +54,7 @@ func main() {
 	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := serve(ctx, options{log: log}); err != nil {
+	if err := serve(ctx, options{log: log, local: os.Getenv(EnvAdapters) != AdaptersRemote}); err != nil {
 		log.Error("controller stopped", "err", err)
 		os.Exit(1)
 	}
@@ -73,7 +68,10 @@ type options struct {
 	// points GitHub's api_url at a fake).
 	connection func(*adapter.Connection)
 	tokensDir  string // "" means config.AdapterTokensDir
-	log        *slog.Logger
+	// local runs the compiled-in adapters in this process (local.go) instead of
+	// reaching each connection's at cluster.adapter_url.
+	local bool
+	log   *slog.Logger
 }
 
 // serve runs the controller until ctx ends (nil) or a loop or server dies (its
@@ -91,16 +89,20 @@ func serve(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	var current atomic.Pointer[config.Config]
-	current.Store(first)
-	cfg := current.Load
+	// The config runs on is config.yaml checked by its adapters (live, below).
+	var live *config.Live
+	cfg := func() *config.Config { return live.Get() }
 	clock := core.SystemClock{}
 
+	// What the adapters report of themselves; stored snapshots are read with
+	// their schemas.
+	reg := &engadapter.Registry{}
 	st, err := store.Open(ctx, filepath.Join(first.Cluster.DataDir, DBFile))
 	if err != nil {
 		return fmt.Errorf("opening the store: %w", err)
 	}
 	defer st.Close()
+	st.Schemas = reg.Schema
 
 	// Alerts: pings go straight to the sink, through alerts.connection's
 	// Notifier; engine problems at most hourly per kind. conns is set below.
@@ -143,31 +145,63 @@ func serve(ctx context.Context, o options) error {
 	if tokens.Dir == "" {
 		tokens.Dir = config.AdapterTokensDir
 	}
-	conns = &engadapter.Connections{
-		Connection: func(name string) (string, adapter.Connection, error) {
-			adp, c, ok := cfg().AdapterConnection(name)
-			if !ok {
-				return "", c, fmt.Errorf("no connection %q in config.yaml", name)
-			}
-			var err error
-			if c.Secrets, err = connectionSecrets(config.ConnectionSecretsDir, cfg(), name); err != nil {
-				return "", c, err
-			}
-			c = hosts.Connection(c)
-			if o.connection != nil {
-				o.connection(&c)
-			}
-			return adp, c, nil
-		},
-		// Built-ins have no config.yaml connection; they open with their Host only.
-		Host: func(name string) adapter.Host { return hosts.For(name) },
+	// Each connection's adapter is reached at cluster.adapter_url with its token,
+	// the one it calls the host API with.
+	client := func(name, _ string) (*remote.Client, error) {
+		token, err := tokens.Token(name)
+		if err != nil {
+			return nil, err
+		}
+		return &remote.Client{URL: cfg().AdapterURL(name), Token: token, Calls: calls, Log: log}, nil
 	}
+	if o.local {
+		local := localAdapters(cfg, hosts, calls)
+		defer local.Close()
+		client = local.Client
+	}
+	conns = &engadapter.Connections{
+		Registry: reg, Client: client,
+		Adapters: func() map[string]string { return cfg().Adapters() },
+		Connection: func(name string) (adapter.Connection, error) {
+			c := cfg()
+			if err := c.Off(name); err != nil {
+				return adapter.Connection{}, err
+			}
+			// Built-ins have no config.yaml connection; they open with their name.
+			if engadapter.Builtin(name) {
+				return adapter.Connection{Name: name}, nil
+			}
+			_, conn, ok := c.AdapterConnection(name)
+			if !ok {
+				return conn, fmt.Errorf("no connection %q in config.yaml", name)
+			}
+			conn = hosts.Connection(conn)
+			if o.connection != nil {
+				o.connection(&conn)
+			}
+			return conn, nil
+		},
+	}
+	live = config.NewLive(ctx, first, conns, sendAlert)
 
-	sets = k8s.NewAgentSets(kube, ns, first.Cluster.AgentsLabel, func(cm string, err error) {
+	// Agent files are checked against what the adapters report: those that
+	// answer now have, before the first set loads, and the engine checks them
+	// again whenever an adapter reports something new.
+	sets = k8s.NewAgentSets(kube, ns, first.Cluster.AgentsLabel, reg, func(cm string, err error) {
 		sendAlert("config", fmt.Sprintf("agents ConfigMap %s: %v", cm, err))
 	})
+	conns.Discover(ctx)
+	live.Refresh(ctx)
 	if err := sets.Start(ctx); err != nil {
 		return err
+	}
+	checkedGen := reg.Generation()
+	recheck := func(ctx context.Context) {
+		live.Refresh(ctx)
+		if g := reg.Generation(); g != checkedGen {
+			checkedGen = g
+			sets.Recheck()
+		}
 	}
 	launcher := &k8s.Launcher{Client: kube, Namespace: ns, Config: cfg}
 	px := proxy.New(proxy.Deps{
@@ -185,25 +219,23 @@ func serve(ctx context.Context, o options) error {
 		},
 	})
 	eng := engine.New(engine.Deps{
-		Store: st, Sources: conns, Launcher: launcher, Agents: sets, Config: cfg,
+		Store: st, Sources: conns, Registry: reg, Recheck: recheck, Launcher: launcher, Agents: sets, Config: cfg,
 		Gate:           llmClient,
 		ReconcileProxy: px.Reconcile,
 		Alerts:         alerts, Pings: sink, Clock: clock, Log: log,
 	})
-	// Settle what a crash left before api-proxy takes calls or a run starts.
-	if err := eng.Start(ctx); err != nil {
-		return fmt.Errorf("startup reconcile: %w", err)
-	}
-
 	health := http.NewServeMux()
 	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	c := first.Cluster
+	// The host API is last: it serves before the startup reconcile, since
+	// adapters may call it while they settle their work.
 	servers := []*http.Server{
 		{Addr: port(c.HealthPort), Handler: health},
 		{Addr: port(c.APIProxyPort), Handler: px},
 		{Addr: port(c.SandboxAPIPort), Handler: sandbox.New(kube, ns, cfg, st, sets).Handler()},
 		{Addr: port(c.HostAPIPort), Handler: remote.HostHandler(tokens.Lookup, func(conn string) adapter.Host { return hosts.For(conn) })},
 	}
+	hostAPI := len(servers) - 1
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -219,16 +251,28 @@ func serve(ctx context.Context, o options) error {
 		lns = append(lns, ln)
 	}
 	died := make(chan error, len(servers)+2)
-	for i, s := range servers {
+	serveOn := func(i int) {
 		go func() {
-			if err := s.Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
-				died <- fmt.Errorf("server on %s: %w", s.Addr, err)
+			if err := servers[i].Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
+				died <- fmt.Errorf("server on %s: %w", servers[i].Addr, err)
 			}
 		}()
 	}
+	serveOn(hostAPI)
+	// Settle what a crash left before api-proxy takes calls or a run starts.
+	if err := eng.Start(ctx); err != nil {
+		servers[hostAPI].Close()
+		for _, l := range lns[:hostAPI] {
+			l.Close()
+		}
+		return fmt.Errorf("startup reconcile: %w", err)
+	}
+	for i := range hostAPI {
+		serveOn(i)
+	}
 	go func() {
 		watcher.Run(ctx, config.PollInterval, func(c *config.Config) {
-			current.Store(c)
+			live.Set(ctx, c)
 			log.Info("config.yaml reloaded")
 		}, func(err error) { sendAlert("config", err.Error()) })
 		died <- loopEnded(ctx, "config watcher")
@@ -291,47 +335,4 @@ func pinnedSet(sets *k8s.AgentSets) func(string) (*agentfile.Set, error) {
 		}
 		return s, nil
 	}
-}
-
-// connectionSecrets reads connection name's Secrets from their mounts under dir,
-// one directory per role holding the Secret's one key.
-func connectionSecrets(dir string, cfg *config.Config, name string) (map[string][]byte, error) {
-	out := map[string][]byte{}
-	var roles []string
-	if cn := cfg.Connections[name]; cn != nil {
-		roles = slices.Sorted(maps.Keys(cn.Secrets))
-	}
-	for _, role := range roles {
-		v, err := readSecret(filepath.Join(dir, name, role))
-		if err != nil {
-			return nil, fmt.Errorf("connection %s, secret %s: %w", name, role, err)
-		}
-		if v != nil {
-			out[role] = v
-		}
-	}
-	return out, nil
-}
-
-// readSecret is the one key of a mounted Secret, nil when it is not mounted.
-// Kubernetes adds dot entries (..data) beside the keys, which are skipped.
-func readSecret(dir string) ([]byte, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var keys []string
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), ".") {
-			keys = append(keys, e.Name())
-		}
-	}
-	if len(keys) != 1 {
-		return nil, fmt.Errorf("want one key in %s, found %d", dir, len(keys))
-	}
-	v, err := os.ReadFile(filepath.Join(dir, keys[0]))
-	return bytes.TrimSpace(v), err
 }

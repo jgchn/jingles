@@ -37,10 +37,12 @@ type Set struct {
 // ConfigMap keys; data keys cannot hold a "/", so a set is flat.
 var fileNameRE = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 
-// Load validates a set from a ConfigMap's data. The error is for problems with
-// the set as a whole (a missing shared file, an import in shared text), which
-// keep the last good set current; per-agent problems only disable that agent.
-func Load(files map[string]string) (*Set, error) {
+// Load validates a set from a ConfigMap's data, each agent against adapters
+// (Parse). The error is for problems with the set as a whole (a missing shared
+// file, an import in shared text), which keep the last good set current;
+// per-agent problems, such as a source whose adapter has not reported, only
+// disable that agent.
+func Load(files map[string]string, adapters Adapters) (*Set, error) {
 	s := &Set{Agents: map[string]*Agent{}, Files: files}
 	var setErrs []error
 	for _, name := range []string{ClaudeMD, ClusterPrompt} {
@@ -59,7 +61,7 @@ func Load(files map[string]string) (*Set, error) {
 		if !strings.HasSuffix(file, ".md") {
 			continue // code files (run:) are not prompts
 		}
-		a, err := Parse(file, text)
+		a, err := Parse(file, text, adapters)
 		if errors.Is(err, ErrNoFrontmatter) {
 			// Criteria are shared text: one with an import fails the set.
 			if err := checkImports(text); err != nil {
@@ -147,9 +149,9 @@ func (s *Set) Criteria(file string) (string, bool) {
 }
 
 // LoadDir loads a set from a directory, such as a mounted agents ConfigMap or
-// config/agents/ in a checkout. Dotfiles are skipped: the kubelet's ..data link
-// and timestamped directories live beside the files.
-func LoadDir(dir string) (*Set, error) {
+// config/agents/ in a checkout, as Load does. Dotfiles are skipped: the
+// kubelet's ..data link and timestamped directories live beside the files.
+func LoadDir(dir string, adapters Adapters) (*Set, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -173,7 +175,7 @@ func LoadDir(dir string) (*Set, error) {
 		}
 		files[ent.Name()] = string(b)
 	}
-	return Load(files)
+	return Load(files, adapters)
 }
 
 func name(a *Agent) string {

@@ -37,6 +37,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/push"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/wire"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
@@ -140,6 +141,7 @@ type world struct {
 	gh      *fakeGitHub
 	st      *store.Store
 	cfg     *config.Config
+	ads     *localtest.Adapters // the connections, which check cfg
 	set     *agentfile.Set
 	eng     *engine.Engine
 	l       *launcher
@@ -182,11 +184,6 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w.cfg = cfg
-	set, err := agentfile.LoadDir(agentsDir)
-	if err != nil || len(set.Problems) > 0 {
-		t.Fatalf("agents: %v %v", err, set.Problems)
-	}
-	w.set = set
 
 	st, err := store.Open(w.ctx, filepath.Join(w.dataDir, "jingles.db"))
 	if err != nil {
@@ -195,7 +192,7 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(func() { st.Close() })
 	w.st = st
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	conf := func() *config.Config { return w.cfg }
+	conf := func() *config.Config { return w.ads.Config() }
 
 	gh, err := ghclient.New(ghclient.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
 		Tokens: ghclient.Tokens{Write: "write-token", Read: "read-token"},
@@ -218,14 +215,11 @@ func newWorld(t *testing.T) *world {
 	pusher := func(c adapter.Connection) *push.Pusher {
 		return &push.Pusher{Host: c.Host, GitHub: gh, Mirrors: mirrors, RunsDir: c.RunsDir, Token: "write-token", BranchPattern: wire.IssueBranch}
 	}
-	conns := &engadapter.Connections{
-		Connection: func(name string) (string, adapter.Connection, error) {
-			adp, c, _ := w.cfg.AdapterConnection(name)
-			return adp, hosts.Connection(c), nil
-		},
-		Host: func(name string) adapter.Host { return hosts.For(name) },
-		// The connection works through the test's client, which has the fake's
-		// tokens, and shares it with its API as jingles-controller does.
+	// Each connection's adapter runs as its pod would. It works through the
+	// test's client, which has the fake's tokens, and shares it with its API
+	// as the adapter does.
+	w.ads = localtest.New(t, func() *config.Config { return w.cfg }, &engadapter.Local{
+		Host: func(conn string) adapter.Host { return hosts.For(conn) },
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
 			if c.Name == "slack-digest" {
 				c.Secrets = map[string][]byte{"digest": []byte(slack.WebhookPrefix + "services/test")}
@@ -250,7 +244,14 @@ func newWorld(t *testing.T) *world {
 				Reviews: rd, Pusher: pusher(c), Mirrors: mirrors, Clock: w.clock, Log: log,
 			})
 		},
+	}, hosts.Connection)
+	st.Schemas = w.ads.Registry.Schema
+	set, err := agentfile.LoadDir(agentsDir, w.ads.Registry)
+	if err != nil || len(set.Problems) > 0 {
+		t.Fatalf("agents: %v %v", err, set.Problems)
 	}
+	w.set = set
+	conns := w.ads.Conns
 	sink := &alert.Sink{Config: conf, Notifier: conns.Notifier, Log: log}
 	px := proxy.New(proxy.Deps{
 		Store: st, Config: conf, AgentSets: agentSets, Clock: w.clock, Log: log,
@@ -259,7 +260,8 @@ func newWorld(t *testing.T) *world {
 			if err != nil {
 				return nil, err
 			}
-			return h.(adapter.API), nil
+			api, _ := adapter.As[adapter.API](h)
+			return api, nil
 		},
 	})
 	proxySrv := httptest.NewServer(px)
@@ -268,8 +270,8 @@ func newWorld(t *testing.T) *world {
 	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
 	w.eng = engine.New(engine.Deps{
 		Store: st, Launcher: w.l, Agents: sets{w}, Config: conf,
-		Sources: conns,
-		Gate:    fakeLLM{}, ReconcileProxy: px.Reconcile,
+		Sources: conns, Registry: w.ads.Registry,
+		Gate: fakeLLM{}, ReconcileProxy: px.Reconcile,
 		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
 	})
 	if err := w.eng.Start(w.ctx); err != nil {
@@ -465,7 +467,7 @@ func (w *world) audit(n int, agent string) []string {
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		read := w.cfg.Actions("github")[e.Action].Read || e.Action == proxy.ActionStateRead
+		read := w.ads.Config().Actions("github")[e.Action].Read || e.Action == proxy.ActionStateRead
 		if !read || e.Outcome == core.AuditRefused {
 			out = append(out, e.Action+"/"+string(e.Outcome))
 		}

@@ -13,7 +13,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 )
 
 // The scripts read their settings from the context the engine writes, and see the
@@ -23,7 +23,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		t.Skip("python3 is not installed")
 	}
 	const repo = "inference-sim/inference-sim"
-	cfg, err := config.Parse([]byte("owner: jgchn\nconnections: { github: { adapter: github, repos: [" + repo + "] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
+	cfg, err := localtest.Parse(t, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

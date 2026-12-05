@@ -13,7 +13,7 @@ var llmAgents = []string{"pr-reviewer", "pr-fixer", "issue-reviewer", "issue-imp
 // The shipped agent set loads, and the four LLM agents in it are valid, granted,
 // and keep the shape their callers rely on.
 func TestShippedAgents(t *testing.T) {
-	set, err := agentfile.LoadDir(agentsDir)
+	set, err := agentfile.LoadDir(agentsDir, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestShippedAgents(t *testing.T) {
 
 // No shipped text has an em dash, or an en dash or double hyphen standing in for one.
 func TestShippedTextHasNoDashes(t *testing.T) {
-	set, err := agentfile.LoadDir(agentsDir)
+	set, err := agentfile.LoadDir(agentsDir, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
