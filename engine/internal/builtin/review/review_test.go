@@ -38,6 +38,46 @@ func TestAutoPostsTheReviewAsSent(t *testing.T) {
 	}
 }
 
+// Found on the cluster: after a switch to auto, the reviewer's next review hit
+// the pending review its manual-mode run left, and GitHub refused it with 422.
+func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
+	t.Run("an agent's pending review is replaced", func(t *testing.T) {
+		e := newEnv(t)
+		e.deliver(t, config.ModeManual, "", "First look.")
+		old := e.drafts(t)[0]
+		resp, _, err := e.deliver(t, config.ModeAuto, "COMMENT", "Second look.")
+		if err != nil || resp.Status != http.StatusOK {
+			t.Fatalf("Deliver = %+v, %v", resp, err)
+		}
+		if e.hub.called("DELETE /repos/"+repo+"/pulls/7/reviews/") != 1 || len(e.hub.pending()) != 0 {
+			t.Errorf("calls %v, pending %v", e.hub.calls, e.hub.pending())
+		}
+		if got := e.draft(t, old.ID); got.Status != store.DraftSuperseded {
+			t.Errorf("old draft = %s", got.Status)
+		}
+		if d := e.drafts(t)[1]; d.Status != store.DraftPosted {
+			t.Errorf("new draft = %s", d.Status)
+		}
+	})
+	t.Run("my own pending review is waited behind", func(t *testing.T) {
+		e := newEnv(t)
+		mine := e.hub.add(owner, "My notes so far.", "PENDING")
+		resp, _, err := e.deliver(t, config.ModeAuto, "COMMENT", "Body.")
+		if err != nil || resp.Status != http.StatusAccepted {
+			t.Fatalf("Deliver = %+v, %v", resp, err)
+		}
+		d := e.drafts(t)[0]
+		if d.Status != store.DraftWaiting || e.hub.called("DELETE") != 0 {
+			t.Fatalf("draft = %s, calls %v", d.Status, e.hub.calls)
+		}
+		mine.State = "COMMENTED" // I submit mine; the next cycle posts the review
+		e.tick(t)
+		if got := e.draft(t, d.ID); got.Status != store.DraftPosted || mine.Body != "My notes so far." {
+			t.Errorf("after I submitted mine: %+v", got)
+		}
+	})
+}
+
 func TestManualCreatesMyPendingReview(t *testing.T) {
 	e := newEnv(t)
 	resp, m, err := e.deliver(t, config.ModeManual, "COMMENT", "Body.", comment("a.go", 3, "Off by one."))

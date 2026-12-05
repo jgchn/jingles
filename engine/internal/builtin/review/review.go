@@ -16,6 +16,7 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,12 @@ func (d *Delivery) Deliver(ctx context.Context, del proxy.Delivery) (*core.Respo
 	if err := d.Store.CreateReviewDraft(ctx, dr); err != nil {
 		return nil, fmt.Errorf("cannot record the review: %w", err)
 	}
+	return d.send(ctx, dr)
+}
+
+// send puts dr up in its mode: a submitted review in auto, my pending review in
+// manual. dr is sending.
+func (d *Delivery) send(ctx context.Context, dr *store.ReviewDraft) (*core.Response, error) {
 	if dr.Mode == string(config.ModeManual) {
 		return d.publish(ctx, dr)
 	}
@@ -177,7 +184,7 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 	if !d.move(ctx, dr, store.DraftSending, "") {
 		return nil // api-proxy or another tick has it
 	}
-	_, err = d.publish(ctx, dr)
+	_, err = d.send(ctx, dr)
 	var re *proxy.RefusalError
 	if errors.As(err, &re) {
 		return nil // rejected, and alerted already
@@ -235,9 +242,17 @@ func (d *Delivery) newDraft(del proxy.Delivery) (*store.ReviewDraft, error) {
 	}, nil
 }
 
-// post sends an auto-mode review as a submitted review.
+// post sends an auto-mode review as a submitted review. GitHub refuses any new
+// review while I have one pending (an agent's left from manual mode, or mine), so
+// on that refusal the one-pending-review rules apply and it tries once more.
 func (d *Delivery) post(ctx context.Context, dr *store.ReviewDraft) (*core.Response, error) {
 	resp, err := d.create(ctx, dr)
+	if err == nil && onePendingRefusal(resp) {
+		if resp, done, err := d.makeRoom(ctx, dr); done || err != nil {
+			return resp, err
+		}
+		resp, err = d.create(ctx, dr)
+	}
 	if err != nil || resp.Status >= 500 {
 		return d.settleUnknown(ctx, dr, unknownReason(resp, err))
 	}
@@ -247,32 +262,52 @@ func (d *Delivery) post(ctx context.Context, dr *store.ReviewDraft) (*core.Respo
 // publish puts a manual-mode draft up as my pending review, after the
 // one-pending-review rules. dr is sending.
 func (d *Delivery) publish(ctx context.Context, dr *store.ReviewDraft) (*core.Response, error) {
-	reviews, err := d.reviews(ctx, dr.Subject)
-	if err != nil {
-		return d.wait(ctx, dr, "GitHub could not be asked for my pending review: "+err.Error())
-	}
-	if p := d.myPending(reviews); p != nil {
-		switch {
-		case d.carries(p, dr.Marker):
-			// An earlier try landed after all; adopt it.
-			d.adopt(ctx, dr, p)
-			return reviewResponse(p), nil
-		case d.agents(ctx, p):
-			if err := d.deletePending(ctx, dr.Subject, p.ID); err != nil {
-				return d.wait(ctx, dr, "cannot delete the older agent pending review: "+err.Error())
-			}
-			if old, err := d.Store.ReviewDraftByReviewID(ctx, p.ID); err == nil {
-				d.move(ctx, old, store.DraftSuperseded, fmt.Sprintf("replaced by draft %d", dr.ID))
-			}
-		default:
-			return d.wait(ctx, dr, "my own pending review is open on this PR")
-		}
+	if resp, waited, err := d.makeRoom(ctx, dr); waited || err != nil {
+		return resp, err
 	}
 	resp, err := d.create(ctx, dr)
 	if err != nil || resp.Status >= 500 {
 		return d.settleUnknown(ctx, dr, unknownReason(resp, err))
 	}
 	return d.answered(ctx, dr, resp, store.DraftPending)
+}
+
+// onePendingRefusal says GitHub refused a new review because I have one pending.
+func onePendingRefusal(resp *core.Response) bool {
+	return resp.Status == http.StatusUnprocessableEntity && bytes.Contains(resp.Body, []byte("one pending review"))
+}
+
+// makeRoom applies the one-pending-review rules before dr is created: an older
+// agent pending review is deleted, my own is waited behind, and one that already
+// carries dr's marker is adopted. done means the answer is resp and nothing is to
+// be created.
+func (d *Delivery) makeRoom(ctx context.Context, dr *store.ReviewDraft) (resp *core.Response, done bool, err error) {
+	reviews, err := d.reviews(ctx, dr.Subject)
+	if err != nil {
+		resp, err = d.wait(ctx, dr, "GitHub could not be asked for my pending review: "+err.Error())
+		return resp, true, err
+	}
+	p := d.myPending(reviews)
+	switch {
+	case p == nil:
+		return nil, false, nil
+	case d.carries(p, dr.Marker):
+		// An earlier try landed after all; adopt it.
+		d.adopt(ctx, dr, p)
+		return reviewResponse(p), true, nil
+	case d.agents(ctx, p):
+		if err := d.deletePending(ctx, dr.Subject, p.ID); err != nil {
+			resp, err = d.wait(ctx, dr, "cannot delete the older agent pending review: "+err.Error())
+			return resp, true, err
+		}
+		if old, err := d.Store.ReviewDraftByReviewID(ctx, p.ID); err == nil {
+			d.move(ctx, old, store.DraftSuperseded, fmt.Sprintf("replaced by draft %d", dr.ID))
+		}
+		return nil, false, nil
+	default:
+		resp, err = d.wait(ctx, dr, "my own pending review is open on this PR")
+		return resp, true, err
+	}
 }
 
 // answered records GitHub's answer to a create: 2xx moves dr to ok, a refused
