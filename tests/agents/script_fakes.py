@@ -122,6 +122,9 @@ class FakeProxy:
                 {"login": m[1], "created_at": self.accounts.get(m[1], "2020-01-01T00:00:00Z")},
                 {},
             )
+        if method == "GET" and (m := re.match(rf"^/repos/{repo}/actions/runs/(\d+)$", gh)):
+            found = [r for rs in self.runs.values() for r in rs if r["id"] == int(m[1])]
+            return (200, found[0], {}) if found else (404, {"message": "Not Found"}, {})
         if method == "GET" and gh == f"/repos/{REPO}/actions/runs":
             return self._page(path, query, self.runs.get(query["head_sha"], []), "workflow_runs")
         if method == "POST" and (

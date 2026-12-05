@@ -14,14 +14,20 @@ triggers:
     new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
     (old.ci.state != "awaiting_approval" || new.head != old.head || old.draft || old.state != "open")
   # My decision on this head was left to me, and its runs left the hold: I approved
-  # them on GitHub, which the script records for the author's later PRs.
+  # them on GitHub, which the script records for the author's later PRs. last_end is
+  # "" on a head jingles-import seeded from Python's decision, which had no run here.
   released: >
     old.ci.state == "awaiting_approval" && new.ci.state != "awaiting_approval" &&
     new.head == old.head && new.head == last_head &&
-    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED"]
+    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED", ""]
 first_sight: >
   new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
   new.head != last_head
+# In auto mode an approval is a write, which api-proxy refuses in manual posting mode,
+# so a held head waits for auto. Suggest mode writes nothing and never waits.
+hold:
+  for: [held, first_sight]
+  until: config.ci_approver.mode != "auto" || config.posting.others_prs == "auto"
 result_line: CI_APPROVER
 ends:
   APPROVED: {}
@@ -64,4 +70,4 @@ Reason briefly, then end with exactly one line of JSON and nothing after it:
 
 {"approve": true, "reason": "<one sentence on why it's safe or what needs a look>", "concerns": ["<path:line: what it does>", ...]}
 
-`concerns` lists the specific places the owner should look; leave it empty when you approve. The reason and concerns go to the owner in Slack, so make them specific.
+`concerns` lists the specific places the owner should look; leave it empty when you approve. The reason and concerns go to the owner in a ping, so make them specific.
