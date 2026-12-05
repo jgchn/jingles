@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -29,7 +33,18 @@ const (
 	FeedbackWindow = 14 * 24 * time.Hour
 	maxFeedback    = 20
 	kvCostAlerted  = "cost-unknown-alerted-on"
+	// LaunchBackoff is how long a run whose own launch failed waits to try again,
+	// and MaxLaunches how many tries it gets before it fails.
+	LaunchBackoff = time.Minute
+	MaxLaunches   = 3
 )
+
+// launchFail counts a queued run's failed launches; kept in memory, since a
+// restart may well have fixed what failed.
+type launchFail struct {
+	n    int
+	next time.Time
+}
 
 // collect finishes running runs whose Job ended or vanished, and cancels runs past
 // their timeout.
@@ -123,26 +138,31 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	if err := e.d.Launcher.Cleanup(ctx, *r); err != nil {
 		e.d.Log.Warn("cleaning up a run", "run", r.ID, "err", err)
 	}
-	key := r.Subject
 	if r.Status == core.RunFailed {
-		n, err := e.failedInARow(ctx, r)
-		if err != nil {
-			e.d.Log.Warn("counting failed runs", "run", r.ID, "err", err)
-		}
-		why := r.Error
-		if r.Detail != "" {
-			why += " (" + r.Detail + ")"
-		}
-		e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s%s", r.Agent, r.ID, key, why, retryNote(n)), &key)
+		e.failureAlert(ctx, r)
 		return
 	}
-	e.d.Log.Info("finished", "run", r.ID, "agent", r.Agent, "subject", key, "end", r.EndState)
+	e.d.Log.Info("finished", "run", r.ID, "agent", r.Agent, "subject", r.Subject, "end", r.EndState)
 	if r.CostUSD == 0 && a.Runtime == core.RuntimeClaude {
 		e.costUnknown(ctx, cfg, r)
 	}
 	if err := e.ended(ctx, cfg, p, a, r); err != nil {
 		e.d.Log.Error("acting on a run's end", "run", r.ID, "err", err)
 	}
+}
+
+// failureAlert tells me a run failed, why, and what the retry will do.
+func (e *Engine) failureAlert(ctx context.Context, r *core.Run) {
+	n, err := e.failedInARow(ctx, r)
+	if err != nil {
+		e.d.Log.Warn("counting failed runs", "run", r.ID, "err", err)
+	}
+	why := r.Error
+	if r.Detail != "" {
+		why += " (" + r.Detail + ")"
+	}
+	key := r.Subject
+	e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s%s", r.Agent, r.ID, key, why, retryNote(n)), &key)
 }
 
 // ended carries out a succeeded run's end state.
@@ -224,8 +244,8 @@ func (e *Engine) costUnknown(ctx context.Context, cfg *config.Config, r *core.Ru
 // subject, nothing while paused. PR work goes first, then issues, and within each
 // a first-sight run after the others; an issue's first-sight run (the backfill)
 // takes at most half the cap, as today's queue gave it. Otherwise oldest first. A mirror
-// that cannot sync keeps its repo's runs queued; a launch the API refuses stops
-// this pass.
+// that cannot sync keeps its repo's runs queued; a launch the cluster refuses stops
+// this pass, and one that fails for its own reason skips that run (launchFailed).
 func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	if e.paused(ctx, cfg) {
 		return
@@ -255,6 +275,9 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		}
 		backfill := isBackfill(r)
 		if r.Status != core.RunQueued || busy[r.Subject] || (backfill && firstSight <= 0) {
+			continue
+		}
+		if f, ok := e.launchFails[r.ID]; ok && e.now().Before(f.next) {
 			continue
 		}
 		started, stop := e.start(ctx, cfg, r, synced)
@@ -342,17 +365,63 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 		Timeout: time.Duration(cfg.Limits.AgentTimeout),
 	}
 	if err := e.d.Launcher.Launch(ctx, spec); err != nil {
-		// It stays queued for the next pass; a pod that did get created has a token
-		// that no longer matches.
-		r.Status, r.StartedAt, r.TokenHash = core.RunQueued, time.Time{}, ""
-		if uerr := e.d.Store.UpdateRun(ctx, r); uerr != nil {
-			e.d.Log.Error("requeueing a run", "run", r.ID, "err", uerr)
-		}
-		e.alert(ctx, "launch", fmt.Sprintf("Launching %s run %d on %s failed: %v", r.Agent, r.ID, key, err), &key)
-		return false, true
+		return false, e.launchFailed(ctx, r, err)
 	}
+	delete(e.launchFails, r.ID)
 	e.d.Log.Info("started", "run", r.ID, "agent", r.Agent, "subject", key, "head", short(r.HeadSHA))
 	return true, false
+}
+
+// launchFailed handles a refused launch and reports whether the pass should stop.
+// The run goes back to queued (a pod that did get created has a token that no
+// longer matches). The cluster's error stops the pass, since every launch would
+// meet it; this run's own skips it for LaunchBackoff, so it cannot block the
+// queue, and fails it after MaxLaunches so the retry path and its alert take over.
+func (e *Engine) launchFailed(ctx context.Context, r *core.Run, err error) bool {
+	key := r.Subject
+	r.Status, r.StartedAt, r.TokenHash = core.RunQueued, time.Time{}, ""
+	if clusterWide(err) {
+		e.updateRun(ctx, r, "requeueing a run")
+		e.alert(ctx, "launch", fmt.Sprintf("Launching %s run %d on %s failed: %v", r.Agent, r.ID, key, err), &key)
+		return true
+	}
+	f := e.launchFails[r.ID]
+	f.n++
+	f.next = e.now().Add(LaunchBackoff)
+	if f.n < MaxLaunches {
+		e.launchFails[r.ID] = f
+		e.updateRun(ctx, r, "requeueing a run")
+		e.alert(ctx, "launch", fmt.Sprintf("Launching %s run %d on %s failed (try %d of %d): %v", r.Agent, r.ID, key, f.n, MaxLaunches, err), &key)
+		return false
+	}
+	delete(e.launchFails, r.ID)
+	r.Status, r.EndedAt = core.RunFailed, e.now()
+	r.Error = fmt.Sprintf("launching failed %d times: %v", f.n, err)
+	e.updateRun(ctx, r, "failing a run")
+	e.failureAlert(ctx, r)
+	return false
+}
+
+func (e *Engine) updateRun(ctx context.Context, r *core.Run, what string) {
+	if err := e.d.Store.UpdateRun(ctx, r); err != nil {
+		e.d.Log.Error(what, "run", r.ID, "err", err)
+	}
+}
+
+// clusterWide reports whether a launch error is the cluster's rather than one
+// run's: the API refusing us, missing, throttling, failing, or out of reach.
+func clusterWide(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		code := status.Status().Code
+		return code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound ||
+			code == http.StatusTooManyRequests || code >= 500
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
 }
 
 func imageKey(a *agentfile.Agent) string {
@@ -378,6 +447,7 @@ func (e *Engine) syncMirror(ctx context.Context, key core.SubjectKey) bool {
 
 // cancel ends a queued run that can no longer start.
 func (e *Engine) cancel(ctx context.Context, r *core.Run, why string) {
+	delete(e.launchFails, r.ID)
 	r.Status, r.Error, r.EndedAt = core.RunCanceled, why, e.now()
 	if err := e.d.Store.UpdateRun(ctx, r); err != nil {
 		e.d.Log.Error("canceling a run", "run", r.ID, "err", err)

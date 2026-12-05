@@ -89,6 +89,8 @@ type Engine struct {
 	d         Deps
 	lastWatch map[core.SubjectKind]time.Time
 	lastPrune time.Time
+	// launchFails are queued runs whose own launch failed, by run ID.
+	launchFails map[int64]launchFail
 }
 
 // New returns an engine over d.
@@ -102,7 +104,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[core.SubjectKind]time.Time{}}
+	return &Engine{d: d, lastWatch: map[core.SubjectKind]time.Time{}, launchFails: map[int64]launchFail{}}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each

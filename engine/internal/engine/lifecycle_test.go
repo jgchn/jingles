@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 )
@@ -26,6 +30,46 @@ func TestRunLifecycle(t *testing.T) {
 		}
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/running/a")
+	})
+
+	t.Run("a launch error of one run skips it with backoff, then fails it", func(t *testing.T) {
+		h := newHarness(t)
+		h.l.failFor[1] = errors.New("run 1: building the Job: bad image")
+		h.gh.set(pr(1, checks(green)))
+		h.gh.set(pr(2, checks(green)))
+		h.step()
+		h.wantRuns(1, "reviewer/first_sight/queued/a")
+		h.wantRuns(2, "reviewer/first_sight/running/a")
+		h.clock.Advance(LaunchBackoff / 2)
+		h.e.Step(h.ctx)
+		if got := len(h.l.tried); got != 2 {
+			t.Errorf("tried %v during the backoff", h.l.tried)
+		}
+		for range MaxLaunches - 1 {
+			h.clock.Advance(LaunchBackoff)
+			h.e.Step(h.ctx)
+		}
+		h.wantRuns(1, "reviewer/first_sight/failed/a")
+		if r := h.runs(1)[0]; !strings.Contains(r.Error, "bad image") || r.TokenHash != "" {
+			t.Errorf("run = %+v", r)
+		}
+		if !slices.Contains(h.alerts.kinds(), "run_failed") {
+			t.Errorf("alerts = %q", h.alerts.kinds())
+		}
+	})
+
+	t.Run("a cluster-wide launch error stops the pass", func(t *testing.T) {
+		h := newHarness(t)
+		h.l.failNext = apierrors.NewForbidden(schema.GroupResource{Resource: "jobs"}, "run-1", errors.New("quota"))
+		h.gh.set(pr(1, checks(green)))
+		h.gh.set(pr(2, checks(green)))
+		h.step()
+		if !slices.Equal(h.l.tried, []int{1}) {
+			t.Errorf("tried %v after a refusal", h.l.tried)
+		}
+		h.step()
+		h.wantRuns(1, "reviewer/first_sight/running/a")
+		h.wantRuns(2, "reviewer/first_sight/running/a")
 	})
 
 	t.Run("the mirror syncs before a checkout run, and a failed sync keeps it queued", func(t *testing.T) {

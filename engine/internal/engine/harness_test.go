@@ -500,16 +500,22 @@ type fakeLauncher struct {
 	canceled []int64
 	cleaned  []int64
 	failNext error
+	failFor  map[int]error             // every launch on #n fails
+	tried    []int                     // the subject of every launch, failed or not
 	active   map[int64]core.SubjectKey // the Reconcile argument
 }
 
 func newFakeLauncher() *fakeLauncher {
-	return &fakeLauncher{phase: map[int64]core.JobPhase{}, jobs: map[int64]core.JobPhase{}}
+	return &fakeLauncher{phase: map[int64]core.JobPhase{}, jobs: map[int64]core.JobPhase{}, failFor: map[int]error{}}
 }
 
 func (l *fakeLauncher) Launch(_ context.Context, spec core.LaunchSpec) error {
+	l.tried = append(l.tried, spec.Run.Subject.Number)
 	if err := l.failNext; err != nil {
 		l.failNext = nil
+		return err
+	}
+	if err := l.failFor[spec.Run.Subject.Number]; err != nil {
 		return err
 	}
 	l.launched = append(l.launched, spec)
