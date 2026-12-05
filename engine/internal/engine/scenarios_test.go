@@ -180,7 +180,7 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
-			// The cutover: an empty database, and the head already has a marked review.
+			// A first deploy or a lost store: an empty database, and the head already has a marked review.
 			name: "first sight of a head with a marked review gives a baseline",
 			run: func(t *testing.T, h *harness) {
 				h.gh.marked[1] = []github.Posted{{Kind: github.PostedReview, ID: 3, State: "COMMENTED", CommitID: shaA,

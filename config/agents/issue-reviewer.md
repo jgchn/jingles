@@ -29,7 +29,7 @@ triggers:
     (!("issue-reviewer" in old.asks) ||
       old.asks["issue-reviewer"].comment_id != new.asks["issue-reviewer"].comment_id)
 # An issue opened after this agent first watched the repo, every issue with backfill,
-# and an open ask Python made before the cutover, which then waits like any other ask.
+# and an open ask this agent left on an issue the store forgot, which then waits like any other ask.
 first_sight: >
   config.issues.backfill || new.created_at > watched_since ||
   (new.state == "open" && "issue-reviewer" in new.asks)

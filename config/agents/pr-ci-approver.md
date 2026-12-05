@@ -15,12 +15,11 @@ triggers:
     new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
     (old.ci.state != "awaiting_approval" || new.version != old.version || old.draft || old.state != "open")
   # My decision on this head was left to me, and its runs left the hold: I approved
-  # them on GitHub, which the script records for the author's later PRs. last_end is
-  # "" on a head jingles-import seeded from Python's decision, which had no run here.
+  # them on GitHub, which the script records for the author's later PRs.
   released: >
     old.ci.state == "awaiting_approval" && new.ci.state != "awaiting_approval" &&
     new.version == old.version && new.version == last_version &&
-    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED", ""]
+    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED"]
 first_sight: >
   new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
   new.version != last_version

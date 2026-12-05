@@ -224,8 +224,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
-			// The cutover: Python's open asks are not imported, so the first sight of
-			// an issue with an ask holds it as the asked trigger would have.
+			// An ask the store forgot: the first sight of an issue with an ask holds it as the asked trigger would have.
 			name:  "an ask open at first sight is held until it is answered",
 			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
