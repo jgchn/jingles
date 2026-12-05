@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -58,10 +59,12 @@ func TestPendingPings(t *testing.T) {
 func TestRepoSnapshots(t *testing.T) {
 	s, _ := open(t)
 	for _, snap := range []core.Snapshot{
-		&core.PR{Repo: pr.Repo, Number: 2, HeadSHA: "b"},
-		&core.PR{Repo: pr.Repo, Number: 1, HeadSHA: "a"},
-		&core.Issue{Repo: pr.Repo, Number: 3},
-		&core.PR{Repo: "o/other", Number: 4},
+		&core.PR{Repo: pr.Repo, Number: 2, HeadSHA: "b", State: "open"},
+		&core.PR{Repo: pr.Repo, Number: 1, HeadSHA: "a", State: "open"},
+		&core.PR{Repo: pr.Repo, Number: 5, HeadSHA: "e", State: "closed"},
+		&core.Issue{Repo: pr.Repo, Number: 3, State: "open"},
+		&core.Issue{Repo: pr.Repo, Number: 6, State: "closed"},
+		&core.PR{Repo: "o/other", Number: 4, State: "open"},
 	} {
 		if err := s.PutSubject(ctx, snap, t0); err != nil {
 			t.Fatal(err)
@@ -70,6 +73,31 @@ func TestRepoSnapshots(t *testing.T) {
 	got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindPR)
 	if err != nil || len(got) != 2 || got[0].Head() != "a" || got[1].Head() != "b" {
 		t.Errorf("RepoSnapshots = %v, %v", got, err)
+	}
+	if got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindIssue); err != nil || len(got) != 1 || got[0].Key().Number != 3 {
+		t.Errorf("RepoSnapshots of issues = %v, %v", got, err)
+	}
+}
+
+func TestFailedRunsSinceUsesAnIndex(t *testing.T) {
+	s, _ := open(t)
+	var plan string
+	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT "+runCols+
+		" FROM runs WHERE status = ? AND ended_at >= ? ORDER BY id DESC", string(core.RunFailed), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "; "
+	}
+	if !strings.Contains(plan, "runs_status_ended (status=? AND ended_at>?)") {
+		t.Errorf("plan = %s", plan)
 	}
 }
 

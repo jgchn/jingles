@@ -56,6 +56,12 @@ UPDATE runs SET end_applied = 1 WHERE status NOT IN ('queued', 'running');
 		// 6: the head a pinging run started on when it pushed a newer one.
 		`
 ALTER TABLE pending_pings ADD COLUMN run_head TEXT NOT NULL DEFAULT '';
+`,
+		// 7: the retry's look at failed runs (FailedRunsSince); status alone was
+		// its prefix.
+		`
+CREATE INDEX runs_status_ended ON runs (status, ended_at);
+DROP INDEX runs_status;
 `)
 }
 
@@ -149,10 +155,12 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 	return out, rows.Err()
 }
 
-// RepoSnapshots are the stored snapshots of a repo's subjects of one kind.
+// RepoSnapshots are the stored snapshots of a repo's open subjects of one kind.
+// Closed ones are skipped: they only grow, and the watch looks at open ones only.
 func (s *Store) RepoSnapshots(ctx context.Context, repo string, kind core.SubjectKind) ([]core.Snapshot, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT snapshot FROM subjects WHERE repo = ? AND kind = ? ORDER BY number",
-		repo, string(kind))
+	rows, err := s.db.QueryContext(ctx, `SELECT snapshot FROM subjects WHERE repo = ? AND kind = ?
+		AND coalesce(json_extract(snapshot, '$.pr.State'), json_extract(snapshot, '$.issue.State')) = 'open'
+		ORDER BY number`, repo, string(kind))
 	if err != nil {
 		return nil, err
 	}
