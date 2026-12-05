@@ -267,6 +267,12 @@ func TestPingsOncePerHead(t *testing.T) {
 			t.Errorf("RecordPing(%s, %s) = %v, %v; want %v", c.kind, c.head, got, err, c.want)
 		}
 	}
+	if err := s.ForgetPing(ctx, "ready", pr, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RecordPing(ctx, "ready", pr, "abc", t0); err != nil || !got {
+		t.Errorf("RecordPing after ForgetPing = %v, %v; want true", got, err)
+	}
 }
 
 func TestScriptStateAndKV(t *testing.T) {

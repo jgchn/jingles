@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -22,7 +23,9 @@ const (
 // flushPings sends the pending pings that are due: never in quiet hours (they wait
 // for the end), once per kind and version, only while the version they are about
 // is still the subject's (a run's push waits for the watch to see it), and once
-// their end's until: holds. Pings are not engine alerts: no hourly limit applies.
+// their end's until: holds. While the sink's connection is unavailable they wait
+// for it too; a sink that answers with a failure drops the ping. Pings are not
+// engine alerts: no hourly limit applies.
 func (e *Engine) flushPings(ctx context.Context, cfg *config.Config) {
 	if e.d.Pings == nil || cfg.InQuietHours(e.now()) {
 		return
@@ -61,16 +64,19 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	if err != nil {
 		return err
 	}
-	if err := e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject); err != nil {
-		return err
-	}
 	if !first {
-		return nil
+		return e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject)
 	}
 	key := p.Subject
-	return e.d.Pings.Send(ctx, core.Alert{
+	err = e.d.Pings.Send(ctx, core.Alert{
 		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: shared.URL(),
 	})
+	if engadapter.Unavailable(err) {
+		// The sink's connection is down or not up yet (its outage is alerted on
+		// its own): the ping stays pending and goes out once it is back.
+		return e.d.Store.ForgetPing(ctx, p.Kind, p.Subject, p.Version)
+	}
+	return errors.Join(err, e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject))
 }
 
 // pingDue reports whether the until: of the end that asked for p holds on the

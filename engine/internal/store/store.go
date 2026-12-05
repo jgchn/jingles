@@ -409,6 +409,12 @@ func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey
 	return n == 1, err
 }
 
+// ForgetPing undoes RecordPing, for a ping that could not go out after all.
+func (s *Store) ForgetPing(ctx context.Context, kind string, key core.SubjectKey, version string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM pings WHERE kind = ? AND subject = ? AND version = ?", kind, key, version)
+	return err
+}
+
 // GetScriptState returns a script agent's stored decision for a subject's
 // version, as the JSON it wrote, or ErrNotFound.
 func (s *Store) GetScriptState(ctx context.Context, agent string, key core.SubjectKey, version string) (json.RawMessage, error) {

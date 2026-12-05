@@ -3,11 +3,13 @@ package enginetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/engine"
 )
 
@@ -82,6 +84,46 @@ func TestAPingThatFailsDoesNotStopTheOthers(t *testing.T) {
 	if pending, _ := h.st.PendingPings(h.ctx); len(pending) != 0 {
 		t.Errorf("pings left pending: %+v", pending)
 	}
+}
+
+// A ping whose sink's connection is unavailable (its adapter not up yet) waits,
+// and goes out once the connection is back.
+func TestAPingWaitsForTheSinksConnection(t *testing.T) {
+	h := newHarness(t)
+	sink := &downFor{steps: 1}
+	h.deps.Pings = sink
+	h.e = engine.New(h.deps)
+	h.gh.set(pr(1, mine, checks(green)))
+	h.step()
+	h.finish(1, "REJECT", "duplicate")
+	if len(sink.sent) != 0 || sink.tries != 1 {
+		t.Fatalf("tries = %d, sent = %+v", sink.tries, sink.sent)
+	}
+	if pending, _ := h.st.PendingPings(h.ctx); len(pending) != 1 {
+		t.Fatalf("pending = %+v", pending)
+	}
+	h.step()
+	if len(sink.sent) != 1 || sink.sent[0].Kind != engine.PingRejected {
+		t.Errorf("sent = %+v", sink.sent)
+	}
+	h.step()
+	if len(sink.sent) != 1 {
+		t.Errorf("sent again: %+v", sink.sent)
+	}
+}
+
+// downFor answers as an unavailable connection for its first `steps` sends.
+type downFor struct {
+	steps, tries int
+	sent         []core.Alert
+}
+
+func (d *downFor) Send(_ context.Context, a core.Alert) error {
+	if d.tries++; d.tries <= d.steps {
+		return fmt.Errorf("connection slack-alerts: %w: not reachable", engadapter.ErrUnavailable)
+	}
+	d.sent = append(d.sent, a)
+	return nil
 }
 
 // failingFor fails every ping about #n and records the rest.
