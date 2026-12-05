@@ -368,6 +368,26 @@ def test_team_requests_count_only_with_include_team_requests(run):
     assert decide(run)[0].startswith("ASSIGNER: ASSIGN")
 
 
+NO_TEAMS = (403, {"message": "Resource not accessible by personal access token"})
+
+
+def test_teams_github_wont_show_count_as_none(run, capsys):
+    run.proxy.teams_error = NO_TEAMS
+    publish(run, body="@jgchn")
+
+    assert decide(run)[0].startswith("ASSIGNER: ASSIGN")
+    assert "can't read my teams, so I have none" in capsys.readouterr().err
+
+
+def test_teams_github_wont_show_fail_the_run_when_a_team_was_requested(run):
+    run.proxy.teams_error = NO_TEAMS
+    head = publish(run, body="@jgchn", requested_teams=[{"slug": "sim"}])
+
+    with pytest.raises(asg.ScriptError, match="cannot read my teams"):
+        decide(run)
+    assert head not in run.proxy.state
+
+
 def test_bad_replies_record_an_error_after_three_tries(run):
     publish(run, {"sched.go": "x\n"})
 
@@ -406,6 +426,34 @@ def test_a_refused_request_records_an_error(run, error, reason):
 
     assert line == f"ASSIGNER: ERROR ({reason})"
     assert (rec["decision"], rec["requested"]) == ("error", False)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        (409, {"message": "Conflict"}),
+        (502, {"message": "Bad Gateway"}),
+        (401, {"message": "Bad credentials"}),
+        (403, {"refused": "o/r#7 is in manual posting mode: only a review goes up"}),
+    ],
+)
+def test_a_request_that_may_work_later_leaves_the_head_undecided(run, error):
+    run.proxy.request_error = error
+    head = publish(run, body="@jgchn")
+
+    with pytest.raises(asg.ScriptError, match="requesting my review failed"):
+        decide(run)
+    assert head not in run.proxy.state
+
+
+def test_a_failed_read_exits_with_one_line(run):
+    publish(run, body="@jgchn")
+    del run.proxy.prs[7]
+
+    out = run.subprocess("assigner.py")
+
+    assert out.returncode == 1 and out.stdout == ""
+    assert out.stderr.strip().splitlines() == ["pr-assigner: no decision: HTTP 404: Not Found"]
 
 
 def test_manual_posting_mode_leaves_the_head_undecided(run):

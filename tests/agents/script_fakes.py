@@ -64,6 +64,7 @@ class FakeProxy:
     discussions: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
     reviewed: list[int] = field(default_factory=list)
     teams: list[str] = field(default_factory=list)  # org/slug
+    teams_error: tuple[int, dict[str, Any]] | None = None
     accounts: dict[str, str] = field(default_factory=dict)  # login -> created_at
     runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # head -> runs
     state: dict[str, dict[str, Any]] = field(default_factory=dict)  # head -> value
@@ -111,6 +112,8 @@ class FakeProxy:
             assert query["q"] == f"repo:{REPO} is:pr reviewed-by:{OWNER}", query
             items = [{"number": n} for n in self.reviewed]
             return self._page(path, query, items, "items")
+        if method == "GET" and gh == "/user/teams" and self.teams_error:
+            return self.teams_error[0], self.teams_error[1], {}
         if method == "GET" and gh == "/user/teams":
             teams = [
                 {"organization": {"login": t.split("/")[0]}, "slug": t.split("/")[1]}

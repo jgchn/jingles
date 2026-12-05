@@ -53,4 +53,4 @@ Reason briefly, then end with exactly one line of JSON and nothing after it:
 
 {"assign": true, "reason": "<one sentence naming the strongest signal, e.g. 'Rewrites the batch scheduler loop, 60% of whose changed lines are yours.'>"}
 
-The reason is shown to me in the daily digest, so make it specific.
+The reason is kept with the decision for me to read later, so make it specific.
