@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
@@ -14,13 +15,22 @@ import (
 // many runs of that agent on that subject and head have failed in a row. A run
 // fails when its pod exits nonzero, writes no or an invalid result line, or times
 // out; a script exits 1 to mean "decide later" (the model is down, a read failed),
-// which today's Python retried on a later poll. After the last, it stops: the
-// failure alert says so, and only a new trigger runs the agent again.
+// which today's Python asked again every poll. After the last, a script keeps
+// retrying every RetryEvery while its head and subject are unchanged, with one
+// alert a day; any other agent stops, since its runs cost a model's time, and
+// only a new trigger runs it again. The failure alert says which.
 var RetryBackoff = []time.Duration{5 * time.Minute, 15 * time.Minute, 45 * time.Minute}
 
-// retryWindow is how far back the retry pass looks for failed runs: well past the
-// last backoff, so no retry that is due is missed while the engine runs.
-const retryWindow = 2 * time.Hour
+// RetryEvery is how often a script retries once RetryBackoff is used up.
+const RetryEvery = time.Hour
+
+// retryWindow is how far back the retry pass looks for failed runs: well past
+// RetryEvery, so a retry that is due is not missed after the engine was down.
+const retryWindow = 7 * 24 * time.Hour
+
+// kvRetryAlerted, plus the agent and subject, holds the day a script's capped
+// retries last alerted.
+const kvRetryAlerted = "retry-alerted-on/"
 
 // retryFailed reruns failed runs whose backoff is over. Each agent and subject is
 // looked at once, through its newest failed run.
@@ -66,12 +76,19 @@ func (e *Engine) failedInARow(ctx context.Context, r *core.Run) (int, error) {
 
 // retryIn is how long after the nth failure in a row the rerun comes, and false
 // when there is none.
-func retryIn(n int) (time.Duration, bool) {
-	if n < 1 || n > len(RetryBackoff) {
+func retryIn(n int, script bool) (time.Duration, bool) {
+	switch {
+	case n < 1:
 		return 0, false
+	case n <= len(RetryBackoff):
+		return RetryBackoff[n-1], true
+	case script:
+		return RetryEvery, true
 	}
-	return RetryBackoff[n-1], true
+	return 0, false
 }
+
+func isScript(a *agentfile.Agent) bool { return a != nil && a.Runtime == core.RuntimeScript }
 
 // retry queues the rerun of failed run f once its backoff is over: same agent,
 // subject, head, and trigger, so the agent sees the same task, plus the failed
@@ -83,12 +100,12 @@ func (e *Engine) retry(ctx context.Context, cfg *config.Config, f *core.Run) err
 	if err != nil {
 		return err
 	}
-	wait, ok := retryIn(n)
-	if !ok || e.now().Before(f.EndedAt.Add(wait)) {
-		return nil
-	}
 	name, set := e.d.Agents.Current()
 	if set == nil || set.Agents[f.Agent] == nil || cfg.Agents[f.Agent] == nil {
+		return nil
+	}
+	wait, ok := retryIn(n, isScript(set.Agents[f.Agent]))
+	if !ok || e.now().Before(f.EndedAt.Add(wait)) {
 		return nil
 	}
 	shared, err := e.subject(ctx, f.Subject)
@@ -114,9 +131,27 @@ func (e *Engine) retry(ctx context.Context, cfg *config.Config, f *core.Run) err
 }
 
 // retryNote is what a failure alert adds about the retry.
-func retryNote(n int) string {
-	if wait, ok := retryIn(n); ok {
-		return fmt.Sprintf("; retrying in %s", wait)
+func retryNote(n int, script bool) string {
+	wait, ok := retryIn(n, script)
+	switch {
+	case !ok:
+		return fmt.Sprintf("; %d failures in a row on this head, so no more retries", n)
+	case n > len(RetryBackoff):
+		return fmt.Sprintf("; retrying every %s while the head is unchanged, with this alert once a day", wait)
 	}
-	return fmt.Sprintf("; %d failures in a row on this head, so no more retries", n)
+	return fmt.Sprintf("; retrying in %s", wait)
+}
+
+// alertedToday reports whether a script's capped retries on the subject already
+// alerted today, and records that they have now.
+func (e *Engine) alertedToday(ctx context.Context, cfg *config.Config, r *core.Run) bool {
+	k := kvRetryAlerted + r.Agent + "/" + r.Subject.String()
+	today := e.now().In(cfg.Location()).Format(time.DateOnly)
+	if v, _ := e.d.Store.GetKV(ctx, k); v == today {
+		return true
+	}
+	if err := e.d.Store.SetKV(ctx, k, today, e.now()); err != nil {
+		e.d.Log.Warn("recording a retry alert", "run", r.ID, "err", err)
+	}
+	return false
 }

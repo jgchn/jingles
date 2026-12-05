@@ -199,8 +199,17 @@ func (e *Engine) failureAlert(ctx context.Context, r *core.Run) {
 	if r.Detail != "" {
 		why += " (" + r.Detail + ")"
 	}
+	var a *agentfile.Agent
+	if p := e.setFor(r); p.set != nil {
+		a = p.set.Agents[r.Agent]
+	}
+	script := isScript(a)
+	if script && n > len(RetryBackoff) && e.alertedToday(ctx, e.d.Config(), r) {
+		e.d.Log.Warn("a script failed again", "run", r.ID, "agent", r.Agent, "subject", r.Subject, "why", why, "failures", n)
+		return
+	}
 	key := r.Subject
-	e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s%s", r.Agent, r.ID, key, why, retryNote(n)), &key)
+	e.alert(ctx, "run_failed", fmt.Sprintf("%s run %d on %s failed: %s%s", r.Agent, r.ID, key, why, retryNote(n, script)), &key)
 }
 
 // ended carries out a succeeded run's end state.
