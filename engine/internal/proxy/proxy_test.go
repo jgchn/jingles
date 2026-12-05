@@ -178,6 +178,20 @@ func TestManualMode(t *testing.T) {
 	}
 }
 
+// Posting modes are about PRs, as in Python, where the issue agents act in
+// every mode.
+func TestManualModeIsForPRs(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Posting.MyPRs, h.cfg.Posting.OthersPRs = config.ModeManual, config.ModeManual
+	h.issue(7, "frank")
+	path := "/repos/" + repo + "/issues/7/comments"
+	h.gh.on("POST "+path, 201, map[string]any{"id": 1})
+	token, _ := h.newRun("tester")
+	if res := h.do(token, "POST", "/github"+path, map[string]any{"body": "hi"}); res.status != 201 {
+		t.Errorf("an issue comment in manual mode: %d %s", res.status, res.body)
+	}
+}
+
 func TestCountsSurviveARestart(t *testing.T) {
 	h := newHarness(t)
 	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})

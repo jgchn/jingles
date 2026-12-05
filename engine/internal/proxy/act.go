@@ -58,8 +58,10 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
 	}
+	// Posting modes are per PR (my_prs, others_prs): Python enqueued the issue
+	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.cfg.PostingMode(author) == config.ModeManual &&
+	if c.run.Kind == core.KindPR && c.cfg.PostingMode(author) == config.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}

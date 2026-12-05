@@ -671,17 +671,25 @@ func TestScopeHandOff(t *testing.T) {
 	wantRefused(t, "alice's PR", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}), "outside pr-handoff's grant")
 }
 
-// In manual mode only a review goes up: every scoped write is refused first.
+// In manual mode only a review goes up on a PR: every other write is refused
+// first. Posting modes are about PRs, so the issue agents still act.
 func TestManualModeRefusesActs(t *testing.T) {
-	h := newHarness(t, func(s string) string {
-		return strings.Replace(s, "others_prs: auto", "others_prs: manual", 1)
-	})
-	h.issue("frank")
-	token, _ := h.run("issue-reviewer")
-	wantRefused(t, "a comment in manual mode", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "manual posting mode")
+	manual := func(s string) string {
+		return strings.Replace(s, "{ my_prs: auto, others_prs: auto }", "{ my_prs: manual, others_prs: manual }", 1)
+	}
+	h := newHarness(t, manual)
+	h.pr(owner)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "a PR comment in manual mode", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "manual posting mode")
 	if n := h.gh.writes(); n != 0 {
 		t.Errorf("%d writes reached GitHub", n)
 	}
+
+	h = newHarness(t, manual)
+	h.issue("frank")
+	h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 1})
+	token, _ = h.run("issue-reviewer")
+	wantOK(t, "an issue comment in manual mode", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}))
 }
 
 func or(s, def string) string {
