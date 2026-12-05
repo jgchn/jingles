@@ -72,6 +72,7 @@ class FakeProxy:
     request_errors: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)  # by login
     issues: dict[int, dict[str, Any]] = field(default_factory=dict)
     marked_ready: list[dict[str, Any]] = field(default_factory=list)
+    ready_reply: dict[str, Any] | None = None  # the mutation's answer, if not a success
     approve_error: tuple[int, dict[str, Any]] | None = None
     heads: list[str] = field(default_factory=list)  # PR heads to answer in turn, if set
     calls: list[str] = field(default_factory=list)
@@ -171,7 +172,12 @@ class FakeProxy:
         v = body["variables"]
         self.graphql_vars.append(v)
         if "markPullRequestReadyForReview" in body["query"]:
+            if self.ready_reply is not None:
+                return 200, self.ready_reply, {}
             self.marked_ready.append(v)
+            for pr in self.prs.values():
+                if pr.get("node_id") == v["id"]:
+                    pr["draft"] = False
             return (
                 200,
                 {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}},
