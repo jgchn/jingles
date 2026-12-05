@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -328,6 +329,34 @@ func TestDraftsOfClosedPRsAreDiscarded(t *testing.T) {
 	e.tick(t)
 	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded || len(e.hub.payloads) != 0 {
 		t.Errorf("draft = %s, creates %d", d.Status, len(e.hub.payloads))
+	}
+}
+
+// The watch's stored snapshot says whether the PR is open; GitHub is asked only
+// when there is none.
+func TestTickReadsTheStoredSnapshot(t *testing.T) {
+	e := newEnv(t)
+	e.hub.add(owner, "Mine.", "PENDING")
+	e.deliver(t, config.ModeManual, "", "Body.")
+	if err := e.d.Store.PutSubject(ctx, &core.PR{Repo: repo, Number: 7, State: "open"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	prReads := func() int {
+		e.hub.mu.Lock()
+		defer e.hub.mu.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(e.hub.calls), func(c string) bool { return c != "GET /repos/"+repo+"/pulls/7" }))
+	}
+	before := prReads()
+	e.tick(t)
+	if n := prReads() - before; n != 0 {
+		t.Errorf("read the PR %d times", n)
+	}
+	if err := e.d.Store.PutSubject(ctx, &core.PR{Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded {
+		t.Errorf("draft = %s", d.Status)
 	}
 }
 

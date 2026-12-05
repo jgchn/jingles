@@ -30,28 +30,39 @@ var errGate = errors.New("gate did not answer")
 // a listing reports each change once.
 func (e *Engine) watch(ctx context.Context, cfg *config.Config, p pinned) {
 	now := e.now()
-	byKind := map[core.SubjectKind][]*agentfile.Agent{}
-	for _, name := range sortedKeys(p.set.Agents) {
-		a := p.set.Agents[name]
-		if a.Watch != nil && cfg.Agents[name] != nil {
-			byKind[a.Watch.Subject] = append(byKind[a.Watch.Subject], a)
-		}
-	}
+	byKind := watchAgents(cfg, p.set)
 	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
 		agents := byKind[kind]
 		if len(agents) == 0 {
 			continue
 		}
-		every := agents[0].Watch.Every
-		for _, a := range agents {
-			every = min(every, a.Watch.Every)
-		}
-		if last, ok := e.lastWatch[kind]; ok && now.Sub(last) < every {
+		if last, ok := e.lastWatch[kind]; ok && now.Sub(last) < watchEvery(agents) {
 			continue
 		}
 		e.lastWatch[kind] = now
 		e.watchKind(ctx, cfg, p, kind, agents)
 	}
+}
+
+// watchAgents are the agents of the set with a grant, by the kind they watch.
+func watchAgents(cfg *config.Config, set *agentfile.Set) map[core.SubjectKind][]*agentfile.Agent {
+	byKind := map[core.SubjectKind][]*agentfile.Agent{}
+	for _, name := range sortedKeys(set.Agents) {
+		a := set.Agents[name]
+		if a.Watch != nil && cfg.Agents[name] != nil {
+			byKind[a.Watch.Subject] = append(byKind[a.Watch.Subject], a)
+		}
+	}
+	return byKind
+}
+
+// watchEvery is how often a kind's watch runs: the shortest every: of its agents.
+func watchEvery(agents []*agentfile.Agent) time.Duration {
+	every := agents[0].Watch.Every
+	for _, a := range agents {
+		every = min(every, a.Watch.Every)
+	}
+	return every
 }
 
 func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, kind core.SubjectKind, agents []*agentfile.Agent) {

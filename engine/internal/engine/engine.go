@@ -54,7 +54,7 @@ type Gate interface {
 }
 
 // Builtin is a built-in the engine drives: review delivery follows pending drafts
-// each cycle (Tick) and settles what a crash left at startup (Reconcile).
+// each watch interval (Tick) and settles what a crash left at startup (Reconcile).
 type Builtin interface {
 	Tick(ctx context.Context) error
 	Reconcile(ctx context.Context) error
@@ -89,6 +89,8 @@ type Engine struct {
 	d         Deps
 	lastWatch map[core.SubjectKind]time.Time
 	lastPrune time.Time
+	// lastReviews is when review delivery last ticked.
+	lastReviews time.Time
 	// launchFails are queued runs whose own launch failed, by run ID.
 	launchFails map[int64]launchFail
 }
@@ -132,9 +134,21 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
+// reviewsEvery is how often review delivery ticks: as often as the PR watch, since
+// each tick reads GitHub for every draft; a minute without one.
+func reviewsEvery(cfg *config.Config, set *agentfile.Set) time.Duration {
+	if set != nil {
+		if agents := watchAgents(cfg, set)[core.KindPR]; len(agents) > 0 {
+			return watchEvery(agents)
+		}
+	}
+	return time.Minute
+}
+
 // Step is one pass: watch the kinds that are due, finish ended runs, queue the
 // retries that are due, start what may start, send pings that are due, and tick
-// review delivery. A failure in one part is reported and never stops the others.
+// review delivery when due. A failure in one part is reported and never stops the
+// others.
 func (e *Engine) Step(ctx context.Context) {
 	cfg := e.d.Config()
 	name, set := e.d.Agents.Current()
@@ -145,7 +159,8 @@ func (e *Engine) Step(ctx context.Context) {
 	e.retryFailed(ctx, cfg)
 	e.startReady(ctx, cfg)
 	e.flushPings(ctx, cfg)
-	if e.d.Reviews != nil {
+	if e.d.Reviews != nil && e.now().Sub(e.lastReviews) >= reviewsEvery(cfg, set) {
+		e.lastReviews = e.now()
 		if err := e.d.Reviews.Tick(ctx); err != nil {
 			e.alert(ctx, "review_delivery", "Review delivery failed: "+err.Error(), nil)
 		}

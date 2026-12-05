@@ -605,3 +605,8 @@ func (g *fakeGate) Gate(context.Context, string, map[string]any) (bool, error) {
 	g.calls++
 	return g.yes, g.err
 }
+
+type countingBuiltin struct{ ticks int }
+
+func (b *countingBuiltin) Tick(context.Context) error      { b.ticks++; return nil }
+func (b *countingBuiltin) Reconcile(context.Context) error { return nil }

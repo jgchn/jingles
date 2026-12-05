@@ -8,9 +8,9 @@
 //   - manual: the review becomes my pending review (no event), which only I see
 //     until I submit it. GitHub allows one pending review per user per PR: an older
 //     agent pending review is deleted and replaced, my own is never touched, and
-//     the review waits as a draft that Tick retries each cycle.
+//     the review waits as a draft that Tick retries.
 //
-// Each cycle Tick also follows pending reviews by id (today's sync_drafts):
+// Each Tick also follows pending reviews by id (today's sync_drafts):
 // submitted means posted, with feedback for agent comments I deleted or edited;
 // gone means discarded.
 package review
@@ -83,7 +83,7 @@ func (d *Delivery) Deliver(ctx context.Context, del proxy.Delivery) (*core.Respo
 	return d.post(ctx, dr)
 }
 
-// Tick runs once per engine cycle: drafts of closed PRs are discarded, pending
+// Tick runs once per watch interval: drafts of closed PRs are discarded, pending
 // reviews are followed, waiting drafts are retried, and drafts a crash or a lost
 // answer left sending are settled by their markers.
 func (d *Delivery) Tick(ctx context.Context) error {
@@ -163,14 +163,12 @@ func (d *Delivery) settleAudit(ctx context.Context, dr *store.ReviewDraft, out c
 }
 
 func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
-	var pr struct {
-		State string `json:"state"`
-	}
-	if err := d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", dr.Subject.Repo, dr.Subject.Number), &pr); err != nil {
+	state, err := d.prState(ctx, dr.Subject)
+	if err != nil {
 		return err
 	}
-	if pr.State != "open" {
-		d.move(ctx, dr, store.DraftDiscarded, "the PR is "+pr.State)
+	if state != "open" {
+		d.move(ctx, dr, store.DraftDiscarded, "the PR is "+state)
 		return nil
 	}
 	if dr.Status == store.DraftPending {
@@ -179,12 +177,29 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 	if !d.move(ctx, dr, store.DraftSending, "") {
 		return nil // api-proxy or another tick has it
 	}
-	_, err := d.publish(ctx, dr)
+	_, err = d.publish(ctx, dr)
 	var re *proxy.RefusalError
 	if errors.As(err, &re) {
 		return nil // rejected, and alerted already
 	}
 	return err
+}
+
+// prState is the PR's state from the watch's stored snapshot, which is fresh to
+// the watch interval; GitHub is asked only when the watch has none.
+func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, error) {
+	snap, err := d.Store.GetSubject(ctx, k)
+	if pr, ok := snap.(*core.PR); err == nil && ok {
+		return pr.State, nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	var pr struct {
+		State string `json:"state"`
+	}
+	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", k.Repo, k.Number), &pr)
+	return pr.State, err
 }
 
 // newDraft is the draft for a new review: its body and comments are as api-proxy

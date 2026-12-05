@@ -148,6 +148,20 @@ func TestRunLifecycle(t *testing.T) {
 		h.wantRuns(103, "issue-reviewer/human/queued/-")
 	})
 
+	t.Run("review delivery ticks once per watch interval", func(t *testing.T) {
+		h := newHarness(t)
+		reviews := &countingBuiltin{}
+		h.deps.Reviews = reviews
+		h.e = New(h.deps)
+		for range 24 { // two minutes of Ticks
+			h.e.Step(h.ctx)
+			h.clock.Advance(Tick)
+		}
+		if reviews.ticks != 2 {
+			t.Errorf("%d review ticks in two minutes", reviews.ticks)
+		}
+	})
+
 	t.Run("startup carries out an end a crash cut short, and only that", func(t *testing.T) {
 		h := newHarness(t)
 		h.gh.set(pr(1, mine, checks(green)))
