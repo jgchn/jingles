@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,15 @@ func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
 	return func(is *core.Issue) {
 		is.Asks = map[string]core.Ask{"issue-reviewer": {CommentID: id, Mentions: []string{"erin"}, CreatedAt: at, Reactions: reactions}}
 	}
+}
+
+// newIssuesAtFirstSight gives issue-reviewer.md the first_sight that reviews an
+// issue opened after it first watched the repo even without backfill, as today,
+// until the shipped file carries it; once it does, this changes nothing.
+func newIssuesAtFirstSight(_ *string, files map[string]string) {
+	files["issue-reviewer.md"] = strings.Replace(files["issue-reviewer.md"],
+		"\nfirst_sight: config.issues.backfill\n",
+		"\nfirst_sight: config.issues.backfill || new.created_at > watched_since\n", 1)
 }
 
 func TestShippedAgentScenarios(t *testing.T) {
@@ -180,6 +190,27 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.gh.setIssue(issue(120, commentAt(h.clock.Now())))
 				h.step()
 				h.wantRuns(120, "issue-reviewer/human/running/-")
+			},
+		},
+		{
+			// test_new_issue_and_human_comments_start_the_reviewer_but_jingles_comments_dont,
+			// without backfill: only the first watch's backlog waits.
+			name:  "without backfill a new issue is still reviewed",
+			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {"), newIssuesAtFirstSight},
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(120))
+				h.step()
+				h.at(time.Hour)
+				h.gh.setIssue(issue(122, func(is *core.Issue) { is.CreatedAt = h.clock.Now() }))
+				h.step()
+				h.wantRuns(120)
+				h.wantRuns(122, "issue-reviewer/first_sight/running/-")
+				// A restart keeps when the agent first watched the repo.
+				h.e = New(h.deps)
+				h.gh.listed = map[int]int{}
+				h.gh.setIssue(issue(123, func(is *core.Issue) { is.CreatedAt = t0.Add(-time.Minute) }))
+				h.step()
+				h.wantRuns(123)
 			},
 		},
 		{

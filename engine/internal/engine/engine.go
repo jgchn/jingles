@@ -91,6 +91,8 @@ type Engine struct {
 	lastPrune time.Time
 	// lastReviews is when review delivery last ticked.
 	lastReviews time.Time
+	// watchedAt caches when each agent first watched each repo.
+	watchedAt map[string]time.Time
 	// launchFails are queued runs whose own launch failed, by run ID.
 	launchFails map[int64]launchFail
 }
@@ -106,7 +108,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[core.SubjectKind]time.Time{}, launchFails: map[int64]launchFail{}}
+	return &Engine{d: d, lastWatch: map[core.SubjectKind]time.Time{}, launchFails: map[int64]launchFail{}, watchedAt: map[string]time.Time{}}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each

@@ -79,6 +79,18 @@ func TestRepoSnapshots(t *testing.T) {
 	}
 }
 
+func TestWatchedSince(t *testing.T) {
+	s, _ := open(t)
+	for i, want := range []time.Time{t0, t0} {
+		if got, err := s.WatchedSince(ctx, "issue-reviewer", pr.Repo, t0.Add(time.Duration(i)*time.Hour)); err != nil || !got.Equal(want) {
+			t.Errorf("WatchedSince #%d = %v, %v", i, got, err)
+		}
+	}
+	if got, _ := s.WatchedSince(ctx, "issue-implementer", pr.Repo, t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
+		t.Errorf("another agent's = %v", got)
+	}
+}
+
 func TestFailedRunsSinceUsesAnIndex(t *testing.T) {
 	s, _ := open(t)
 	var plan string

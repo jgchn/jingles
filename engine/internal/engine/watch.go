@@ -80,6 +80,11 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 			e.githubAlert(ctx, fmt.Sprintf("Listing %s's %ss", repo, kind), err)
 			continue
 		}
+		for _, a := range agents {
+			if slices.Contains(cfg.GrantRepos(a.Name), repo) {
+				e.watchedSince(ctx, a.Name, repo) // recorded at the first listing, before any subject
+			}
+		}
 		opts := github.SnapshotOptions{IncludeTeams: cfg.Review.IncludeTeamRequests}
 		for _, key := range keys {
 			snap, err := e.d.GitHub.Snapshot(ctx, kind, key, opts)

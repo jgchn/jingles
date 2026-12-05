@@ -82,8 +82,25 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
 		policy.VarLastHead: st.LastHead, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
-		policy.VarEnds: e.ends(ctx, st.Subject),
+		policy.VarEnds:         e.ends(ctx, st.Subject),
+		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, st.Subject.Repo).UTC(),
 	}
+}
+
+// watchedSince is when the agent first watched repo, kept in the store across
+// restarts; now when the store cannot say.
+func (e *Engine) watchedSince(ctx context.Context, agent, repo string) time.Time {
+	k := agent + " " + repo
+	if t, ok := e.watchedAt[k]; ok {
+		return t
+	}
+	t, err := e.d.Store.WatchedSince(ctx, agent, repo, e.now())
+	if err != nil {
+		e.d.Log.Warn("reading when an agent first watched a repo", "agent", agent, "repo", repo, "err", err)
+		return e.now()
+	}
+	e.watchedAt[k] = t
+	return t
 }
 
 // ends is each agent's newest successful run on the subject, as {end, head}.

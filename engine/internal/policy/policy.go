@@ -37,6 +37,9 @@ const (
 	VarHeldFor  = "held_for"  // how long the current hold has lasted
 	VarLastEnd  = "last_end"  // end state of this agent's last successful run on the subject, or ""
 	VarNow      = "now"       // when the expression is evaluated, for ages such as an ask's
+	// VarWatchedSince is when this agent first watched the subject's repo, so a
+	// first sight can tell a subject new since then from the backlog it found.
+	VarWatchedSince = "watched_since"
 	// VarEnds is every agent's last successful run on the subject, by agent name:
 	// {end, head}, so one agent can act on another's verdict (pr-handoff on the
 	// reviewer's READY).
@@ -48,7 +51,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarEnds}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -69,13 +72,15 @@ var builtinTypes = map[string]*cel.Type{
 	VarLastEnd:  cel.StringType,
 	VarNow:      cel.TimestampType,
 	VarEnds:     cel.MapType(cel.StringType, cel.DynType),
+
+	VarWatchedSince: cel.TimestampType,
 }
 
 // IsBuiltinVar reports whether name is one of the engine's variables, which a
 // scope's fetches and lets may not shadow.
 func IsBuiltinVar(name string) bool {
 	switch name {
-	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow:
+	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
 		return true
 	}
 	return false

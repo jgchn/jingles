@@ -62,7 +62,28 @@ ALTER TABLE pending_pings ADD COLUMN run_head TEXT NOT NULL DEFAULT '';
 		`
 CREATE INDEX runs_status_ended ON runs (status, ended_at);
 DROP INDEX runs_status;
+`,
+		// 8: when each agent first watched each repo (watched_since).
+		`
+CREATE TABLE agent_repos (
+	agent         TEXT    NOT NULL,
+	repo          TEXT    NOT NULL,
+	watched_since INTEGER NOT NULL,
+	PRIMARY KEY (agent, repo)
+);
 `)
+}
+
+// WatchedSince is when the agent first watched repo, recording now as that time
+// when it never has.
+func (s *Store) WatchedSince(ctx context.Context, agent, repo string, now time.Time) (time.Time, error) {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_repos (agent, repo, watched_since) VALUES (?, ?, ?)
+		ON CONFLICT (agent, repo) DO NOTHING`, agent, repo, ts(now)); err != nil {
+		return time.Time{}, err
+	}
+	var at int64
+	err := s.db.QueryRowContext(ctx, "SELECT watched_since FROM agent_repos WHERE agent = ? AND repo = ?", agent, repo).Scan(&at)
+	return fromTS(at), err
 }
 
 // MarkEndApplied records that the run's end state was carried out.
