@@ -59,11 +59,8 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 		// Closed, or moved on: the ping is about a state that is gone.
 		return e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject)
 	}
-	if p.Kind == PingReady && isDraft(shared) {
-		// A draft is not ready to merge; the implementer's draft gets pr-handoff's
-		// ping instead, as today.
-		return e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject)
-	}
+	// A draft pings like any PR, as today; an agent file whose drafts get another
+	// agent's ping instead (the implementer's, pr-handoff's) says so in its end's if:.
 	if p.Kind == PingReady && !e.ready(ctx, cfg, p.Agent, shared) {
 		return nil
 	}
@@ -81,11 +78,6 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	return e.d.Pings.Send(ctx, core.Alert{
 		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: subjectURL(key, shared.Kind()),
 	})
-}
-
-func isDraft(snap core.Snapshot) bool {
-	pr, ok := snap.(*core.PR)
-	return ok && pr.Draft
 }
 
 // ready is the ready ping's rule: CI green or absent (with the agent's
