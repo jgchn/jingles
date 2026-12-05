@@ -217,7 +217,7 @@ func (d *Delivery) newDraft(del proxy.Delivery) (*store.ReviewDraft, error) {
 	commit := del.Request.CommitID()
 	if commit == "" {
 		// Inline comments refer to the diff at the head the agent reviewed.
-		commit = del.Run.HeadSHA
+		commit = del.Run.HeadSHA()
 	}
 	comments := b["comments"]
 	if comments == nil {

@@ -99,7 +99,7 @@ func (r *Request) cel() map[string]any {
 }
 
 func runCEL(r *core.Run) map[string]any {
-	return map[string]any{"id": r.ID, "agent": r.Agent, "head_sha": r.HeadSHA, "pushed": r.Pushed}
+	return map[string]any{"id": r.ID, "agent": r.Agent, "head_sha": r.HeadSHA(), "pushed": r.Pushed}
 }
 
 // maxBody caps what an agent may send: reviews with many comments fit easily.

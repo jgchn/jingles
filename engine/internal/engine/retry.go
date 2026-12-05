@@ -66,7 +66,7 @@ func (e *Engine) failedInARow(ctx context.Context, r *core.Run) (int, error) {
 		if p.ID > r.ID {
 			return 0, nil
 		}
-		if p.Status != core.RunFailed || p.HeadSHA != r.HeadSHA {
+		if p.Status != core.RunFailed || p.Version != r.Version {
 			break
 		}
 		n++
@@ -116,11 +116,11 @@ func (e *Engine) retry(ctx context.Context, cfg *config.Config, f *core.Run) err
 		return err
 	}
 	snap := e.forAgent(ctx, cfg, set.Agents[f.Agent], shared)
-	if cur := snap.CEL(); snap.Head() != f.HeadSHA || !e.watched(set.Agents[f.Agent], cur) || !e.inGrant(ctx, cfg, f.Agent, cur) {
+	if cur := snap.CEL(); snap.Version() != f.Version || !e.watched(set.Agents[f.Agent], cur) || !e.inGrant(ctx, cfg, f.Agent, cur) {
 		return nil
 	}
 	r := &core.Run{
-		Agent: f.Agent, Kind: f.Kind, Subject: f.Subject, Trigger: f.Trigger, HeadSHA: f.HeadSHA,
+		Agent: f.Agent, Kind: f.Kind, Subject: f.Subject, Trigger: f.Trigger, Version: f.Version,
 		Status: core.RunQueued, AgentsConfigMap: name, CreatedAt: e.now(),
 	}
 	if err := e.d.Store.CreateRun(ctx, r); err != nil {

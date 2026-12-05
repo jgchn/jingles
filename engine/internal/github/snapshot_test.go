@@ -559,7 +559,7 @@ func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
 func TestSnapshotByKind(t *testing.T) {
 	c := newClient(t, newFake(t, prRoutes(pullJSON(nil))))
 	snap, err := c.Snapshot(context.Background(), core.KindPR, prKey, SnapshotOptions{})
-	if err != nil || snap.Head() != headSHA {
+	if err != nil || snap.Version() != headSHA {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
 	if _, err := c.Snapshot(context.Background(), "discussion", prKey, SnapshotOptions{}); err == nil {

@@ -47,7 +47,7 @@ cluster: { data_dir: %s }
 func claudeSpec() core.LaunchSpec {
 	return core.LaunchSpec{
 		Run: core.Run{ID: 17, Agent: "pr-reviewer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
-			HeadSHA: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
+			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeClaude, Image: "ghcr.io/jgchn/jingles:main", Model: "opus-internal",
 		Checkout: core.CheckoutRead, Sandbox: true, Token: "run-token-secret",
 	}
@@ -56,7 +56,7 @@ func claudeSpec() core.LaunchSpec {
 func scriptSpec() core.LaunchSpec {
 	return core.LaunchSpec{
 		Run: core.Run{ID: 18, Agent: "pr-assigner", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
-			HeadSHA: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
+			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeScript, Image: "ghcr.io/jgchn/jingles-sandbox:main", Script: "assigner.py",
 		Checkout: core.CheckoutRead, Token: "run-token-secret",
 	}
@@ -112,7 +112,7 @@ func TestJobName(t *testing.T) {
 	if got := JobName(issue); got != "jingles-issue-reviewer-x-1-tip-2" {
 		t.Errorf("JobName(issue) = %s", got)
 	}
-	long := core.Run{ID: 123456, Agent: "pr-reviewer", HeadSHA: strings.Repeat("f", 40),
+	long := core.Run{ID: 123456, Agent: "pr-reviewer", Version: strings.Repeat("f", 40),
 		Subject: core.SubjectKey{Repo: "org/My_Very.Long" + strings.Repeat("-repo", 20), Number: 98765}}
 	name := JobName(long)
 	if len(name) > 63 || !strings.HasSuffix(name, "-98765-fffffff-123456") || strings.Contains(name, "--") ||

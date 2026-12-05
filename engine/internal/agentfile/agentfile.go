@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ type Agent struct {
 	Run         string // runtime script: the code file
 	Checkout    core.Checkout
 	Image       string // a key of config images:; "" for the runtime's default
-	Watch       *Watch
+	Source      *Source
 	Triggers    yamlutil.Named[policy.Expr]
 	FirstSight  policy.Expr
 	Hold        *Hold
@@ -44,12 +45,18 @@ type Agent struct {
 	Body        string // the prompt after the frontmatter
 }
 
-// Watch says which subjects the agent's triggers look at.
-// MaxClosedWithin bounds watch.closed_within, so the closed listing stays short.
+// MaxClosedWithin bounds source.closed_within, so the closed listing stays short.
 const MaxClosedWithin = 90 * 24 * time.Hour
 
-type Watch struct {
-	Subject      core.SubjectKind
+// ConnGitHub is the one connection a source may name for now: the GitHub repos
+// of config.yaml.
+const ConnGitHub = "github"
+
+// Source says where the agent's subjects come from, which kind, and how often
+// its triggers look at them.
+type Source struct {
+	Connection   string
+	Kind         core.SubjectKind
 	Every        time.Duration
 	IgnoreChecks string // a config.yaml key listing checks to leave out of ci
 	// ClosedWithin also watches subjects closed this recently: their triggers run
@@ -73,14 +80,36 @@ type Ack struct {
 // End is what follows one end state.
 type End struct {
 	Next string // hand the subject to this agent
-	Ping string // send one alert of this kind per head
-	If   policy.Expr
+	Ping string // send one alert of this kind per version
+	// If gates next: and ping:, when the run ends.
+	If policy.Expr
+	// Until holds the ping back until it is true on the version the run ended on
+	// (green CI, say); a newer version or a close drops it.
+	Until policy.Expr
+	// Do is an end action (one of EndActions), carried out whenever a run ends
+	// in this state, whatever if: says: what it undoes is not only the owner's.
+	Do string
+}
+
+// EndAction is an action an end's do: names. The grant must list Grant under
+// act:, so an agent file cannot do more than its grant allows.
+type EndAction struct {
+	Connection string
+	Kind       core.SubjectKind
+	Grant      string
+}
+
+// EndActions are the actions do: may name.
+var EndActions = map[string]EndAction{
+	// Jingles' own approvals of older heads still count toward branch
+	// protection, so an end that does not find the PR ready takes them back.
+	"github.dismiss_stale_approvals": {Connection: ConnGitHub, Kind: core.KindPR, Grant: "pr.review.dismiss"},
 }
 
 // FirstSight is the name hold.for uses for the first_sight expression.
 const FirstSight = "first_sight"
 
-// DefaultEvery is a watch's poll interval when it names none.
+// DefaultEvery is a source's poll interval when it names none.
 const DefaultEvery = time.Minute
 
 // frontmatter is the YAML as written; Agent is what it means.
@@ -94,7 +123,7 @@ type frontmatter struct {
 	Run         string                      `yaml:"run"`
 	Checkout    string                      `yaml:"checkout"`
 	Image       string                      `yaml:"image"`
-	Watch       *watchYAML                  `yaml:"watch"`
+	Source      *sourceYAML                 `yaml:"source"`
 	Triggers    yamlutil.Named[policy.Expr] `yaml:"triggers"`
 	FirstSight  policy.Expr                 `yaml:"first_sight"`
 	Hold        *holdYAML                   `yaml:"hold"`
@@ -105,8 +134,9 @@ type frontmatter struct {
 	Gate        string                      `yaml:"gate"`
 }
 
-type watchYAML struct {
-	Subject      string             `yaml:"subject"`
+type sourceYAML struct {
+	Connection   string             `yaml:"connection"`
+	Kind         string             `yaml:"kind"`
 	Every        *yamlutil.Duration `yaml:"every"`
 	IgnoreChecks string             `yaml:"ignore_checks"`
 	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
@@ -122,9 +152,11 @@ type holdYAML struct {
 }
 
 type endYAML struct {
-	Next string      `yaml:"next"`
-	Ping string      `yaml:"ping"`
-	If   policy.Expr `yaml:"if"`
+	Next  string      `yaml:"next"`
+	Ping  string      `yaml:"ping"`
+	If    policy.Expr `yaml:"if"`
+	Until policy.Expr `yaml:"until"`
+	Do    string      `yaml:"do"`
 }
 
 // toolList is "Bash, Read" or a YAML list.
@@ -233,6 +265,8 @@ func Parse(file, text string) (*Agent, error) {
 	for i := 0; i < len(m.Content); i += 2 {
 		if k := m.Content[i].Value; slices.Contains(grantKeys, k) {
 			return nil, fmt.Errorf("%s: grants live in config.yaml, not in an agent file", k)
+		} else if k == "watch" {
+			return nil, errors.New("watch: is now source: { connection: github, kind: pr or issue, every: ... }")
 		}
 	}
 	var fm frontmatter
@@ -315,28 +349,31 @@ func Parse(file, text string) (*Agent, error) {
 	}
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
-	if w := fm.Watch; w != nil {
-		a.Watch = &Watch{Subject: core.SubjectKind(w.Subject), Every: DefaultEvery, IgnoreChecks: w.IgnoreChecks,
-			ClosedWithin: w.ClosedWithin.D()}
-		if !a.Watch.Subject.Valid() {
-			bad("watch.subject must be pr or issue, got %q", w.Subject)
+	if w := fm.Source; w != nil {
+		a.Source = &Source{Connection: w.Connection, Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
+			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
+		if w.Connection != ConnGitHub {
+			bad("source.connection must be %s, got %q", ConnGitHub, w.Connection)
+		}
+		if !a.Source.Kind.Valid() {
+			bad("source.kind must be pr or issue, got %q", w.Kind)
 		}
 		if w.Every != nil {
-			a.Watch.Every = w.Every.D()
+			a.Source.Every = w.Every.D()
 		}
-		if a.Watch.Every < 10*time.Second {
-			bad("watch.every must be at least 10s")
+		if a.Source.Every < 10*time.Second {
+			bad("source.every must be at least 10s")
 		}
 		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
-			bad("watch.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
+			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
 		}
 		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
-			bad("watch.closed_within must be between 0 and %s", MaxClosedWithin)
+			bad("source.closed_within must be between 0 and %s", MaxClosedWithin)
 		}
 	}
-	needsWatch := func(what string) {
-		if a.Watch == nil {
-			bad("%s needs watch:", what)
+	needsSource := func(what string) {
+		if a.Source == nil {
+			bad("%s needs source:", what)
 		}
 	}
 	for i := range a.Triggers {
@@ -349,16 +386,16 @@ func Parse(file, text string) (*Agent, error) {
 		}
 	}
 	if len(a.Triggers) > 0 {
-		needsWatch("triggers")
+		needsSource("triggers")
 	}
 	if !a.FirstSight.IsZero() {
-		needsWatch("first_sight")
+		needsSource("first_sight")
 		if err := a.FirstSight.Compile(watchEnv, true); err != nil {
 			bad("first_sight: %w", err)
 		}
 	}
 	if h := fm.Hold; h != nil {
-		needsWatch("hold")
+		needsSource("hold")
 		a.Hold = &Hold{For: h.For, Until: h.Until}
 		if len(h.For) == 0 {
 			bad("hold.for must name the triggers it holds")
@@ -392,7 +429,7 @@ func Parse(file, text string) (*Agent, error) {
 	}
 	a.Ends = map[string]*End{}
 	for _, it := range fm.Ends {
-		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, If: it.Value.If}
+		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, If: it.Value.If, Until: it.Value.Until, Do: it.Value.Do}
 		a.Ends[it.Name] = end
 		if !stateRE.MatchString(it.Name) {
 			bad("ends: %q is not an uppercase end state", it.Name)
@@ -406,6 +443,22 @@ func Parse(file, text string) (*Agent, error) {
 		if !end.If.IsZero() {
 			if err := end.If.Compile(watchEnv, true); err != nil {
 				bad("ends.%s.if: %w", it.Name, err)
+			}
+		}
+		if !end.Until.IsZero() {
+			if end.Ping == "" {
+				bad("ends.%s.until: holds back a ping, and there is none", it.Name)
+			} else if err := end.Until.Compile(watchEnv, true); err != nil {
+				bad("ends.%s.until: %w", it.Name, err)
+			}
+		}
+		if end.Do != "" {
+			act, ok := EndActions[end.Do]
+			switch {
+			case !ok:
+				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions)), ", "))
+			case a.Source == nil || a.Source.Connection != act.Connection || a.Source.Kind != act.Kind:
+				bad("ends.%s.do: %s needs source: { connection: %s, kind: %s }", it.Name, end.Do, act.Connection, act.Kind)
 			}
 		}
 	}
@@ -422,6 +475,18 @@ func Parse(file, text string) (*Agent, error) {
 		return a, errors.Join(e...)
 	}
 	return a, nil
+}
+
+// CheckGrant reports the end actions the agent's do: names that its grant does
+// not allow; granted says whether the grant lists an action under act:.
+func (a *Agent) CheckGrant(granted func(action string) bool) error {
+	var e []error
+	for _, state := range a.EndStates() {
+		if do := a.Ends[state].Do; do != "" && !granted(EndActions[do].Grant) {
+			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, do, EndActions[do].Grant))
+		}
+	}
+	return errors.Join(e...)
 }
 
 // InstallForm is the file as claude --agent sees it: only name, description,

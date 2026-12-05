@@ -15,7 +15,7 @@ This is a draft, to be built as a Go rewrite of the whole controller.
 | Alerts and Slack | A minimal built-in alert sink in the engine (a Slack workflow webhook, or a comment on a GitHub issue) for alerts and pings only: ready, blocked, rejected, and the CI approver's "Needs your look". Chime's Python goes with the rest; the full Slack bot (digest, commands) is a later agent (Part 6). |
 | Control issue | Dropped at cutover. `/pause`, `/resume`, `/rereview`, and `/approveci` come back later as Slack bot commands; until then, `oc` and config changes. |
 | State with no trace on GitHub | Imported once at cutover: assigner `skip` decisions and CI approver decisions (`assignments`, `ci_approvals`) from the Python database. |
-| Stale-approval dismissal | An engine hook: whenever a reviewer run ends in a non-READY state on a newer head, the engine dismisses Jingles' own older approvals, posted review or not. |
+| Stale-approval dismissal | An end action the agent file declares (`do: github.dismiss_stale_approvals` on the reviewer's CONTINUE and REJECT ends) and the grant allows (`pr.review.dismiss`): Jingles' own approvals of older heads are dismissed, posted review or not. |
 | Script agent language | Any language the agent's image provides. The assigner and CI approver are ported as Python scripts first; rewriting them later is optional. |
 | Where agents and permissions live | Both in ConfigMaps on the cluster, under one gate: agent files in hash-named, immutable ConfigMaps built from `config/agents/` on deploy, grants in `config.yaml` (Part 2, Part 3). Not synced from the public repo. |
 | Permission granularity | Finer than GitHub's read and write: per action, bound to the run's subject, with scopes and per-run counts (Part 3). |
@@ -83,7 +83,7 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
   ```
 
 - **Discovery.** The controller lists and watches ConfigMaps labeled `jingles.io/agents` (its Role gains `get`, `list`, `watch`, and `delete` on `configmaps`). The newest one that validates becomes current; one that fails keeps the last good one current, with one alert. Each run pins one ConfigMap by name when it is queued, and its pod mounts that ConfigMap, which is immutable, so nothing changes under a running agent. Retention: the controller keeps the newest 5 plus every one a queued or running run pins, and deletes the rest itself. `oc apply --prune` must not cover this label, since it would delete pinned versions.
-- **Validation.** Every file whose frontmatter has `kind: agent` is an agent. Files without frontmatter are criteria (gate and judge criteria, shared prompt parts). Each agent name must be defined by exactly one file; a duplicate disables every file claiming it, with an alert. `pr-assigner.md` and `pr-ci-approver.md` have no frontmatter today, so they gain it (`kind: agent`, `runtime: script`, `run:`), and their bodies stay the criteria their scripts send to the model; without it, discovery would skip them. An invalid agent is disabled with an alert; the others keep running. An agent with no grant (Part 3) stays disabled. Engine keys (`watch`, `hold`, `ends`, and so on) are removed before the file is installed for `claude --agent`.
+- **Validation.** Every file whose frontmatter has `kind: agent` is an agent. Files without frontmatter are criteria (gate and judge criteria, shared prompt parts). Each agent name must be defined by exactly one file; a duplicate disables every file claiming it, with an alert. `pr-assigner.md` and `pr-ci-approver.md` have no frontmatter today, so they gain it (`kind: agent`, `runtime: script`, `run:`), and their bodies stay the criteria their scripts send to the model; without it, discovery would skip them. An invalid agent is disabled with an alert; the others keep running. An agent with no grant (Part 3) stays disabled. Engine keys (`source`, `hold`, `ends`, and so on) are removed before the file is installed for `claude --agent`.
 - **Grants reload in place.** `jingles-config` is mounted as a directory at `/etc/jingles` (no `subPath`), so the kubelet replaces `config.yaml` in place after an apply. The Go controller watches the file and reloads it; a config that fails validation keeps the last good one, with one alert. No restart.
 
 ### What is enforced where
@@ -98,18 +98,19 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
 
 ### Watching and change detection
 
-- **Subjects.** The engine has built-in snapshots for the subjects that exist today, `pr` and `issue`: head, state, draft, author, base, `mergeable`, CI state, review requests, and human activity. CI state is computed as DESIGN 4.3 does (newest check run per name per suite, superseded Actions runs left out, held `pull_request` runs as `awaiting_approval`, which needs the REST Actions runs endpoint), minus the agent's `ignore_checks`. `requested_ever` reads the timeline's review request events for me or my teams (Organization members read, refreshed daily), so "requested at any point" survives GitHub dropping me from pending reviewers. Later subject kinds can be a GraphQL query with an `item:` path.
+- **Sources.** An agent's `source:` names a connection (only `github` for now), a subject kind, and how often to look: `source: { connection: github, kind: pr, every: 1m }`, plus `ignore_checks:` and `closed_within:` for GitHub. Unknown keys fail the file at load.
+- **Subjects.** The engine has built-in snapshots for the subjects that exist today, `pr` and `issue`: `version` (a PR's head commit; an issue has none), state, draft, author, base, `mergeable`, CI state, review requests, and human activity. CI state is computed as DESIGN 4.3 does (newest check run per name per suite, superseded Actions runs left out, held `pull_request` runs as `awaiting_approval`, which needs the REST Actions runs endpoint), minus the agent's `ignore_checks`. `requested_ever` reads the timeline's review request events for me or my teams (Organization members read, refreshed daily), so "requested at any point" survives GitHub dropping me from pending reviewers. Later subject kinds can be a GraphQL query with an `item:` path.
 - **Cost.** The watch is per repo: the engine runs it once for each repo in the grant's `repos:` (default: `config.yaml` `repos`) and binds `{repo}` (and `$owner`, `$repo` for GraphQL). The cheap signal is the REST list (`GET /repos/{repo}/pulls?state=open&sort=updated`), ETag-cached so a 304 is free as in DESIGN 3.1; only subjects whose list entry changed, or that are held, are re-snapshotted. GraphQL has no ETag or 304, and its point cost grows with agents, repos, and nested connections, so a GraphQL watch is charged against a per-agent points budget, and the engine records each query's `rateLimit.cost`. Agents watching the same subject kind share one snapshot per cycle.
-- **Marker-aware triggers.** `triggers:` are named CEL expressions over `old` and `new` snapshots, plus `ends`, each agent's last successful run on the subject as `{end, head}`, so one agent can follow another's verdict. `human_activity_at` counts only comments and reviews without a Jingles marker, so an agent's own comment, which bumps `updatedAt`, never triggers anything. CI finishing does not change `updatedAt` either, which is why held subjects are re-snapshotted every cycle.
+- **Marker-aware triggers.** `triggers:` are named CEL expressions over `old` and `new` snapshots, plus `ends`, each agent's last successful run on the subject as `{end, version}`, so one agent can follow another's verdict. `activity_at` counts only comments and reviews without a Jingles marker, so an agent's own comment, which bumps `updatedAt`, never triggers anything. CI finishing does not change `updatedAt` either, which is why held subjects are re-snapshotted every cycle.
 - **Closed subjects.** A watch sees open subjects only, unless it sets `closed_within:` (say `14d`, for the issue reviewer's reopen requests): then the engine also lists subjects closed within that window, and the agent's triggers run on them (snapshots carry `closed_at`, and an issue's `closed_by`). A subject first seen closed gets a baseline only.
-- **First sight.** A subject the engine has not seen gets a baseline, not a run, unless the agent's `first_sight:` expression holds (for the reviewer: the head differs from the head of its last marked review). After a restart this keeps the engine from re-running everything. `watched_since` (when this agent first listed this repo, kept across restarts) lets `first_sight:` still run on what is new, such as an issue opened after the agent started watching, and a `first_sight` listed in `hold.for` starts a hold, so an ask found open waits for its answer.
+- **First sight.** A subject the engine has not seen gets a baseline, not a run, unless the agent's `first_sight:` expression holds (for the reviewer: the version differs from `last_version`, the head of its last marked review). After a restart this keeps the engine from re-running everything. `watched_since` (when this agent first listed this repo, kept across restarts) lets `first_sight:` still run on what is new, such as an issue opened after the agent started watching, and a `first_sight` listed in `hold.for` starts a hold, so an ask found open waits for its answer.
 - **Loop limits, built in.** At most `rounds:` runs of an agent per subject (5 for the fixer) until a person wakes the subject (a push, an unmarked comment, a review request; CI failures and conflicts alone do not reset it), then the agent's `stuck:` end. A run whose result says to hand off but that made no successful write and no push also ends `stuck:` (today's "`CONTINUE` with nothing done becomes `BLOCKED`"). A subject with no human activity for 48h goes dormant until it changes; a dormant subject keeps its hold (acks stop), so a review held for CI still runs when CI goes green.
-- **Holds.** `hold:` delays a run that some triggers start until a CEL predicate holds, re-polled each cycle; it is a trigger-time hold, never a held action. A new head restarts the hold (`held_for` resets), so a burst of pushes gets one run. Triggers not listed in `hold.for` skip it. While held, `hold.ack` reacts once to a comment matching its pattern. In `manual` mode the ack is skipped like every other action.
+- **Holds.** `hold:` delays a run that some triggers start until a CEL predicate holds, re-polled each cycle; it is a trigger-time hold, never a held action. A new version restarts the hold (`held_for` resets), so a burst of pushes gets one run. Triggers not listed in `hold.for` skip it. While held, `hold.ack` reacts once to a comment matching its pattern. In `manual` mode the ack is skipped like every other action.
 
 ### Runs and how they end
 
-- **Run.** Today's pod: `claude --agent <name>`, with a checkout only when the agent asks for one (`checkout: read` or `write`) and the sandbox only when it lists that tool. The engine writes `$JINGLES_RUN_CONTEXT`: the subject, the trigger, `last_head` (the head of this agent's last successful run, which replaces `review-context.json`'s `last_reviewed_sha`), the rendered grant, the settings of `config.yaml` (what CEL sees as `config`, durations in seconds), so a script reads them there and parses no YAML, and the audit entries of an earlier run on this head that a crash cut short, so a rerun knows what is already done.
-- **Ends.** The agent file names its result line (`VERDICT`, `STATUS`) and maps each end state to what follows: `next:` hands the subject to another agent, `ping:` sends one alert per head through the alert sink, and `if:` limits either. A missing or unknown line fails the run with an alert. `next:` is the reviewer to fixer loop: the next agent runs on the same subject (one active run per subject keeps them serial), and its own hold applies, so the review after a fixer push waits for green CI. A fixer `DONE` while a review is held leaves that hold in place.
+- **Run.** Today's pod: `claude --agent <name>`, with a checkout only when the agent asks for one (`checkout: read` or `write`) and the sandbox only when it lists that tool. The engine writes `$JINGLES_RUN_CONTEXT`: the subject, the trigger, `last_version` (the subject's version at this agent's last successful run, which replaces `review-context.json`'s `last_reviewed_sha`), the rendered grant, the settings of `config.yaml` (what CEL sees as `config`, durations in seconds), so a script reads them there and parses no YAML, and the audit entries of an earlier run on this head that a crash cut short, so a rerun knows what is already done.
+- **Ends.** The agent file names its result line (`VERDICT`, `STATUS`) and maps each end state to what follows: `next:` hands the subject to another agent, `ping:` sends one alert per version through the alert sink, `if:` limits either when the run ends, and `until:` holds the ping back until it is true on the same version (green CI, say), dropping it if the version moves on or the subject closes. `do:` names an end action, carried out on every run that ends in that state whatever `if:` says; the file fails at load when the action is unknown or does not fit the source, and deploy fails when the grant does not list the action's grant entry (`github.dismiss_stale_approvals` needs `pr.review.dismiss`). A missing or unknown line fails the run with an alert. `next:` is the reviewer to fixer loop: the next agent runs on the same subject (one active run per subject keeps them serial), and its own hold applies, so the review after a fixer push waits for green CI. A fixer `DONE` while a review is held leaves that hold in place.
 - **Retries.** A run that fails (a nonzero exit, no or an invalid result line, a timeout) is run again on the same subject, head, and trigger after 5, 15, and 45 minutes, then, for a script agent, hourly while its head is unchanged and its subject open (alerting at most once a day), and for a `claude` agent not again until a trigger fires, since each try costs a model run. Each failure alerts. A rerun uses no round and asks no gate, and a newer run, a new head, or a closed subject ends the retries. A script exits nonzero to mean "decide later" (the model is down).
 - **Gate.** Optional: one cheap LLM call with no tools against a criteria file, given the subject snapshot, so a pod starts only when the gate says the subject needs attention. A gate filters; it never replaces hard rules that code must keep.
 - **Shared policy.** One active run per subject, the global cap (8), the 60 minute timeout, config pinning, pause, quiet hours for pings, an audit log of every call. None of it depends on what the agent does.
@@ -124,15 +125,16 @@ description: "Reviews a GitHub PR on the Jingles cluster and posts what the auth
 model: inherit
 tools: Bash, Read, Grep, Glob, Write
 checkout: read
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
   ignore_checks: review.ignore_checks    # a key of config.yaml
 triggers:
-  new_code: old.head != new.head || old.state != new.state || old.draft != new.draft
+  new_code: old.version != new.version || old.state != new.state || old.draft != new.draft
   requested: new.last_requested_at > old.last_requested_at
-  human: new.human_activity_at > old.human_activity_at
-first_sight: new.head != last_head
+  human: new.activity_at > old.activity_at
+first_sight: new.version != last_version
 hold:
   for: [new_code, first_sight]
   until: >
@@ -143,14 +145,17 @@ hold:
     reaction: eyes
 result_line: VERDICT
 ends:
-  CONTINUE: { next: pr-fixer, if: subject.author == me }
-  READY: { ping: ready, if: subject.author == me }
-  REJECT: { ping: rejected, if: subject.author == me }
+  CONTINUE: { next: pr-fixer, if: subject.author == me, do: github.dismiss_stale_approvals }
+  READY:
+    ping: ready
+    if: subject.author == me
+    until: new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
+  REJECT: { ping: rejected, if: subject.author == me, do: github.dismiss_stale_approvals }
   CLOSED: {}
 ---
 ```
 
-`awaiting_approval` is neither `success` nor `none`, so held CI keeps the hold shut. The `ready` ping keeps today's rule (my PR, green and mergeable after a READY review) as part of the `ready` ping kind.
+`awaiting_approval` is neither `success` nor `none`, so held CI keeps the hold shut. The `ready` ping keeps today's rule (my PR, green and mergeable after a READY review) in the agent file: `if:` picks my PR when the run ends, and `until:` waits for green CI and no conflict, so the engine has no rule of its own for any ping kind.
 
 ### Assigner and CI approver: script agents
 
@@ -401,7 +406,7 @@ GitHub is the built-in service. The token rule holds for every service: only the
 
 ### Sources
 
-A GitHub watch (Part 2) is one kind of source. Two more:
+A GitHub `source:` (Part 2) is one kind of source. Two more:
 
 - **`schedule:`** a cron expression, for a digest or a summary. The subject is the schedule itself.
 - **`listen:`** a code file the engine runs as a long-lived pod, restarted if it dies, whose stdout lines are events. Slack's Socket Mode needs the app-level `xapp` token and a long-lived, bidirectional WebSocket in which every envelope is acknowledged; request and response proxying cannot carry that, so either the listener holds the app-level token itself (it can receive events and acknowledge them, but not post, which needs the bot token in the proxy) or the engine grows a WebSocket relay. The listener acknowledges an envelope only after the engine has recorded the event durably, and the engine drops duplicates by event id, so a restart neither loses nor repeats one. It drops events from anyone but `dm_user`, and the engine checks again. The subject key is the Slack thread (`channel:thread_ts`). A `claude` pod per message costs 30 to 60 seconds before the first reply.
@@ -478,10 +483,10 @@ Each behavior today and where it lives after the rewrite. The rewrite PR lists e
 | Ready, blocked, rejected pings once per head, quiet hours | Engine `ping:` and the alert sink |
 | Review delivery: modes, pending review rules, waiting drafts, outcome-unknown dedupe, `sync_drafts` and feedback, refused reviews | Built-in review delivery behind `pr.review` and `pr.approve` |
 | HTML comment stripping, markers | Engine (`api-proxy`) |
-| `review-context.json`: `last_reviewed_sha` | Engine: `last_head` in `$JINGLES_RUN_CONTEXT` |
+| `review-context.json`: `last_reviewed_sha` | Engine: `last_version` in `$JINGLES_RUN_CONTEXT` |
 | `review-context.json`: Jingles threads | Agent file: the reviewer reads threads through `api-proxy` and recognizes markers |
 | Resolve own threads, react, approve when green | Actions and scopes (`own`, `reactable`, `when-green`) |
-| Dismiss stale approvals after a non-READY review of a newer head | Engine hook on the reviewer's non-READY end states, using `pr.review.dismiss: own-approval` |
+| Dismiss stale approvals after a non-READY review of a newer head | End action `do: github.dismiss_stale_approvals` on the reviewer's CONTINUE and REJECT end states, allowed by `pr.review.dismiss: own-approval` |
 | Fixer push and its checks | Built-in `pr.push` |
 | Fixer replies and comment, never twice | Actions; `api-proxy` markers and idempotency |
 | Fixer CI logs (last 64 KiB, superseded runs left out) | Read action `actions.logs.read` following redirects; superseded runs from the `ci` snapshot |

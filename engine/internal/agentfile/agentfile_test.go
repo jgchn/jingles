@@ -28,7 +28,7 @@ description: "Keeps one of my PRs moving."
 model: inherit
 tools: [Bash, Read, Grep, Glob, Edit, Write]
 checkout: write
-watch: { subject: pr }
+source: { connection: github, kind: pr }
 triggers:
   ci_failed: new.ci.state == "failure" && old.ci.state != "failure"
 result_line: STATUS
@@ -48,7 +48,7 @@ name: pr-assigner
 runtime: script
 run: assigner.py
 checkout: read
-watch: { subject: pr, every: 5m }
+source: { connection: github, kind: pr, every: 5m }
 triggers:
   new_pr: old == null
 ---
@@ -66,8 +66,8 @@ func TestDesignDocReviewer(t *testing.T) {
 	if strings.Join(a.Tools, ",") != "Bash,Read,Grep,Glob,Write" {
 		t.Errorf("tools = %v", a.Tools)
 	}
-	if a.Watch.Subject != core.KindPR || a.Watch.Every != time.Minute || a.Watch.IgnoreChecks != "review.ignore_checks" {
-		t.Errorf("watch = %+v", a.Watch)
+	if src := a.Source; src.Connection != ConnGitHub || src.Kind != core.KindPR || src.Every != time.Minute || src.IgnoreChecks != "review.ignore_checks" {
+		t.Errorf("source = %+v", src)
 	}
 	if strings.Join(a.Triggers.Names(), ",") != "new_code,requested,human" {
 		t.Errorf("triggers = %v", a.Triggers.Names())
@@ -86,8 +86,11 @@ func TestDesignDocReviewer(t *testing.T) {
 	if c := a.Ends["CONTINUE"]; c.Next != "pr-fixer" || c.If.Program() == nil {
 		t.Errorf("CONTINUE = %+v", c)
 	}
-	if a.Ends["READY"].Ping != "ready" {
-		t.Error("READY should ping ready")
+	if r := a.Ends["READY"]; r.Ping != "ready" || r.Until.Program() == nil || r.Do != "" {
+		t.Errorf("READY = %+v", r)
+	}
+	if a.Ends["REJECT"].Do != "github.dismiss_stale_approvals" {
+		t.Error("REJECT should dismiss stale approvals")
 	}
 	if !a.UsesSandbox() {
 		t.Error("a reviewer with Bash and a checkout gets the sandbox")
@@ -158,8 +161,12 @@ func TestParseErrors(t *testing.T) {
 		{"bad runtime", "model: inherit", "model: inherit\nruntime: python", "runtime must be"},
 		{"run on claude", "model: inherit", "model: inherit\nrun: x.py", "run: is for runtime: script"},
 		{"bad checkout", "checkout: write", "checkout: all", "checkout must be"},
-		{"bad subject", "subject: pr", "subject: discussion", "watch.subject"},
-		{"fast watch", "subject: pr", "subject: pr, every: 1s", "at least 10s"},
+		{"bad kind", "kind: pr }", "kind: discussion }", "source.kind"},
+		{"other connection", "connection: github", "connection: slack", "source.connection must be github"},
+		{"no connection", "connection: github, ", "", "source.connection must be github"},
+		{"fast source", "kind: pr }", "kind: pr, every: 1s }", "at least 10s"},
+		{"unknown source key", "kind: pr }", "kind: pr, schedule: '0 8 * * *' }", "field schedule not found"},
+		{"old watch key", "source: { connection: github, kind: pr }", "watch: { subject: pr }", "watch: is now source:"},
 		{"trigger syntax", `old.ci.state != "failure"`, `old.ci.state !=`, "triggers.ci_failed"},
 		{"trigger uses request", `old.ci.state != "failure"`, `request.body == null`, "undeclared reference to 'request'"},
 		{"trigger not bool", `new.ci.state == "failure" && old.ci.state != "failure"`, `new.ci.state + "x"`, "must be a bool"},
@@ -171,9 +178,11 @@ func TestParseErrors(t *testing.T) {
 		{"bad ping", "ping: blocked", "ping: Blocked!", "not a ping kind"},
 		{"end if syntax", "DONE: {}", "DONE: { if: 'subject.author ==' }", "ends.DONE.if"},
 		{"unknown end key", "DONE: {}", "DONE: { then: x }", "field then not found"},
+		{"unknown end action", "DONE: {}", "DONE: { do: github.merge }", `ends.DONE.do: "github.merge" is not an end action`},
+		{"until without ping", "DONE: {}", "DONE: { until: 'true' }", "ends.DONE.until: holds back a ping"},
 		{"stuck not an end", "stuck: BLOCKED", "stuck: GIVE_UP", "not one of ends"},
 		{"rounds without stuck", "stuck: BLOCKED\n", "", "rounds needs stuck"},
-		{"triggers without watch", "watch: { subject: pr }\n", "", "triggers needs watch"},
+		{"triggers without source", "source: { connection: github, kind: pr }\n", "", "triggers needs source:"},
 		{"hold of unknown trigger", "result_line: STATUS", "hold: { for: [pushed], until: 'true' }\nresult_line: STATUS", `"pushed" is not a trigger`},
 		{"hold of undefined first_sight", "result_line: STATUS", "hold: { for: [first_sight], until: 'true' }\nresult_line: STATUS", "first_sight is not defined"},
 		{"hold without until", "result_line: STATUS", "hold: { for: [ci_failed] }\nresult_line: STATUS", "hold.until is required"},
@@ -195,12 +204,33 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+// An end action is checked against the source when the file loads and against
+// the grant at deploy, so an agent file cannot do what its grant does not allow.
+func TestEndActionRules(t *testing.T) {
+	text := strings.Replace(fixer, "DONE: {}", "DONE: { do: github.dismiss_stale_approvals }", 1)
+	a, err := Parse("pr-fixer.md", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckGrant(func(act string) bool { return act == "pr.review.dismiss" }); err != nil {
+		t.Errorf("granted: %v", err)
+	}
+	err = a.CheckGrant(func(string) bool { return false })
+	if err == nil || !strings.Contains(err.Error(), "ends.DONE.do: github.dismiss_stale_approvals needs pr.review.dismiss") {
+		t.Errorf("not granted: err = %v", err)
+	}
+	_, err = Parse("pr-fixer.md", strings.Replace(text, "kind: pr }", "kind: issue }", 1))
+	if err == nil || !strings.Contains(err.Error(), "needs source: { connection: github, kind: pr }") {
+		t.Errorf("on issues: err = %v", err)
+	}
+}
+
 func TestScriptAgent(t *testing.T) {
 	a, err := Parse("pr-assigner.md", assigner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Runtime != core.RuntimeScript || a.Run != "assigner.py" || a.Watch.Every != 5*time.Minute || a.UsesSandbox() {
+	if a.Runtime != core.RuntimeScript || a.Run != "assigner.py" || a.Source.Every != 5*time.Minute || a.UsesSandbox() {
 		t.Errorf("assigner = %+v", a)
 	}
 	if _, err := Parse("x.md", strings.Replace(assigner, "run: assigner.py\n", "", 1)); err == nil || !strings.Contains(err.Error(), "needs run:") {

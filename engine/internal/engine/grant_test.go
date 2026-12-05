@@ -38,10 +38,10 @@ func TestSnapshotsServeTheWatchsSnapshot(t *testing.T) {
 	live := &liveSnapshots{}
 	s := &Snapshots{Store: h.st, GitHub: live, Config: h.deps.Config}
 	h.st.PutSubject(h.ctx, pr(1), t0)
-	if snap, err := s.Subject(h.ctx, core.KindPR, key(1)); err != nil || snap.Head() != shaA || live.reads != 0 {
+	if snap, err := s.Subject(h.ctx, core.KindPR, key(1)); err != nil || snap.Version() != shaA || live.reads != 0 {
 		t.Errorf("stored subject = %v, %v (%d live reads)", snap, err, live.reads)
 	}
-	if snap, err := s.Subject(h.ctx, core.KindPR, key(2)); err != nil || snap.Head() != shaC || live.reads != 1 {
+	if snap, err := s.Subject(h.ctx, core.KindPR, key(2)); err != nil || snap.Version() != shaC || live.reads != 1 {
 		t.Errorf("unseen subject = %v, %v", snap, err)
 	}
 	// A stored snapshot of another kind is not the subject asked for.

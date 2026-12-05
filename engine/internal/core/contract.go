@@ -81,13 +81,14 @@ const (
 // RunContext is what the controller tells a run before it starts. It replaces
 // review-context.json and the per-agent output files.
 type RunContext struct {
-	RunID    int64       `json:"run_id"`
-	Agent    string      `json:"agent"`
-	Subject  SubjectKey  `json:"subject"`
-	Kind     SubjectKind `json:"kind"`
-	Trigger  string      `json:"trigger"`
-	HeadSHA  string      `json:"head_sha,omitempty"`
-	LastHead string      `json:"last_head,omitempty"` // this agent's last successful run's head
+	RunID   int64       `json:"run_id"`
+	Agent   string      `json:"agent"`
+	Subject SubjectKey  `json:"subject"`
+	Kind    SubjectKind `json:"kind"`
+	Trigger string      `json:"trigger"`
+	HeadSHA string      `json:"head_sha,omitempty"`
+	// LastVersion is the subject's version at this agent's last successful run.
+	LastVersion string `json:"last_version,omitempty"`
 	// Grant is the run's grant rendered for the prompt: what it may read and do.
 	Grant string `json:"grant"`
 	// Posting is the subject's posting mode, manual or auto.

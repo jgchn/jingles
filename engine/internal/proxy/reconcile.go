@@ -69,7 +69,7 @@ func (p *Proxy) alreadyPosted(ctx context.Context, c *call, action, body string)
 	}
 	for _, e := range entries {
 		m, ok := policy.ParseMarker(e.Marker)
-		if e.Body != body || !ok || m.SHA != c.run.HeadSHA {
+		if e.Body != body || !ok || m.SHA != c.run.HeadSHA() {
 			continue
 		}
 		switch e.Outcome {

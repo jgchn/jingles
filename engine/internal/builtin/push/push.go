@@ -96,8 +96,8 @@ func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRe
 	if err != nil {
 		return nil, err
 	}
-	if head := pr.Head.SHA; head != run.HeadSHA && (last == "" || head != last) {
-		return nil, notNow("the PR head moved to %s since this run started at %s", short(head), short(run.HeadSHA))
+	if head := pr.Head.SHA; head != run.HeadSHA() && (last == "" || head != last) {
+		return nil, notNow("the PR head moved to %s since this run started at %s", short(head), short(run.HeadSHA()))
 	}
 	err = p.verified(ctx, run, req.Commit, pr.Head.SHA, pr.Base.Ref, func(dir, ref string) error {
 		// The lease is the head checked above: a branch force-pushed back to an
@@ -148,7 +148,7 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	}
 	// The run checked out the default branch's tip as its head; a run with none
 	// builds on the tip now.
-	from := run.HeadSHA
+	from := run.HeadSHA()
 	if from == "" {
 		from = tip
 	} else if !ancestor(ctx, dir, from, tip) {

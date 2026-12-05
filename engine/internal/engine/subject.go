@@ -16,15 +16,15 @@ import (
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// ignoreChecks is the agent's watch.ignore_checks list from config. A key that is
+// ignoreChecks is the agent's source.ignore_checks list from config. A key that is
 // not a list is reported and ignores nothing, so CI never reads greener than it is.
 func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentfile.Agent) []string {
-	if a.Watch == nil || a.Watch.IgnoreChecks == "" {
+	if a.Source == nil || a.Source.IgnoreChecks == "" {
 		return nil
 	}
-	l, err := cfg.StringList(a.Watch.IgnoreChecks)
+	l, err := cfg.StringList(a.Source.IgnoreChecks)
 	if err != nil {
-		e.alert(ctx, "config", fmt.Sprintf("%s: watch.ignore_checks: %v", a.Name, err), nil)
+		e.alert(ctx, "config", fmt.Sprintf("%s: source.ignore_checks: %v", a.Name, err), nil)
 		return nil
 	}
 	return l
@@ -80,7 +80,7 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 	return map[string]any{
 		policy.VarOld: o, policy.VarNew: cur, policy.VarSubject: cur,
 		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(),
-		policy.VarLastHead: st.LastHead, policy.VarHeldFor: heldFor,
+		policy.VarLastVersion: st.LastVersion, policy.VarHeldFor: heldFor,
 		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 		policy.VarEnds:         e.ends(ctx, st.Subject),
 		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, st.Subject.Repo).UTC(),
@@ -103,7 +103,7 @@ func (e *Engine) watchedSince(ctx context.Context, agent, repo string) time.Time
 	return t
 }
 
-// ends is each agent's newest successful run on the subject, as {end, head}.
+// ends is each agent's newest successful run on the subject, as {end, version}.
 func (e *Engine) ends(ctx context.Context, key core.SubjectKey) map[string]any {
 	out := map[string]any{}
 	runs, err := e.d.Store.SubjectRuns(ctx, key, "", 50)
@@ -113,7 +113,7 @@ func (e *Engine) ends(ctx context.Context, key core.SubjectKey) map[string]any {
 	}
 	for _, r := range runs {
 		if _, seen := out[r.Agent]; !seen && r.Status == core.RunSucceeded {
-			out[r.Agent] = map[string]any{"end": r.EndState, "head": r.HeadSHA}
+			out[r.Agent] = map[string]any{"end": r.EndState, "version": r.Version}
 		}
 	}
 	return out
@@ -148,16 +148,16 @@ func (e *Engine) truth(ctx context.Context, what string, x *policy.Expr, vars ma
 func isOpen(cur map[string]any) bool { return cur["state"] == "open" }
 
 // watched reports whether the agent may run on the subject as it is now: open,
-// or closed within its watch's closed_within.
+// or closed within its source's closed_within.
 func (e *Engine) watched(a *agentfile.Agent, cur map[string]any) bool {
 	if isOpen(cur) {
 		return true
 	}
-	if a.Watch == nil || a.Watch.ClosedWithin == 0 {
+	if a.Source == nil || a.Source.ClosedWithin == 0 {
 		return false
 	}
 	closed := timeField(cur, "closed_at")
-	return !closed.IsZero() && e.now().Sub(closed) <= a.Watch.ClosedWithin
+	return !closed.IsZero() && e.now().Sub(closed) <= a.Source.ClosedWithin
 }
 
 // closedWithin is the longest closed_within of agents: 0 when none watches
@@ -165,7 +165,7 @@ func (e *Engine) watched(a *agentfile.Agent, cur map[string]any) bool {
 func closedWithin(agents []*agentfile.Agent) time.Duration {
 	var d time.Duration
 	for _, a := range agents {
-		d = max(d, a.Watch.ClosedWithin)
+		d = max(d, a.Source.ClosedWithin)
 	}
 	return d
 }

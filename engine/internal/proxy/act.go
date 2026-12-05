@@ -78,10 +78,10 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 		switch commit := req.CommitID(); {
 		case commit == "":
 			return deny("an approval must name its commit_id")
-		case commit != c.run.HeadSHA:
-			return deny("an approval's commit_id must be this run's head, %s", c.run.HeadSHA)
-		case c.snap.Head() != c.run.HeadSHA:
-			return notNow("the head moved to %s since this run started at %s", c.snap.Head(), c.run.HeadSHA)
+		case commit != c.run.HeadSHA():
+			return deny("an approval's commit_id must be this run's head, %s", c.run.HeadSHA())
+		case c.snap.Version() != c.run.HeadSHA():
+			return notNow("the head moved to %s since this run started at %s", c.snap.Version(), c.run.HeadSHA())
 		}
 	}
 	used, err := p.used(ctx, c.run.ID, req.Action)
@@ -193,7 +193,7 @@ func (p *Proxy) begin(ctx context.Context, w http.ResponseWriter, c *call) (poli
 		writeJSON(w, http.StatusInternalServerError, core.Refusal{Refused: "cannot record the call", Action: c.entry.Action})
 		return policy.Marker{}, false
 	}
-	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.HeadSHA}, true
+	return policy.Marker{Agent: c.run.Agent, Run: c.run.ID, Call: c.entry.Seq, SHA: c.run.HeadSHA()}, true
 }
 
 func withQuery(req *Request) string {

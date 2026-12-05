@@ -41,8 +41,8 @@ func TestShippedAgents(t *testing.T) {
 			continue
 		}
 		w := want[name]
-		if string(a.Watch.Subject) != w.subject || a.ResultLine != w.resultLine || strings.Join(a.EndStates(), " ") != strings.Join(w.ends, " ") {
-			t.Errorf("%s: watches %s, ends %s %v; want %s, %s %v", name, a.Watch.Subject, a.ResultLine, a.EndStates(), w.subject, w.resultLine, w.ends)
+		if string(a.Source.Kind) != w.subject || a.ResultLine != w.resultLine || strings.Join(a.EndStates(), " ") != strings.Join(w.ends, " ") {
+			t.Errorf("%s: watches %s, ends %s %v; want %s, %s %v", name, a.Source.Kind, a.ResultLine, a.EndStates(), w.subject, w.resultLine, w.ends)
 		}
 		if cfg.Agents[name] == nil {
 			t.Errorf("%s has no grant", name)

@@ -313,7 +313,7 @@ var nonAlnumRE = regexp.MustCompile(`[^a-z0-9]+`)
 // (at most 63 characters). A subject without a head (an issue) has "tip". Only the
 // agent and repo part is shortened, so the name stays unique per run.
 func JobName(run core.Run) string {
-	head := strings.ToLower(run.HeadSHA)
+	head := strings.ToLower(run.Version)
 	if len(head) > 7 {
 		head = head[:7]
 	}

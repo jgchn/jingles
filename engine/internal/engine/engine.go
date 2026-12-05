@@ -74,7 +74,7 @@ type Deps struct {
 	// ReconcileProxy is api-proxy's startup Reconcile; nil skips it.
 	ReconcileProxy func(ctx context.Context) error
 	// Alerts get engine problems (rate limited by the caller); Pings get end
-	// states' pings, once per head and outside quiet hours.
+	// states' pings, once per version and outside quiet hours.
 	Alerts core.AlertSink
 	Pings  core.AlertSink
 	Clock  core.Clock

@@ -255,17 +255,17 @@ func SubjectURL(kind core.SubjectKind, s core.SubjectKey) string {
 func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[string]string {
 	c := r.Context
 	v := map[string]string{
-		"JINGLES_AGENT":       a.Name,
-		"JINGLES_SUBJECT":     c.Subject.String(),
-		"JINGLES_SUBJECT_URL": SubjectURL(c.Kind, c.Subject),
-		"JINGLES_KIND":        string(c.Kind),
-		"JINGLES_TRIGGER":     c.Trigger,
-		"JINGLES_HEAD_SHA":    c.HeadSHA,
-		"JINGLES_LAST_HEAD":   c.LastHead,
-		"JINGLES_POSTING":     c.Posting,
-		"JINGLES_GRANT":       c.Grant,
-		"JINGLES_CHECKOUT":    string(a.Checkout),
-		"JINGLES_HELPERS":     strings.Join(Helpers(a), ", "),
+		"JINGLES_AGENT":        a.Name,
+		"JINGLES_SUBJECT":      c.Subject.String(),
+		"JINGLES_SUBJECT_URL":  SubjectURL(c.Kind, c.Subject),
+		"JINGLES_KIND":         string(c.Kind),
+		"JINGLES_TRIGGER":      c.Trigger,
+		"JINGLES_HEAD_SHA":     c.HeadSHA,
+		"JINGLES_LAST_VERSION": c.LastVersion,
+		"JINGLES_POSTING":      c.Posting,
+		"JINGLES_GRANT":        c.Grant,
+		"JINGLES_CHECKOUT":     string(a.Checkout),
+		"JINGLES_HELPERS":      strings.Join(Helpers(a), ", "),
 	}
 	for _, k := range []string{core.EnvRunContext, core.EnvRunDir, core.EnvWorktree, EnvStartHead} {
 		if env[k] != "" {

@@ -2,6 +2,11 @@ package store
 
 // migrations are applied in order; PRAGMA user_version records how many ran.
 // Never edit one that has shipped: append a new one.
+//
+// Columns named head (head_sha, hold_head, last_head, pings.head,
+// pending_pings.head and run_head) hold a subject's version, which for a PR is
+// its head commit. They keep their names until the subject key migration
+// rebuilds these tables.
 var migrations = []string{
 	// 1: the engine's state.
 	`

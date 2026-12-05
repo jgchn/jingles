@@ -5,15 +5,16 @@ description: "Handles one GitHub issue on the Jingles cluster the way I would: c
 model: inherit
 tools: Bash, Read, Grep, Glob, Write
 checkout: read
-watch:
-  subject: issue
+source:
+  connection: github
+  kind: issue
   every: 1m
   closed_within: 14d                # a comment on an issue I closed may ask to reopen it
 triggers:
   # A person's comment; on a closed issue only one I closed, perhaps asking me to
   # reopen it.
   human: >
-    new.human_activity_at > old.human_activity_at &&
+    new.activity_at > old.activity_at &&
     (new.state == "open" || new.closed_by.lowerAscii() == me.lowerAscii())
   edited: >
     new.state == "open" &&

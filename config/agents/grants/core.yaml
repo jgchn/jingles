@@ -17,7 +17,7 @@ agents:
       - pr.thread.resolve: own
       - pr.reaction.add: reactable
       - pr.approve: { scope: when-green, max: 1 }
-      - pr.review.dismiss: own-approval   # the engine's stale-approval hook
+      - pr.review.dismiss: own-approval   # github.dismiss_stale_approvals, pr-reviewer.md's end action
   pr-fixer:
     subjects: subject.author == me
     read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read]
@@ -268,7 +268,7 @@ scopes:
             comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } } }
         vars: { id: request.node.id }
     allow: >
-      subject.head == run.head_sha &&
+      subject.version == run.head_sha &&
       thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
 
   # reviewing._reaction_target and ReactionContent: +1 or eyes on a person's
@@ -292,7 +292,7 @@ scopes:
           t.comments.nodes.exists(c, c.databaseId == request.params.id))
     allow: >
       request.body.all(k, k == "content") && request.body.content in ["+1", "eyes"] &&
-      subject.head == run.head_sha &&
+      subject.version == run.head_sha &&
       comment.user.type != "Bot" && !who.endsWith("[bot]") && who != me.lowerAscii() && !marked(comment) &&
       (in_ours || who != subject.author.lowerAscii())
 
@@ -339,7 +339,7 @@ scopes:
         rest: "GET /repos/{subject.repo}/actions/runs/{request.params.id}"
     allow: >
       config.fixer.rerun_flaky_once && !run.pushed &&
-      wr.head_sha == subject.head && wr.status == "completed" &&
+      wr.head_sha == subject.version && wr.status == "completed" &&
       wr.conclusion in ["failure", "timed_out"] && wr.run_attempt == 1
 
   # issue_actions.MAX_MENTIONS: a comment mentions at most 3 people.

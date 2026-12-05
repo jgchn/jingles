@@ -253,7 +253,7 @@ var agentFiles = map[string]string{
 	"consent-criteria.md":   "Does this reply consent to being assigned?\n",
 	"assigner.py":           "print('hi')\n",
 	"pr-assigner.md": "---\nkind: agent\nname: pr-assigner\nruntime: script\nrun: assigner.py\n" +
-		"watch: { subject: pr, every: 5m }\ntriggers:\n  new_pr: old == null\n---\n# When a PR needs my review\n",
+		"source: { connection: github, kind: pr, every: 5m }\ntriggers:\n  new_pr: old == null\n---\n# When a PR needs my review\n",
 }
 
 type harness struct {
@@ -327,7 +327,7 @@ func (h *harness) newRun(agent string) (string, *core.Run) {
 	s := h.snaps.snap
 	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
 	r := &core.Run{
-		Agent: agent, Kind: s.Kind(), Subject: s.Key(), Trigger: "new_code", HeadSHA: s.Head(),
+		Agent: agent, Kind: s.Kind(), Subject: s.Key(), Trigger: "new_code", Version: s.Version(),
 		Status: core.RunRunning, AgentsConfigMap: "jingles-agents-abc", TokenHash: HashToken(token),
 		CreatedAt: t0,
 	}

@@ -102,7 +102,7 @@ func Apply(ctx context.Context, st *store.Store, p *Plan, now time.Time, log io.
 		}
 		// No snapshot: the engine's next look is still its first sight, with this
 		// last_head. Active now, as the engine marks a subject it first sees.
-		a := &store.AgentSubject{Agent: s.Agent, Subject: s.Subject, FirstSeen: now, LastHead: s.Head, UpdatedAt: now}
+		a := &store.AgentSubject{Agent: s.Agent, Subject: s.Subject, FirstSeen: now, LastVersion: s.Head, UpdatedAt: now}
 		if err := st.PutAgentSubject(ctx, a); err != nil {
 			return r, err
 		}

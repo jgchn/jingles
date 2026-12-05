@@ -63,7 +63,7 @@ func TestMigrations(t *testing.T) {
 func TestRuns(t *testing.T) {
 	s, _ := open(t)
 	r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code",
-		HeadSHA: "abc", Status: core.RunQueued, AgentsConfigMap: "jingles-agents-5f7c", TokenHash: "h1", CreatedAt: t0}
+		Version: "abc", Status: core.RunQueued, AgentsConfigMap: "jingles-agents-5f7c", TokenHash: "h1", CreatedAt: t0}
 	if err := s.CreateRun(ctx, r); err != nil || r.ID == 0 {
 		t.Fatalf("CreateRun: %v, id %d", err, r.ID)
 	}
@@ -134,7 +134,7 @@ func TestSubjects(t *testing.T) {
 	}
 	got, err := s.GetSubject(ctx, pr)
 	p, ok := got.(*core.PR)
-	if err != nil || !ok || p.Head() != "def" || p.CI.HeldRuns[0].ID != 7 || !p.LastRequestedAt.Equal(t0) {
+	if err != nil || !ok || p.Version() != "def" || p.CI.HeldRuns[0].ID != 7 || !p.LastRequestedAt.Equal(t0) {
 		t.Errorf("GetSubject = %+v, %v", got, err)
 	}
 
@@ -153,7 +153,7 @@ func TestAgentSubjects(t *testing.T) {
 		t.Errorf("first sight: %v", err)
 	}
 	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &core.PR{Repo: pr.Repo, Number: pr.Number, HeadSHA: "abc"},
-		FirstSeen: t0, HoldSince: t0, HoldHead: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
+		FirstSeen: t0, HoldSince: t0, HoldVersion: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +165,12 @@ func TestAgentSubjects(t *testing.T) {
 		t.Errorf("HeldSubjects = %v, %v", held, err)
 	}
 
-	a.Rounds, a.Dormant, a.HoldSince, a.HoldHead, a.LastHead = 2, true, time.Time{}, "", "abc"
+	a.Rounds, a.Dormant, a.HoldSince, a.HoldVersion, a.LastVersion = 2, true, time.Time{}, "", "abc"
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetAgentSubject(ctx, "pr-reviewer", pr)
-	if err != nil || got.Rounds != 2 || !got.Dormant || !got.HoldSince.IsZero() || got.LastHead != "abc" || got.Snapshot.Head() != "abc" {
+	if err != nil || got.Rounds != 2 || !got.Dormant || !got.HoldSince.IsZero() || got.LastVersion != "abc" || got.Snapshot.Version() != "abc" {
 		t.Errorf("GetAgentSubject = %+v, %v", got, err)
 	}
 	if held, _ := s.HeldSubjects(ctx, "pr-reviewer"); len(held) != 0 {

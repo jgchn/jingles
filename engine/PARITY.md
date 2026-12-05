@@ -322,7 +322,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_hash_ignores_agent_and_bot_activity` | covered | `engine/internal/github/snapshot_test.go:TestHumanActivity` (human_activity_at leaves out marked and bot activity, which triggers compare) |
+| `test_hash_ignores_agent_and_bot_activity` | covered | `engine/internal/github/snapshot_test.go:TestHumanActivity` (activity_at leaves out marked and bot activity, which triggers compare) |
 | `test_review_request_source` | covered | `engine/internal/github/snapshot_test.go:TestReviewRequests` |
 | `test_review_requested_pr_gets_reviewer` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` |
 | `test_other_pr_without_request_is_untracked` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (review requested now and ever)` |
@@ -335,7 +335,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_waiting_wakes_on_update` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unfinished review wakes on a comment)` |
 | `test_marker_loop_guard` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a marker comment never triggers)` |
 | `test_my_own_unmarked_comment_counts` | covered | `engine/internal/github/snapshot_test.go:TestHumanActivity` (my unmarked comments are human activity) |
-| `test_comment_older_than_last_run_is_not_new` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unfinished review wakes on a comment)` (triggers compare human_activity_at with the agent's last baseline, so an old comment is not new) |
+| `test_comment_older_than_last_run_is_not_new` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unfinished review wakes on a comment)` (triggers compare activity_at with the agent's last baseline, so an old comment is not new) |
 | `test_closed_moves_to_done_and_reopen_wakes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` |
 | `test_closed_untracked_pr_moves_to_done` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` (no per-PR state: a closed subject is out of every watch) |
 | `test_large_pr_is_reviewed` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` (there is no size rule to skip a PR) |
@@ -646,7 +646,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_invalid_fix_json_fails_the_run_unapplied` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
 | `test_apply_crash_leaves_fix_pending_for_the_next_startup` | covered | `engine/internal/proxy/proxy_test.go:TestReconcile` (calls a crash left unknown are settled by marker at startup; a rerun gets them as Earlier: scenarios_test.go (the run context has the grant, posting mode, last head, and a crashed run's calls)) |
 | `test_reviewer_run_never_reaches_apply_fix` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
-| `test_reviewer_run_gets_its_review_context` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (last_head and feedback replace review-context.json) |
+| `test_reviewer_run_gets_its_review_context` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (last_version and feedback replace review-context.json) |
 | `test_review_with_nothing_to_post_makes_no_draft` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run; an agent with nothing to say posts nothing |
 | `test_resolve_alone_is_carried_out_and_failures_alert` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (resolves go through api-proxy during the run; e2e: TestMyPRLoop) |
 
@@ -761,7 +761,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | Python test | Status | Covered by, or why |
 |---|---|---|
 | `test_context_has_the_last_reviewed_sha_and_jingles_threads` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (Jingles' threads: the reviewer reads them (pr.threads.read) and recognizes markers) |
-| `test_context_without_github_or_reviews` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (first sight of a head with a marked review gives a baseline)` (no marked review: last_head is empty) |
+| `test_context_without_github_or_reviews` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (first sight of a head with a marked review gives a baseline)` (no marked review: last_version is empty) |
 | `test_resolves_only_open_jingles_threads` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (a Jingles thread only) |
 | `test_requests_are_dropped_once_the_pr_moved` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (the head moved; reactions: TestScopeReactable) |
 | `test_manual_mode_resolves_nothing` | covered | `engine/internal/proxy/proxy_test.go:TestManualMode` (every action but a review is refused) |
@@ -783,7 +783,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_one_approval_per_head` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (already approved) |
 | `test_retried_approval_of_a_moved_head_goes_up_as_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (the head moved: refused, and the reviewer comments instead) |
 | `test_a_newer_head_that_isnt_ready_dismisses_our_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` |
-| `test_ready_or_closed_keeps_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (READY and CLOSED dismiss nothing (engine/pings.go dismissStale)) |
+| `test_ready_or_closed_keeps_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (READY and CLOSED dismiss nothing: only CONTINUE and REJECT declare do: github.dismiss_stale_approvals in pr-reviewer.md) |
 | `test_someone_elses_approval_is_never_dismissed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwnApproval` (the hook dismisses only marked reviews: engine/pings.go) |
 
 ## test_shared.py
@@ -807,7 +807,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_failed_or_reviewer_runs_have_no_pending_fix` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store); no pending fixes exist |
 | `test_run_lifecycle` | covered | `engine/internal/store/store_test.go:TestRuns` |
 | `test_schema_6_migration_retires_waiting_on_ci` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store) |
-| `test_latest_review_counts_silent_runs_only_if_they_succeeded` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (last_head and last_end come from successful runs only (engine/subject.go lastEnd)) |
+| `test_latest_review_counts_silent_runs_only_if_they_succeeded` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (last_version and last_end come from successful runs only (engine/subject.go lastEnd)) |
 | `test_parse_review_requests` | dropped | $REVIEW_OUT's resolve and react lists go; the reviewer calls GitHub through api-proxy |
 | `test_drafts_supersede` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |
 | `test_draft_pending_review_lifecycle` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |

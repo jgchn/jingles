@@ -146,7 +146,7 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 		agent = "issue-implementer"
 	}
 	s.run = &core.Run{Agent: agent, Kind: kind, Subject: core.SubjectKey{Repo: repo, Number: 7}, Trigger: "next",
-		HeadSHA: start, Status: core.RunRunning, CreatedAt: time.Now()}
+		Version: start, Status: core.RunRunning, CreatedAt: time.Now()}
 	if err := s.st.CreateRun(ctx, s.run); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func fix(t *testing.T, s *setup) string {
 func TestCreateRef(t *testing.T) {
 	s := newSetup(t, core.KindIssue)
 	commit(t, s.worktree, "a.go", "package a\n\n// streamed\n", "Stream phased workloads\n\nAssisted-by: Claude Code")
-	c := s.bundle(t, s.run.HeadSHA)
+	c := s.bundle(t, s.run.Version)
 	req := core.PushRequest{Commit: c, Branch: "jingles/issue-7", Create: true}
 	res, err := s.p.Push(ctx, s.run, req)
 	if err != nil || res.Pushed != c || res.Branch != "jingles/issue-7" {
@@ -359,7 +359,7 @@ func TestCreateRefIsRefused(t *testing.T) {
 		want    string
 	}{
 		{name: "branch exists", branch: "jingles/issue-7", before: func(t *testing.T, s *setup) {
-			git(t, s.origin, "update-ref", "refs/heads/jingles/issue-7", s.run.HeadSHA)
+			git(t, s.origin, "update-ref", "refs/heads/jingles/issue-7", s.run.Version)
 		}, status: http.StatusForbidden, want: "already exists"},
 		{name: "pattern", branch: "jingles/issue-8", status: http.StatusForbidden, want: "does not match"},
 		{name: "partial match", branch: "jingles/issue-77", status: http.StatusForbidden, want: "does not match"},
@@ -378,7 +378,7 @@ func TestCreateRefIsRefused(t *testing.T) {
 				message = "Change a"
 			}
 			commit(t, s.worktree, "a.go", "package a // changed\n", message)
-			c := s.bundle(t, s.run.HeadSHA)
+			c := s.bundle(t, s.run.Version)
 			if tc.before != nil {
 				tc.before(t, s)
 			}
@@ -394,7 +394,7 @@ func TestCreateRefIsRefused(t *testing.T) {
 func TestCreateRefNeedsAPattern(t *testing.T) {
 	s := newSetup(t, core.KindIssue)
 	s.p.BranchPattern = nil
-	_, err := s.p.Push(ctx, s.run, core.PushRequest{Commit: s.run.HeadSHA, Branch: "jingles/issue-7", Create: true})
+	_, err := s.p.Push(ctx, s.run, core.PushRequest{Commit: s.run.Version, Branch: "jingles/issue-7", Create: true})
 	refused(t, err, http.StatusForbidden, "no branch pattern")
 }
 

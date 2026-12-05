@@ -282,7 +282,7 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(func() { st.Close() })
 	run := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key, Trigger: "new_code",
-		HeadSHA: sha, Status: core.RunRunning, CreatedAt: t0}
+		Version: sha, Status: core.RunRunning, CreatedAt: t0}
 	if err := st.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}

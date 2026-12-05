@@ -49,8 +49,8 @@ func watchAgents(cfg *config.Config, set *agentfile.Set) map[core.SubjectKind][]
 	byKind := map[core.SubjectKind][]*agentfile.Agent{}
 	for _, name := range sortedKeys(set.Agents) {
 		a := set.Agents[name]
-		if a.Watch != nil && cfg.Agents[name] != nil {
-			byKind[a.Watch.Subject] = append(byKind[a.Watch.Subject], a)
+		if a.Source != nil && cfg.Agents[name] != nil {
+			byKind[a.Source.Kind] = append(byKind[a.Source.Kind], a)
 		}
 	}
 	return byKind
@@ -58,9 +58,9 @@ func watchAgents(cfg *config.Config, set *agentfile.Set) map[core.SubjectKind][]
 
 // watchEvery is how often a kind's watch runs: the shortest every: of its agents.
 func watchEvery(agents []*agentfile.Agent) time.Duration {
-	every := agents[0].Watch.Every
+	every := agents[0].Source.Every
 	for _, a := range agents {
-		every = min(every, a.Watch.Every)
+		every = min(every, a.Source.Every)
 	}
 	return every
 }
@@ -234,7 +234,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
 		if inGrant && snap.Kind() == core.KindPR {
-			st.LastHead = e.lastMarkedHead(ctx, a.Name, key)
+			st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
 		}
 	}
 	var old map[string]any
@@ -274,8 +274,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		// PR that comes into scope) gets the first sight it never had inside it,
 		// unless a transition trigger already says why it entered.
 		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
-			if snap.Kind() == core.KindPR && st.LastHead == "" {
-				st.LastHead = e.lastMarkedHead(ctx, a.Name, key)
+			if snap.Kind() == core.KindPR && st.LastVersion == "" {
+				st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
 				vars = e.watchVars(ctx, cfg, old, cur, st)
 			}
 			if e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
@@ -296,8 +296,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	}
 	if len(fired) > 0 {
 		if t := heldTrigger(a, fired); t != "" {
-			if st.HoldSince.IsZero() || st.HoldHead != snap.Head() {
-				st.HoldSince, st.HoldHead, st.HoldTrigger = now, snap.Head(), t
+			if st.HoldSince.IsZero() || st.HoldVersion != snap.Version() {
+				st.HoldSince, st.HoldVersion, st.HoldTrigger = now, snap.Version(), t
 			}
 		} else if err := e.queue(ctx, cfg, p, a, st, &marks, snap, fired[0]); err != nil {
 			return err
@@ -328,7 +328,7 @@ func heldTrigger(a *agentfile.Agent, fired []string) string {
 }
 
 func dropHold(st *store.AgentSubject) {
-	st.HoldSince, st.HoldHead, st.HoldTrigger = time.Time{}, "", ""
+	st.HoldSince, st.HoldVersion, st.HoldTrigger = time.Time{}, "", ""
 }
 
 // held re-checks a hold: a new head restarts it, an open hold.until with no run
@@ -343,8 +343,8 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 		dropHold(st)
 		return nil
 	}
-	if st.HoldHead != snap.Head() {
-		st.HoldSince, st.HoldHead = now, snap.Head()
+	if st.HoldVersion != snap.Version() {
+		st.HoldSince, st.HoldVersion = now, snap.Version()
 	}
 	busy, err := e.busy(ctx, snap.Key())
 	if err != nil {
@@ -375,7 +375,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	// sweep: it stops acknowledging comments, but keeps its hold, so green CI still
 	// releases it. A hold on a subject without a head waits on time or people, such
 	// as an ask's timeout, which its until: bounds.
-	if !busy && snap.Head() != "" && now.Sub(marks.ActiveAt) >= stale {
+	if !busy && snap.Version() != "" && now.Sub(marks.ActiveAt) >= stale {
 		st.Dormant = true
 	}
 	return nil
@@ -386,13 +386,13 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 // failures and conflicts alone do not, so a fix that keeps breaking CI stays
 // capped.
 func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur map[string]any) (bool, error) {
-	for _, f := range []string{"human_activity_at", "last_requested_at"} {
+	for _, f := range []string{"activity_at", "last_requested_at"} {
 		if timeField(cur, f).After(timeField(old, f)) {
 			return true, nil
 		}
 	}
-	head, _ := cur["head"].(string)
-	if prev, _ := old["head"].(string); head == "" || head == prev {
+	head, _ := cur["version"].(string)
+	if prev, _ := old["version"].(string); head == "" || head == prev {
 		return false, nil
 	}
 	ours, err := e.d.Store.PushedBy(ctx, key, head)
@@ -410,7 +410,7 @@ func (e *Engine) busy(ctx context.Context, key core.SubjectKey) (bool, error) {
 
 // lastMarkedHead is the sha= of the agent's newest marked review on the PR: at
 // first sight (a restart with an empty database, or the cutover) it stands in for
-// last_head, so a head the agent already reviewed is not reviewed again.
+// last_version, so a head the agent already reviewed is not reviewed again.
 func (e *Engine) lastMarkedHead(ctx context.Context, agent string, key core.SubjectKey) string {
 	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
 	if err != nil {
@@ -449,7 +449,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if runs, err := e.d.Store.SubjectRuns(ctx, key, a.Name, 1); err == nil && len(runs) > 0 {
 		since = later(since, runs[0].CreatedAt)
 	}
-	if !timeField(snap.CEL(), "human_activity_at").After(since) {
+	if !timeField(snap.CEL(), "activity_at").After(since) {
 		return // nothing new from a person: no read needed
 	}
 	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", key.Repo, key.Number,

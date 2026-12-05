@@ -204,7 +204,7 @@ func (h *harness) runs(n int) []*core.Run {
 func (h *harness) summary(n int) []string {
 	var out []string
 	for _, r := range h.runs(n) {
-		out = append(out, fmt.Sprintf("%s/%s/%s/%s", strings.TrimPrefix(r.Agent, "pr-"), r.Trigger, r.Status, (r.HeadSHA + "-")[:1]))
+		out = append(out, fmt.Sprintf("%s/%s/%s/%s", strings.TrimPrefix(r.Agent, "pr-"), r.Trigger, r.Status, (r.Version + "-")[:1]))
 	}
 	return out
 }

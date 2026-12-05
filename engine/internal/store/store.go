@@ -124,7 +124,7 @@ func scanRun(row interface{ Scan(...any) error }) (*core.Run, error) {
 	var r core.Run
 	var kind, status string
 	var created, started, ended int64
-	err := row.Scan(&r.ID, &r.Agent, &kind, &r.Subject.Repo, &r.Subject.Number, &r.Trigger, &r.HeadSHA,
+	err := row.Scan(&r.ID, &r.Agent, &kind, &r.Subject.Repo, &r.Subject.Number, &r.Trigger, &r.Version,
 		&status, &r.EndState, &r.Detail, &r.AgentsConfigMap, &r.TokenHash, &r.Pushed, &r.CostUSD,
 		&r.Error, &created, &started, &ended)
 	if err != nil {
@@ -140,7 +140,7 @@ func (s *Store) CreateRun(ctx context.Context, r *core.Run) error {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO runs (agent, kind, repo, number, trigger, head_sha,
 		status, end_state, detail, agents_configmap, token_hash, pushed, cost_usd, error, created_at,
 		started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Agent, string(r.Kind), r.Subject.Repo, r.Subject.Number, r.Trigger, r.HeadSHA, string(r.Status),
+		r.Agent, string(r.Kind), r.Subject.Repo, r.Subject.Number, r.Trigger, r.Version, string(r.Status),
 		r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash, r.Pushed, r.CostUSD, r.Error,
 		ts(r.CreatedAt), ts(r.StartedAt), ts(r.EndedAt))
 	if err != nil {
@@ -157,7 +157,7 @@ func (s *Store) UpdateRun(ctx context.Context, r *core.Run) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE runs SET head_sha = ?, status = ?, end_state = ?,
 		detail = ?, agents_configmap = ?, token_hash = ?, cost_usd = ?, error = ?,
 		started_at = ?, ended_at = ? WHERE id = ?`,
-		r.HeadSHA, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash,
+		r.Version, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash,
 		r.CostUSD, r.Error, ts(r.StartedAt), ts(r.EndedAt), r.ID)
 	if err != nil {
 		return err
@@ -287,12 +287,12 @@ type AgentSubject struct {
 	FirstSeen time.Time
 	Rounds    int  // runs since a person last woke the subject
 	Dormant   bool // no human activity for review.stale_after
-	// HoldSince is when the current hold began (zero when not held), on HoldHead,
-	// for HoldTrigger.
+	// HoldSince is when the current hold began (zero when not held), on
+	// HoldVersion, for HoldTrigger.
 	HoldSince   time.Time
-	HoldHead    string
+	HoldVersion string
 	HoldTrigger string
-	LastHead    string // head of the agent's last successful run
+	LastVersion string // the subject's version at the agent's last successful run
 	UpdatedAt   time.Time
 }
 
@@ -305,7 +305,7 @@ func (s *Store) GetAgentSubject(ctx context.Context, agent string, key core.Subj
 	err := s.db.QueryRowContext(ctx, `SELECT snapshot, first_seen, rounds, dormant, hold_since,
 		hold_head, hold_trigger, last_head, updated_at FROM agent_subjects
 		WHERE agent = ? AND repo = ? AND number = ?`, agent, key.Repo, key.Number).
-		Scan(&js, &first, &a.Rounds, &a.Dormant, &holdSince, &a.HoldHead, &a.HoldTrigger, &a.LastHead, &updated)
+		Scan(&js, &first, &a.Rounds, &a.Dormant, &holdSince, &a.HoldVersion, &a.HoldTrigger, &a.LastVersion, &updated)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -329,7 +329,7 @@ func (s *Store) PutAgentSubject(ctx context.Context, a *AgentSubject) error {
 		dormant = excluded.dormant, hold_since = excluded.hold_since, hold_head = excluded.hold_head,
 		hold_trigger = excluded.hold_trigger, last_head = excluded.last_head, updated_at = excluded.updated_at`,
 		a.Agent, a.Subject.Repo, a.Subject.Number, js, ts(a.FirstSeen), a.Rounds, a.Dormant,
-		ts(a.HoldSince), a.HoldHead, a.HoldTrigger, a.LastHead, ts(a.UpdatedAt))
+		ts(a.HoldSince), a.HoldVersion, a.HoldTrigger, a.LastVersion, ts(a.UpdatedAt))
 	return err
 }
 
@@ -427,11 +427,11 @@ func (s *Store) queryAudit(ctx context.Context, query string, args ...any) ([]*c
 	return out, rows.Err()
 }
 
-// RecordPing notes a ping of kind on a subject's head. It returns false when one
-// was already sent, so each kind goes out once per head.
-func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey, head string, at time.Time) (bool, error) {
+// RecordPing notes a ping of kind on a subject's version. It returns false when
+// one was already sent, so each kind goes out once per version.
+func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey, version string, at time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO pings (kind, repo, number, head, sent_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, kind, key.Repo, key.Number, head, ts(at))
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, kind, key.Repo, key.Number, version, ts(at))
 	if err != nil {
 		return false, err
 	}

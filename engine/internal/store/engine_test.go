@@ -31,16 +31,16 @@ func TestMarks(t *testing.T) {
 
 func TestPendingPings(t *testing.T) {
 	s, _ := open(t)
-	p := PendingPing{Agent: "pr-reviewer", Subject: pr, Kind: "ready", Head: "abc", CreatedAt: t0}
+	p := PendingPing{Agent: "pr-reviewer", Subject: pr, EndState: "READY", Kind: "ready", Version: "abc", CreatedAt: t0}
 	if err := s.PutPendingPing(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	// A newer end state replaces the agent's pending ping.
-	p.Kind, p.Head, p.RunHead, p.Detail, p.CreatedAt = "rejected", "def", "abc", "duplicate", t0.Add(time.Minute)
+	p.Kind, p.Version, p.RunVersion, p.Detail, p.CreatedAt = "rejected", "def", "abc", "duplicate", t0.Add(time.Minute)
 	if err := s.PutPendingPing(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	other := PendingPing{Agent: "pr-fixer", Subject: pr, Kind: "blocked", Head: "abc", CreatedAt: t0}
+	other := PendingPing{Agent: "pr-fixer", Subject: pr, Kind: "blocked", Version: "abc", CreatedAt: t0}
 	if err := s.PutPendingPing(ctx, other); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestRepoSnapshots(t *testing.T) {
 		}
 	}
 	got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindPR)
-	if err != nil || len(got) != 2 || got[0].Head() != "a" || got[1].Head() != "b" {
+	if err != nil || len(got) != 2 || got[0].Version() != "a" || got[1].Version() != "b" {
 		t.Errorf("RepoSnapshots = %v, %v", got, err)
 	}
 	if got, err := s.RepoSnapshots(ctx, pr.Repo, core.KindIssue); err != nil || len(got) != 1 || got[0].Key().Number != 3 {

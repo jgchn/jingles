@@ -123,13 +123,15 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		if a.Image != "" && cfg.Images[a.Image] == "" {
 			errs = append(errs, fmt.Errorf("%s: image %q is not a key of images", a.File, a.Image))
 		}
-		if a.Watch != nil && a.Watch.IgnoreChecks != "" {
-			if _, err := cfg.StringList(a.Watch.IgnoreChecks); err != nil {
-				errs = append(errs, fmt.Errorf("%s: watch.ignore_checks: %w", a.File, err))
+		if a.Source != nil && a.Source.IgnoreChecks != "" {
+			if _, err := cfg.StringList(a.Source.IgnoreChecks); err != nil {
+				errs = append(errs, fmt.Errorf("%s: source.ignore_checks: %w", a.File, err))
 			}
 		}
-		if cfg.Agents[name] == nil {
+		if g := cfg.Agents[name]; g == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
+		} else if err := a.CheckGrant(func(act string) bool { return g.ActEntry(act) != nil }); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {

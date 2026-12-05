@@ -260,7 +260,7 @@ func TestApply(t *testing.T) {
 
 	// Seeds: the engine's first look is still first sight, at the imported head.
 	a, err := st.GetAgentSubject(ctx, CIApprover, pr(20))
-	if err != nil || a.LastHead != headE || a.Snapshot != nil || !a.FirstSeen.Equal(t0) {
+	if err != nil || a.LastVersion != headE || a.Snapshot != nil || !a.FirstSeen.Equal(t0) {
 		t.Errorf("seed = %+v, %v", a, err)
 	}
 	if m, _ := st.GetMarks(ctx, CIApprover, pr(20)); !m.ActiveAt.Equal(t0) {
@@ -303,7 +303,7 @@ func TestApplyKeepsGoState(t *testing.T) {
 	if err := st.PutScriptKey(ctx, Assigner, EmailsKey, json.RawMessage(`{"alice@example.com": "alice2"}`), t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutAgentSubject(ctx, &store.AgentSubject{Agent: Assigner, Subject: pr(10), LastHead: headG, FirstSeen: t0}); err != nil {
+	if err := st.PutAgentSubject(ctx, &store.AgentSubject{Agent: Assigner, Subject: pr(10), LastVersion: headG, FirstSeen: t0}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,8 +324,8 @@ func TestApplyKeepsGoState(t *testing.T) {
 	if v := keyed(t, st, Assigner, EmailsKey); !reflect.DeepEqual(v, want) {
 		t.Errorf("assigner email cache = %v", v)
 	}
-	if a, _ := st.GetAgentSubject(ctx, Assigner, pr(10)); a.LastHead != headG {
-		t.Errorf("last_head = %s, want the Go one kept", a.LastHead)
+	if a, _ := st.GetAgentSubject(ctx, Assigner, pr(10)); a.LastVersion != headG {
+		t.Errorf("last_head = %s, want the Go one kept", a.LastVersion)
 	}
 }
 

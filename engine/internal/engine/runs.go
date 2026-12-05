@@ -237,12 +237,12 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	}
 	state, detail := r.EndState, r.Detail
 	end := a.Ends[state]
-	st.LastHead = r.HeadSHA
+	st.LastVersion = r.Version
 	// A finished run saw its head: a hold on it is spent, unless the run handed
 	// the subject on (the loop is not done with this head yet). A subject without
 	// a head (an issue) has nothing a run could have seen for the hold, which
 	// waits on time or people, so only its until: ends it.
-	if !st.HoldSince.IsZero() && r.HeadSHA != "" && st.HoldHead == r.HeadSHA && end.Next == "" {
+	if !st.HoldSince.IsZero() && r.Version != "" && st.HoldVersion == r.Version && end.Next == "" {
 		dropHold(st)
 	}
 	marks.ActiveAt = now
@@ -275,7 +275,7 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	if err := e.applyEnd(ctx, cfg, p, a, st, snap, r, state, detail); err != nil {
 		return err
 	}
-	e.dismissStale(ctx, cfg, a, r, state, snap)
+	e.endAction(ctx, cfg, a, r, state, snap)
 	return nil
 }
 
@@ -385,7 +385,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	}
 	// The run pins the set it starts from, and works on the newest head.
 	r.AgentsConfigMap = p.name
-	r.HeadSHA = snap.Head()
+	r.Version = snap.Version()
 	if a.Checkout != core.CheckoutNone {
 		ok, tried := synced[key.Repo]
 		if !tried {
@@ -420,7 +420,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 		return false, e.launchFailed(ctx, r, err)
 	}
 	delete(e.launchFails, r.ID)
-	e.d.Log.Info("started", "run", r.ID, "agent", r.Agent, "subject", key, "head", short(r.HeadSHA))
+	e.d.Log.Info("started", "run", r.ID, "agent", r.Agent, "subject", key, "head", short(r.Version))
 	return true, false
 }
 
@@ -514,12 +514,12 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 		return err
 	}
 	rc := core.RunContext{
-		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Kind, Trigger: r.Trigger, HeadSHA: r.HeadSHA,
+		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Kind, Trigger: r.Trigger, HeadSHA: r.HeadSHA(),
 		Grant: RenderGrant(cfg, a.Name), Posting: string(cfg.PostingMode(author(snap))),
 		Config: cfg.JSONValues(), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
 	}
 	if st != nil {
-		rc.LastHead = st.LastHead
+		rc.LastVersion = st.LastVersion
 	}
 	if rc.Earlier, err = e.earlier(ctx, r); err != nil {
 		return err
@@ -559,7 +559,7 @@ func (e *Engine) earlier(ctx context.Context, r *core.Run) ([]core.AuditEntry, e
 		return nil, err
 	}
 	for _, prev := range runs {
-		if prev.ID >= r.ID || prev.HeadSHA != r.HeadSHA {
+		if prev.ID >= r.ID || prev.Version != r.Version {
 			continue
 		}
 		if prev.Status != core.RunFailed {

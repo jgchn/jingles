@@ -48,7 +48,7 @@ func (e *Engine) queue(ctx context.Context, cfg *config.Config, p pinned, a *age
 		}
 	}
 	r := &core.Run{
-		Agent: a.Name, Kind: snap.Kind(), Subject: key, Trigger: trigger, HeadSHA: snap.Head(),
+		Agent: a.Name, Kind: snap.Kind(), Subject: key, Trigger: trigger, Version: snap.Version(),
 		Status: core.RunQueued, AgentsConfigMap: p.name, CreatedAt: e.now(),
 	}
 	if err := e.d.Store.CreateRun(ctx, r); err != nil {
@@ -82,20 +82,20 @@ func (e *Engine) applyEnd(ctx context.Context, cfg *config.Config, p pinned, a *
 	if !e.endHolds(ctx, cfg, a, st, snap, end) {
 		return nil
 	}
-	head, runHead := snap.Head(), ""
+	head, runHead := snap.Version(), ""
 	if run != nil {
-		head = run.HeadSHA
+		head = run.Version
 		pushed, err := e.pushedHead(ctx, run)
 		if err != nil {
 			return err
 		}
 		if pushed != "" && pushed != head {
-			head, runHead = pushed, run.HeadSHA
+			head, runHead = pushed, run.Version
 		}
 	}
 	if end.Ping != "" {
 		err := e.d.Store.PutPendingPing(ctx, store.PendingPing{
-			Agent: a.Name, Subject: snap.Key(), Kind: end.Ping, Head: head, RunHead: runHead, Detail: detail, CreatedAt: e.now(),
+			Agent: a.Name, Subject: snap.Key(), EndState: state, Kind: end.Ping, Version: head, RunVersion: runHead, Detail: detail, CreatedAt: e.now(),
 		})
 		if err != nil {
 			return err
@@ -144,9 +144,9 @@ func (e *Engine) handoff(ctx context.Context, cfg *config.Config, p pinned, name
 	if err != nil {
 		return err
 	}
-	if b.Hold != nil && run != nil && head != run.HeadSHA {
-		if st.HoldSince.IsZero() || st.HoldHead != head {
-			st.HoldSince, st.HoldHead, st.HoldTrigger = e.now(), head, TriggerNext
+	if b.Hold != nil && run != nil && head != run.Version {
+		if st.HoldSince.IsZero() || st.HoldVersion != head {
+			st.HoldSince, st.HoldVersion, st.HoldTrigger = e.now(), head, TriggerNext
 		}
 		marks.ActiveAt = e.now()
 	} else if err := e.queue(ctx, cfg, p, b, st, &marks, snap, TriggerNext); err != nil {

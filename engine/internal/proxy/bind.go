@@ -92,7 +92,7 @@ func (p *Proxy) resolveID(ctx context.Context, c *call, req *Request) (int, *ref
 			return n, nil
 		}
 		head, _ := obj["head_sha"].(string)
-		if head != "" && (head == c.run.HeadSHA || head == c.snap.Head()) {
+		if head != "" && (head == c.run.HeadSHA() || head == c.snap.Version()) {
 			return c.run.Subject.Number, nil
 		}
 		return 0, deny("%s is on commit %q, not this run's head", path, head)

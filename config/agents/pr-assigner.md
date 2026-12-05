@@ -5,15 +5,16 @@ description: "Requests my review on others' PRs that need me: hard rules in code
 runtime: script
 run: assigner.py
 checkout: read                      # git blame and history on the read-only mirror
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
 triggers:
   # A head with no decision yet: new commits, or a draft marked ready, or a reopen.
   candidate: >
     new.state == "open" && !new.draft &&
-    (new.head != old.head || old.draft || old.state != "open")
-first_sight: new.state == "open" && !new.draft && new.head != last_head
+    (new.version != old.version || old.draft || old.state != "open")
+first_sight: new.state == "open" && !new.draft && new.version != last_version
 # In manual posting mode api-proxy refuses the request, so a candidate waits for
 # auto (others' PRs are always the assigner's).
 hold:

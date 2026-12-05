@@ -24,9 +24,10 @@ type Run struct {
 	Kind    SubjectKind
 	Subject SubjectKey
 	Trigger string // the trigger name, "first_sight", or "next" from another agent
-	// HeadSHA is the subject's head when the run was queued; approvals and pushes
-	// bind to it.
-	HeadSHA string
+	// Version is the subject's version when the run was queued (a PR's head
+	// commit): a hold on it is spent when the run ends, and a newer one ends a
+	// retry.
+	Version string
 	Status  RunStatus
 	// EndState is the result line's value (READY, DONE, ...); Detail is the text in
 	// its trailing parentheses.
@@ -43,6 +44,10 @@ type Run struct {
 	StartedAt time.Time // zero until running
 	EndedAt   time.Time // zero while active
 }
+
+// HeadSHA is the PR head commit the run is bound to: approvals, pushes, the
+// checkout, and markers use it. A PR's version is its head.
+func (r Run) HeadSHA() string { return r.Version }
 
 // AuditOutcome is what became of one call an agent made through api-proxy.
 type AuditOutcome string

@@ -5,15 +5,16 @@ description: "Reviews a GitHub PR on the Jingles cluster and posts what the auth
 model: inherit
 tools: Bash, Read, Grep, Glob, Write
 checkout: read
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
   ignore_checks: review.ignore_checks    # a key of config.yaml
 triggers:
-  new_code: old.head != new.head || old.state != new.state || old.draft != new.draft
+  new_code: old.version != new.version || old.state != new.state || old.draft != new.draft
   requested: new.last_requested_at > old.last_requested_at
-  human: new.human_activity_at > old.human_activity_at
-first_sight: new.head != last_head
+  human: new.activity_at > old.activity_at
+first_sight: new.version != last_version
 hold:
   for: [new_code, first_sight]
   until: >
@@ -24,8 +25,11 @@ hold:
     reaction: eyes
 result_line: VERDICT
 ends:
-  CONTINUE: { next: pr-fixer, if: subject.author == me }
-  READY: { ping: ready, if: subject.author == me }
-  REJECT: { ping: rejected, if: subject.author == me }
+  CONTINUE: { next: pr-fixer, if: subject.author == me, do: github.dismiss_stale_approvals }
+  READY:
+    ping: ready
+    if: subject.author == me
+    until: new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
+  REJECT: { ping: rejected, if: subject.author == me, do: github.dismiss_stale_approvals }
   CLOSED: {}
 ---

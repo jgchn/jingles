@@ -283,7 +283,7 @@ func (h *harness) run(agent string) (string, *core.Run) {
 	s := h.snaps.snap
 	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
 	r := &core.Run{
-		Agent: agent, Kind: s.Kind(), Subject: s.Key(), Trigger: "test", HeadSHA: s.Head(),
+		Agent: agent, Kind: s.Kind(), Subject: s.Key(), Trigger: "test", Version: s.Version(),
 		Status: core.RunRunning, AgentsConfigMap: "jingles-agents-test", TokenHash: proxy.HashToken(token), CreatedAt: t0,
 	}
 	if err := h.st.CreateRun(context.Background(), r); err != nil {

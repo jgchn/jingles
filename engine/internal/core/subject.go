@@ -51,8 +51,10 @@ func ValidRepo(s string) bool {
 type Snapshot interface {
 	Kind() SubjectKind
 	Key() SubjectKey
-	// Head is the commit the subject is at, or "" for kinds without one.
-	Head() string
+	// Version is what a new version of the subject means to its source: a PR's
+	// head commit; "" for kinds without one (an issue). Holds, one ping per
+	// version, and retries ending on a new version key on it.
+	Version() string
 	CEL() map[string]any
 }
 
@@ -110,7 +112,7 @@ type PR struct {
 	NodeID   string
 	Title    string
 	Author   string
-	HeadSHA  string // head commit sha; CEL sees it as head
+	HeadSHA  string // head commit sha; CEL sees it as version
 	HeadRef  string // head branch name
 	HeadRepo string // owner/name of the head branch's repo; differs from Repo for forks
 	Base     string // base branch name
@@ -125,7 +127,8 @@ type PR struct {
 	RequestedNow    bool
 	RequestedEver   bool
 	LastRequestedAt time.Time
-	// HumanActivityAt is the newest comment or review without a Jingles marker.
+	// HumanActivityAt is the newest comment or review without a Jingles marker;
+	// CEL sees it as activity_at.
 	HumanActivityAt time.Time
 	UpdatedAt       time.Time
 	ClosedAt        time.Time // zero while open
@@ -133,7 +136,7 @@ type PR struct {
 
 func (p *PR) Kind() SubjectKind { return KindPR }
 func (p *PR) Key() SubjectKey   { return SubjectKey{Repo: p.Repo, Number: p.Number} }
-func (p *PR) Head() string      { return p.HeadSHA }
+func (p *PR) Version() string   { return p.HeadSHA }
 
 func (p *PR) CEL() map[string]any {
 	return map[string]any{
@@ -143,7 +146,7 @@ func (p *PR) CEL() map[string]any {
 		"node_id":           p.NodeID,
 		"title":             p.Title,
 		"author":            p.Author,
-		"head":              p.HeadSHA,
+		"version":           p.HeadSHA,
 		"head_ref":          p.HeadRef,
 		"head_repo":         p.HeadRepo,
 		"base":              p.Base,
@@ -155,7 +158,7 @@ func (p *PR) CEL() map[string]any {
 		"requested_now":     p.RequestedNow,
 		"requested_ever":    p.RequestedEver,
 		"last_requested_at": p.LastRequestedAt.UTC(),
-		"human_activity_at": p.HumanActivityAt.UTC(),
+		"activity_at":       p.HumanActivityAt.UTC(),
 		"updated_at":        p.UpdatedAt.UTC(),
 		"closed_at":         p.ClosedAt.UTC(),
 	}
@@ -211,8 +214,8 @@ func (a Ask) cel() map[string]any {
 func (i *Issue) Kind() SubjectKind { return KindIssue }
 func (i *Issue) Key() SubjectKey   { return SubjectKey{Repo: i.Repo, Number: i.Number} }
 
-// Head is "" for issues: they have no commit.
-func (i *Issue) Head() string { return "" }
+// Version is "" for issues: they have no commit.
+func (i *Issue) Version() string { return "" }
 
 func (i *Issue) CEL() map[string]any {
 	asks := map[string]any{}
@@ -220,23 +223,23 @@ func (i *Issue) CEL() map[string]any {
 		asks[agent] = a.cel()
 	}
 	return map[string]any{
-		"kind":              string(KindIssue),
-		"repo":              i.Repo,
-		"number":            int64(i.Number),
-		"node_id":           i.NodeID,
-		"title":             i.Title,
-		"author":            i.Author,
-		"state":             i.State,
-		"state_reason":      i.StateReason,
-		"labels":            anyList(i.Labels),
-		"assignees":         anyList(i.Assignees),
-		"body_hash":         i.BodyHash,
-		"asks":              asks,
-		"human_activity_at": i.HumanActivityAt.UTC(),
-		"created_at":        i.CreatedAt.UTC(),
-		"updated_at":        i.UpdatedAt.UTC(),
-		"closed_at":         i.ClosedAt.UTC(),
-		"closed_by":         i.ClosedBy,
+		"kind":         string(KindIssue),
+		"repo":         i.Repo,
+		"number":       int64(i.Number),
+		"node_id":      i.NodeID,
+		"title":        i.Title,
+		"author":       i.Author,
+		"state":        i.State,
+		"state_reason": i.StateReason,
+		"labels":       anyList(i.Labels),
+		"assignees":    anyList(i.Assignees),
+		"body_hash":    i.BodyHash,
+		"asks":         asks,
+		"activity_at":  i.HumanActivityAt.UTC(),
+		"created_at":   i.CreatedAt.UTC(),
+		"updated_at":   i.UpdatedAt.UTC(),
+		"closed_at":    i.ClosedAt.UTC(),
+		"closed_by":    i.ClosedBy,
 	}
 }
 

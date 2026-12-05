@@ -5,15 +5,16 @@ description: "Hands the issue implementer's draft PR to people once my self-revi
 runtime: script
 run: handoff.py
 checkout: read                      # CODEOWNERS and blame on the read-only mirror
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
 triggers:
   # My self-review of this head said READY, CI is green or absent, and GitHub sees no
-  # conflict; once per head (last_head), and the grant keeps only the implementer's.
+  # conflict; once per head (last_version), and the grant keeps only the implementer's.
   ready: &ready >
-    new.state == "open" && new.draft && new.head != last_head &&
-    "pr-reviewer" in ends && ends["pr-reviewer"].end == "READY" && ends["pr-reviewer"].head == new.head &&
+    new.state == "open" && new.draft && new.version != last_version &&
+    "pr-reviewer" in ends && ends["pr-reviewer"].end == "READY" && ends["pr-reviewer"].version == new.version &&
     new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
 first_sight: *ready
 # In manual posting mode api-proxy refuses marking it ready, so a READY draft waits for

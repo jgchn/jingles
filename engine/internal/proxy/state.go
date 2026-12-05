@@ -42,7 +42,7 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 	switch r.Method {
 	case http.MethodGet:
 		q := r.URL.Query()
-		rec := core.StateRecord{Subject: c.run.Subject, Head: c.run.HeadSHA}
+		rec := core.StateRecord{Subject: c.run.Subject, Head: c.run.HeadSHA()}
 		if q.Has("head") {
 			rec.Head = q.Get("head")
 		}

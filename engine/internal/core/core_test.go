@@ -20,7 +20,7 @@ func TestSubjectKey(t *testing.T) {
 func TestSnapshotsForCEL(t *testing.T) {
 	p := &PR{Repo: "o/r", Number: 3, HeadSHA: "abc", Author: "jgchn"}
 	m := p.CEL()
-	if m["head"] != "abc" || m["number"] != int64(3) || m["kind"] != "pr" || p.Head() != "abc" {
+	if m["version"] != "abc" || m["number"] != int64(3) || m["kind"] != "pr" || p.Version() != "abc" {
 		t.Errorf("PR.CEL = %v", m)
 	}
 	// Unknown CI is none, and nil lists are empty lists, never null.
@@ -34,7 +34,7 @@ func TestSnapshotsForCEL(t *testing.T) {
 		t.Error("times reach CEL as timestamps")
 	}
 	var s Snapshot = &Issue{Repo: "o/r", Number: 4}
-	if s.Head() != "" || s.Kind() != KindIssue || s.CEL()["number"] != int64(4) {
+	if s.Version() != "" || s.Kind() != KindIssue || s.CEL()["number"] != int64(4) {
 		t.Errorf("issue snapshot = %v", s.CEL())
 	}
 }
