@@ -1,9 +1,11 @@
-// Package pod is the GitHub adapter's in-pod helpers, which an agent calls from
+// Package github is the run pod's GitHub helpers, which an agent calls from
 // Bash: jingles-gh and jingles-gh-get (the API through api-proxy), jingles-git
 // (git in the worktree), and jingles-push (a bundle api-proxy pushes). None of
-// them holds a GitHub token. The generic parts (the proxy client, the worktree
-// checkout, exit codes) are in runner.
-package pod
+// them holds a GitHub token. They are no adapter code: they run in run pods,
+// from the engine image, and reach the GitHub adapter only through api-proxy.
+// The generic parts (the proxy client, the worktree checkout, exit codes) are
+// in runner.
+package github
 
 import (
 	"context"

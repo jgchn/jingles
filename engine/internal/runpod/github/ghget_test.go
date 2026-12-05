@@ -1,4 +1,4 @@
-package pod
+package github
 
 import (
 	"encoding/json"
@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
@@ -19,7 +18,7 @@ var repoPath = "repos/" + testRepo
 func setRunKind(t *testing.T, kind core.SubjectKind) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), core.RunContextFile)
-	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: ghclient.Key("github", core.KindPR, testRepo, 7)})
+	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: testRepo + "#7"}})
 	writeFile(t, path, string(b))
 	t.Setenv(core.EnvRunContext, path)
 }
