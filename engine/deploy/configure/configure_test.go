@@ -401,6 +401,11 @@ func TestRenderValues(t *testing.T) {
 	if err != nil || cfg.CIApprover.Mode != "auto" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
 		t.Errorf("config: %v %+v %v", err, cfg.CIApprover, cfg.Images)
 	}
+	// A Python key that means nothing here is ignored with a note.
+	if _, log, err := run(t, env(t, map[string]string{"STATUS_PAGE_HOST": "x.apps.test"}), "testdata/agents"); err != nil ||
+		!strings.Contains(log, "STATUS_PAGE_HOST") {
+		t.Errorf("an old key: %v\n%s", err, log)
+	}
 	for name, e := range map[string]string{
 		"no storage class":  env(t, map[string]string{"STORAGE_CLASS": "REPLACE_ME_RWX_STORAGE_CLASS"}),
 		"bad approver mode": env(t, map[string]string{"CI_APPROVER_MODE": "sometimes"}),

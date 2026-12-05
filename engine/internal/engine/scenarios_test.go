@@ -638,6 +638,32 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			// test_mergeable_unknown_keeps_last_known_value
+			name: "a conflict that flickers through UNKNOWN wakes the fixer once",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "READY", "")
+				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
+				h.step()
+				h.finish(1, "DONE", "")
+				h.gh.set(pr(1, mine, checks(green), mergeable("UNKNOWN")))
+				h.step()
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "CONFLICTING" {
+					t.Errorf("mergeable = %q, want the last known value", s.(*core.PR).Mergeable)
+				}
+				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/conflict/succeeded/a")
+				// A new head starts unknown.
+				h.gh.set(pr(1, mine, head(shaB), checks(pending), mergeable("UNKNOWN")))
+				h.step()
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "UNKNOWN" {
+					t.Errorf("mergeable on a new head = %q", s.(*core.PR).Mergeable)
+				}
+			},
+		},
+		{
 			// test_auth_error_alerts_and_other_repos_continue,
 			// test_failing_repo_does_not_stop_other_repos_or_sweep
 			name:  "a repo whose listing fails alerts and spares the other repos",

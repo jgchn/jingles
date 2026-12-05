@@ -2,9 +2,9 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 345 mapped so far: 271 covered, 74 dropped on purpose, 0 open.
+569 tests in 34 files; 413 mapped so far: 332 covered, 81 dropped on purpose, 0 open.
 
-Still to map: `test_core_statemachine.py`, `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+Still to map: `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
@@ -318,6 +318,81 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_unexpected_pr_error_is_isolated_and_alerts_after_three_cycles` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a failed snapshot alerts, is listed again, and spares the others)` (alerts are rate limited hourly instead of after three cycles) |
 | `test_failing_repo_does_not_stop_other_repos_or_sweep` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a repo whose listing fails alerts and spares the other repos)` |
 
+## test_core_statemachine.py
+
+68 tests: 61 covered, 7 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_hash_ignores_agent_and_bot_activity` | covered | `engine/internal/github/snapshot_test.go:TestHumanActivity` (human_activity_at leaves out marked and bot activity, which triggers compare) |
+| `test_review_request_source` | covered | `engine/internal/github/snapshot_test.go:TestReviewRequests` |
+| `test_review_requested_pr_gets_reviewer` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` |
+| `test_other_pr_without_request_is_untracked` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (review requested now and ever)` |
+| `test_my_pr_gets_reviewer_with_configured_posting` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (posting by author: engine/internal/config/config_test.go:TestDefaultsAndHelpers) |
+| `test_request_arriving_later_starts_tracking` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (review requested now and ever)` |
+| `test_team_request_counts_after_teams_refresh` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (team requests follow review.include_team_requests)` |
+| `test_review_requested_ever_is_sticky` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (review requested now and ever)` |
+| `test_unchanged_snapshot_does_nothing` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a marker comment never triggers)` |
+| `test_detect_changes_first_sighting` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (first sight after a restart does not rerun)` |
+| `test_waiting_wakes_on_update` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unfinished review wakes on a comment)` |
+| `test_marker_loop_guard` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a marker comment never triggers)` |
+| `test_my_own_unmarked_comment_counts` | covered | `engine/internal/github/snapshot_test.go:TestHumanActivity` (my unmarked comments are human activity) |
+| `test_comment_older_than_last_run_is_not_new` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (an unfinished review wakes on a comment)` (triggers compare human_activity_at with the agent's last baseline, so an old comment is not new) |
+| `test_closed_moves_to_done_and_reopen_wakes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` |
+| `test_closed_untracked_pr_moves_to_done` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` (no per-PR state: a closed subject is out of every watch) |
+| `test_large_pr_is_reviewed` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` (there is no size rule to skip a PR) |
+| `test_snoozed_pr_enqueues_only_on_real_change` | dropped | snooze goes with Chime's commands (dropped on purpose) |
+| `test_my_pr_ci_failure_and_conflict_recorded_not_run_in_v0` | dropped | the v0 rule is gone; the fixer runs on CI failures and conflicts per fixer.handle_* (scenarios_test.go: fixer DONE leaves a held review in place) |
+| `test_others_pr_ci_failure_is_not_a_trigger` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` (the fixer's grant is my PRs, and the reviewer has no CI trigger) |
+| `test_mergeable_unknown_keeps_last_known_value` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a conflict that flickers through UNKNOWN wakes the fixer once)` |
+| `test_ci_failure_runs_fixer_when_enabled` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (fixer DONE leaves a held review in place)` |
+| `test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun` | covered | `engine/internal/github/snapshot_test.go:TestCI` (failure reads pending until every check finished; ci_failed fires again after a rerun's pending (pr-fixer.md)) |
+| `test_reviewer_outcomes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` |
+| `test_my_pr_reviewer_continue_waits_when_fixer_disabled` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` |
+| `test_failed_run_keeps_state` | covered | `engine/internal/engine/retry_test.go:TestRetries` (a failed run changes nothing but is rerun) |
+| `test_done_wakes_on_commits_not_comments` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (commits: new_code) |
+| `test_fixer_loop` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` |
+| `test_follow_up_after_a_push_targets_the_pushed_commit` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the review after a fixer push waits for its CI)` |
+| `test_push_never_rolls_back_a_newer_head` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (new commits restart the hold)` (runs start on the subject's newest head (engine/runs.go start)) |
+| `test_fixer_blocked` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (rejected pings say why)` (BLOCKED pings blocked: shipped_test.go (a blocked implementer pings); stuck ends: (a hand-off that changed nothing ends stuck)) |
+| `test_fixer_round_cap` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the round cap ends stuck and a person resets it)` |
+| `test_change_during_run_sets_dirty_and_reruns` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` |
+| `test_dirty_failed_run_still_reruns` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` (a change during a run queues the next run, which runs after a failure too) |
+| `test_change_while_queued_does_not_set_dirty` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` |
+| `test_dirty_with_fixer_follow_up_enqueues_once` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` (queue keeps one queued run per agent and subject) |
+| `test_pr_closed_during_run_gets_no_follow_up` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a PR closed during a run gets no follow-up)` |
+| `test_manual_run_on_untracked_pr_keeps_it_untracked` | dropped | manual runs (/rereview) go with the control issue (Decisions) |
+| `test_request_during_manual_run_tracks_and_reruns` | dropped | manual runs (/rereview) go with the control issue (Decisions) |
+| `test_sweep_dormant_and_wake` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a held subject goes dormant after 48h and wakes on a change)` |
+| `test_dormant_wakes_to_waiting_on_v0_ci_failure` | dropped | the v0 rule is gone; a CI failure is the fixer's trigger, and dormancy wakes on any change (scenarios_test.go: a held subject goes dormant after 48h and wakes on a change) |
+| `test_sweep_skips_untracked_done_and_active` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a held subject goes dormant after 48h and wakes on a change)` |
+| `test_only_requests_for_me_or_my_teams_trigger` | covered | `engine/internal/github/snapshot_test.go:TestReviewRequests` (only requests of me or my teams count) |
+| `test_team_requests_ignored_when_disabled` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (team requests follow review.include_team_requests)` |
+| `test_run_finishing_mid_observe_is_not_lost` | dropped | Python's two threads raced on a PR row; one goroutine runs the engine's Step |
+| `test_human_comment_on_my_pr_runs_the_fixer` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a person's comment on my PR goes to the fixer)` |
+| `test_human_comment_goes_to_reviewer_when_fixer_ignores_comments` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (with the fixer ignoring comments, the reviewer takes them)` |
+| `test_person_waking_finished_pr_resets_rounds` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the round cap ends stuck and a person resets it)` |
+| `test_ci_failure_waking_done_pr_keeps_rounds` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the round cap ends stuck and a person resets it)` |
+| `test_ready_ping_waits_for_green_ci_and_fires_once` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the ready ping waits for green CI and no conflict)` |
+| `test_ready_ping_right_after_review_when_green` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a ping goes once per head)` |
+| `test_new_commits_are_reviewed_once_ci_passes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` |
+| `test_red_ci_holds_and_a_new_push_restarts_the_hold` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (new commits restart the hold)` |
+| `test_a_head_without_checks_is_reviewed_after_five_minutes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (no checks for 5 minutes opens the hold)` |
+| `test_runs_awaiting_approval_hold_the_review_until_they_pass` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (CI awaiting approval keeps the hold shut)` |
+| `test_ignored_checks_dont_hold_a_review` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (ignored checks hold nothing)` |
+| `test_first_request_waits_for_ci` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a new PR is held until CI passes)` |
+| `test_comments_and_rerequests_skip_the_gate` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (review requested now and ever)` |
+| `test_a_final_review_of_the_held_head_consumes_the_hold` | covered | `engine/internal/engine/shipped_test.go:TestShippedAgentScenarios (a final review of the held head consumes the hold; a CONTINUE keeps it)` |
+| `test_push_during_a_run_holds_the_follow_up` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (new commits restart the hold)` (a push during a run fires new_code, which is held for its CI) |
+| `test_held_review_waits_out_a_snooze` | dropped | snooze goes with Chime's commands (dropped on purpose) |
+| `test_closing_drops_the_hold` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (closing drops the hold and reopening wakes it)` |
+| `test_fixer_push_is_reviewed_once_its_ci_passes` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the review after a fixer push waits for its CI)` |
+| `test_fixer_done_while_a_review_is_held_keeps_the_loop_open` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (fixer DONE leaves a held review in place)` |
+| `test_no_ready_ping_with_a_conflict_or_for_others` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the ready ping waits for green CI and no conflict)` |
+| `test_blocked_and_rejected_pings` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (rejected pings say why)` |
+| `test_blocked_ping_once_per_head` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a ping goes once per head)` |
+| `test_round_cap_ping` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the round cap ends stuck and a person resets it)` |
+
 ## test_deploy_configure.py
 
 20 tests: 17 covered, 3 dropped, 0 open.
@@ -330,7 +405,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_bad_webhook_url_fails_without_printing_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (bad webhook)` |
 | `test_unknown_slack_mode_fails` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
 | `test_missing_and_placeholder_values_fail_clearly` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (placeholder)` |
-| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `engine/deploy/configure/configure_test.go:TestRender` (old keys are ignored with a note; the control issue is gone (Decisions)) |
+| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (old keys are ignored with a note; the control issue is gone (Decisions)) |
 | `test_bad_control_issue_fails` | dropped | the control issue goes at cutover (Decisions) |
 | `test_unknown_key_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (unknown key)` |
 | `test_storage_class_is_required` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (no storage class) |

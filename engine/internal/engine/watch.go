@@ -78,6 +78,7 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 				e.githubAlert(ctx, "Snapshotting "+key.String(), err)
 				continue
 			}
+			snap = e.keepMergeable(ctx, snap)
 			if err := e.d.Store.PutSubject(ctx, snap, e.now()); err != nil {
 				e.d.Log.Error("storing a snapshot", "subject", key, "err", err)
 				continue
@@ -153,6 +154,24 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 		}
 	}
 	return keys, nil
+}
+
+// keepMergeable keeps a PR's last known mergeable while GitHub recomputes it
+// (UNKNOWN) on the same head, as today: a conflict that flickers through UNKNOWN
+// is one conflict, not two. A new head starts unknown.
+func (e *Engine) keepMergeable(ctx context.Context, snap core.Snapshot) core.Snapshot {
+	pr, ok := snap.(*core.PR)
+	if !ok || pr.Mergeable != "UNKNOWN" {
+		return snap
+	}
+	prev, err := e.d.Store.GetSubject(ctx, pr.Key())
+	old, ok := prev.(*core.PR)
+	if err != nil || !ok || old.HeadSHA != pr.HeadSHA || old.Mergeable == "UNKNOWN" || old.Mergeable == "" {
+		return snap
+	}
+	cp := *pr
+	cp.Mergeable = old.Mergeable
+	return &cp
 }
 
 func (e *Engine) githubAlert(ctx context.Context, what string, err error) {

@@ -87,6 +87,66 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
+			// test_human_comment_on_my_pr_runs_the_fixer
+			name: "a person's comment on my PR goes to the fixer",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.finish(1, "DONE", "")
+				h.gh.set(pr(1, mine, checks(green), human(h.clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a", "fixer/human/running/a")
+			},
+		},
+		{
+			// test_human_comment_goes_to_reviewer_when_fixer_ignores_comments
+			name:  "with the fixer ignoring comments, the reviewer takes them",
+			edits: []func(*string, map[string]string){withConfig("limits: {", "fixer: { respond_to_human_comments: false }\nlimits: {")},
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.finish(1, "DONE", "")
+				h.gh.set(pr(1, mine, checks(green), human(h.clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a", "reviewer/human/running/a")
+			},
+		},
+		{
+			// test_pr_closed_during_run_gets_no_follow_up
+			name: "a PR closed during a run gets no follow-up",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.gh.set(pr(1, mine, checks(green), state("closed")))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a")
+			},
+		},
+		{
+			// test_a_final_review_of_the_held_head_consumes_the_hold
+			name: "a final review of the held head consumes the hold; a CONTINUE keeps it",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(pending)))
+				h.gh.set(pr(2, checks(pending)))
+				h.step() // both held for CI
+				at := h.clock.Now()
+				h.gh.set(pr(1, checks(pending), requested(at)))
+				h.gh.set(pr(2, checks(pending), requested(at)))
+				h.step() // a re-request is answered now, CI or not
+				h.finish(1, "READY", "")
+				h.finish(2, "CONTINUE", "")
+				h.gh.quietly(pr(1, checks(green), requested(at)))
+				h.gh.quietly(pr(2, checks(green), requested(at)))
+				h.step()
+				h.wantRuns(1, "reviewer/requested/succeeded/a")
+				h.wantRuns(2, "reviewer/requested/succeeded/a", "reviewer/first_sight/running/a")
+			},
+		},
+		{
 			// test_issue_watcher: new issue, edited, unassigned, reopened
 			name: "an issue is reviewed at first sight and wakes on edits, losing its owner, and a reopen",
 			run: func(t *testing.T, h *harness) {
