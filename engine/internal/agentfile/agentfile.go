@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/schedule"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/yamlutil"
@@ -32,7 +35,7 @@ type Agent struct {
 	Run         string // runtime script: the code file
 	Checkout    core.Checkout
 	Image       string // a key of config images:; "" for the runtime's default
-	Watch       *Watch
+	Source      *Source
 	Triggers    yamlutil.Named[policy.Expr]
 	FirstSight  policy.Expr
 	Hold        *Hold
@@ -44,17 +47,35 @@ type Agent struct {
 	Body        string // the prompt after the frontmatter
 }
 
-// Watch says which subjects the agent's triggers look at.
-// MaxClosedWithin bounds watch.closed_within, so the closed listing stays short.
+// MaxClosedWithin bounds source.closed_within, so the closed listing stays short.
 const MaxClosedWithin = 90 * 24 * time.Hour
 
-type Watch struct {
-	Subject      core.SubjectKind
+// Source says where the agent's subjects come from, which kind, and how often
+// its triggers look at them.
+type Source struct {
+	Connection string // a connection of config.yaml, and its subjects' origin
+	// Adapter is the connection's adapter, implied by its name (github-jgchn is a
+	// github connection), so a file loads without config.yaml; config.CheckAgent
+	// confirms it against connections:.
+	Adapter      string
+	Kind         core.SubjectKind
 	Every        time.Duration
 	IgnoreChecks string // a config.yaml key listing checks to leave out of ci
 	// ClosedWithin also watches subjects closed this recently: their triggers run
 	// on them (a reopen request, say). Zero means open subjects only.
 	ClosedWithin time.Duration
+	// Schedule is set for the built-in schedule source, whose subjects are the
+	// due slots of its cron (Connection and Adapter are then schedule).
+	Schedule *schedule.Spec
+}
+
+// Conn is the config.yaml connection the source names: "" for a built-in
+// source, which has none (and so no grant entry).
+func (s *Source) Conn() string {
+	if s == nil || s.Schedule != nil {
+		return ""
+	}
+	return s.Connection
 }
 
 // Hold delays runs that some triggers start until Until holds.
@@ -73,14 +94,43 @@ type Ack struct {
 // End is what follows one end state.
 type End struct {
 	Next string // hand the subject to this agent
-	Ping string // send one alert of this kind per head
-	If   policy.Expr
+	Ping string // send one alert of this kind per version
+	// If gates next: and ping:, when the run ends.
+	If policy.Expr
+	// Until holds the ping back until it is true on the version the run ended on
+	// (green CI, say); a newer version or a close drops it.
+	Until policy.Expr
+	// Do is an end action (one of EndActions), carried out whenever a run ends
+	// in this state, whatever if: says: what it undoes is not only the owner's.
+	Do string
+}
+
+// EndAction is an action an end's do: names. The grant must list Grant under
+// act:, so an agent file cannot do more than its grant allows.
+type EndAction struct {
+	Adapter string
+	Kind    core.SubjectKind
+	Grant   string // granted on the source's connection
+}
+
+// EndActions are the actions do: may name: those every registered adapter
+// declares, for a source on any connection of that adapter. It reads the
+// registry when called, after every adapter's init has run.
+func EndActions() map[string]EndAction {
+	out := map[string]EndAction{}
+	for _, name := range adapter.Names() {
+		info, _ := adapter.Lookup(name)
+		for act, ea := range info.EndActions {
+			out[act] = EndAction{Adapter: name, Kind: ea.Kind, Grant: ea.Grant}
+		}
+	}
+	return out
 }
 
 // FirstSight is the name hold.for uses for the first_sight expression.
 const FirstSight = "first_sight"
 
-// DefaultEvery is a watch's poll interval when it names none.
+// DefaultEvery is a source's poll interval when it names none.
 const DefaultEvery = time.Minute
 
 // frontmatter is the YAML as written; Agent is what it means.
@@ -94,7 +144,7 @@ type frontmatter struct {
 	Run         string                      `yaml:"run"`
 	Checkout    string                      `yaml:"checkout"`
 	Image       string                      `yaml:"image"`
-	Watch       *watchYAML                  `yaml:"watch"`
+	Source      *sourceYAML                 `yaml:"source"`
 	Triggers    yamlutil.Named[policy.Expr] `yaml:"triggers"`
 	FirstSight  policy.Expr                 `yaml:"first_sight"`
 	Hold        *holdYAML                   `yaml:"hold"`
@@ -105,11 +155,15 @@ type frontmatter struct {
 	Gate        string                      `yaml:"gate"`
 }
 
-type watchYAML struct {
-	Subject      string             `yaml:"subject"`
+type sourceYAML struct {
+	Connection   string             `yaml:"connection"`
+	Kind         string             `yaml:"kind"`
 	Every        *yamlutil.Duration `yaml:"every"`
 	IgnoreChecks string             `yaml:"ignore_checks"`
 	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
+	Schedule     string             `yaml:"schedule"`
+	TZ           string             `yaml:"tz"`
+	CatchUp      *yamlutil.Duration `yaml:"catch_up"`
 }
 
 type holdYAML struct {
@@ -122,9 +176,11 @@ type holdYAML struct {
 }
 
 type endYAML struct {
-	Next string      `yaml:"next"`
-	Ping string      `yaml:"ping"`
-	If   policy.Expr `yaml:"if"`
+	Next  string      `yaml:"next"`
+	Ping  string      `yaml:"ping"`
+	If    policy.Expr `yaml:"if"`
+	Until policy.Expr `yaml:"until"`
+	Do    string      `yaml:"do"`
 }
 
 // toolList is "Bash, Read" or a YAML list.
@@ -233,6 +289,8 @@ func Parse(file, text string) (*Agent, error) {
 	for i := 0; i < len(m.Content); i += 2 {
 		if k := m.Content[i].Value; slices.Contains(grantKeys, k) {
 			return nil, fmt.Errorf("%s: grants live in config.yaml, not in an agent file", k)
+		} else if k == "watch" {
+			return nil, errors.New("watch: is now source: { connection: github, kind: pr or issue, every: ... }")
 		}
 	}
 	var fm frontmatter
@@ -315,28 +373,49 @@ func Parse(file, text string) (*Agent, error) {
 	}
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
-	if w := fm.Watch; w != nil {
-		a.Watch = &Watch{Subject: core.SubjectKind(w.Subject), Every: DefaultEvery, IgnoreChecks: w.IgnoreChecks,
-			ClosedWithin: w.ClosedWithin.D()}
-		if !a.Watch.Subject.Valid() {
-			bad("watch.subject must be pr or issue, got %q", w.Subject)
+	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
+	if w := fm.Source; w != nil && (w.Schedule != "" || w.TZ != "" || w.CatchUp != nil) {
+		fields = a.parseSchedule(w, fm, bad)
+	} else if w != nil {
+		a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection),
+			Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
+			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
+		if adapter.Builtin(a.Source.Adapter) {
+			bad("source.connection: %s is built in, not a connection: write source: { schedule: <cron>, tz: <zone> }", w.Connection)
+		} else if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
+			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
+				strings.Join(adapter.Names(), ", "), w.Connection)
+		}
+		// old, new, and subject are checked against the kind's schema; without a
+		// known kind they stay unchecked, and the bad source is reported instead.
+		if info, ok := adapter.Lookup(a.Source.Adapter); ok {
+			if schema, ok := info.Kind(a.Source.Kind); ok {
+				t := schema.Type()
+				fields = map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+			} else {
+				kinds := make([]string, len(info.Kinds))
+				for i, k := range info.Kinds {
+					kinds[i] = string(k.Kind)
+				}
+				bad("source.kind must be %s, got %q", strings.Join(kinds, " or "), w.Kind)
+			}
 		}
 		if w.Every != nil {
-			a.Watch.Every = w.Every.D()
+			a.Source.Every = w.Every.D()
 		}
-		if a.Watch.Every < 10*time.Second {
-			bad("watch.every must be at least 10s")
+		if a.Source.Every < 10*time.Second {
+			bad("source.every must be at least 10s")
 		}
 		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
-			bad("watch.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
+			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
 		}
 		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
-			bad("watch.closed_within must be between 0 and %s", MaxClosedWithin)
+			bad("source.closed_within must be between 0 and %s", MaxClosedWithin)
 		}
 	}
-	needsWatch := func(what string) {
-		if a.Watch == nil {
-			bad("%s needs watch:", what)
+	needsSource := func(what string) {
+		if a.Source == nil {
+			bad("%s needs source:", what)
 		}
 	}
 	for i := range a.Triggers {
@@ -344,21 +423,21 @@ func Parse(file, text string) (*Agent, error) {
 		if !triggerRE.MatchString(t.Name) || t.Name == FirstSight {
 			bad("trigger name %q: lowercase identifier other than %s", t.Name, FirstSight)
 		}
-		if err := t.Value.Compile(watchEnv, true); err != nil {
+		if err := t.Value.CompileFields(watchEnv, true, fields); err != nil {
 			bad("triggers.%s: %w", t.Name, err)
 		}
 	}
 	if len(a.Triggers) > 0 {
-		needsWatch("triggers")
+		needsSource("triggers")
 	}
 	if !a.FirstSight.IsZero() {
-		needsWatch("first_sight")
-		if err := a.FirstSight.Compile(watchEnv, true); err != nil {
+		needsSource("first_sight")
+		if err := a.FirstSight.CompileFields(watchEnv, true, fields); err != nil {
 			bad("first_sight: %w", err)
 		}
 	}
 	if h := fm.Hold; h != nil {
-		needsWatch("hold")
+		needsSource("hold")
 		a.Hold = &Hold{For: h.For, Until: h.Until}
 		if len(h.For) == 0 {
 			bad("hold.for must name the triggers it holds")
@@ -373,7 +452,7 @@ func Parse(file, text string) (*Agent, error) {
 		}
 		if h.Until.IsZero() {
 			bad("hold.until is required")
-		} else if err := a.Hold.Until.Compile(watchEnv, true); err != nil {
+		} else if err := a.Hold.Until.CompileFields(watchEnv, true, fields); err != nil {
 			bad("hold.until: %w", err)
 		}
 		if ack := h.Ack; ack != nil {
@@ -392,7 +471,7 @@ func Parse(file, text string) (*Agent, error) {
 	}
 	a.Ends = map[string]*End{}
 	for _, it := range fm.Ends {
-		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, If: it.Value.If}
+		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, If: it.Value.If, Until: it.Value.Until, Do: it.Value.Do}
 		a.Ends[it.Name] = end
 		if !stateRE.MatchString(it.Name) {
 			bad("ends: %q is not an uppercase end state", it.Name)
@@ -404,8 +483,24 @@ func Parse(file, text string) (*Agent, error) {
 			bad("ends.%s.ping: %q is not a ping kind", it.Name, end.Ping)
 		}
 		if !end.If.IsZero() {
-			if err := end.If.Compile(watchEnv, true); err != nil {
+			if err := end.If.CompileFields(watchEnv, true, fields); err != nil {
 				bad("ends.%s.if: %w", it.Name, err)
+			}
+		}
+		if !end.Until.IsZero() {
+			if end.Ping == "" {
+				bad("ends.%s.until: holds back a ping, and there is none", it.Name)
+			} else if err := end.Until.CompileFields(watchEnv, true, fields); err != nil {
+				bad("ends.%s.until: %w", it.Name, err)
+			}
+		}
+		if end.Do != "" {
+			act, ok := EndActions()[end.Do]
+			switch {
+			case !ok:
+				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions())), ", "))
+			case a.Source == nil || a.Source.Adapter != act.Adapter || a.Source.Kind != act.Kind:
+				bad("ends.%s.do: %s needs a source of kind %s on a %s connection", it.Name, end.Do, act.Kind, act.Adapter)
 			}
 		}
 	}
@@ -422,6 +517,58 @@ func Parse(file, text string) (*Agent, error) {
 		return a, errors.Join(e...)
 	}
 	return a, nil
+}
+
+// parseSchedule reads the schedule form of source:. A slot is new by nature, so
+// its first sight is its run: the agent takes no triggers or first_sight, and
+// gets an implied first_sight of true. It returns the slot kind's CEL fields.
+func (a *Agent) parseSchedule(w *sourceYAML, fm frontmatter, bad func(string, ...any)) map[string]adapter.Type {
+	if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
+		bad("source.schedule takes no connection, kind, ignore_checks, or closed_within")
+	}
+	every, catchUp := DefaultEvery, schedule.DefaultCatchUp
+	if w.Every != nil {
+		every = w.Every.D()
+	}
+	if w.CatchUp != nil {
+		catchUp = w.CatchUp.D()
+	}
+	spec, err := schedule.Parse(w.Schedule, w.TZ, catchUp)
+	if err != nil {
+		bad("source: %w", err)
+	}
+	if every < 10*time.Second {
+		bad("source.every must be at least 10s")
+	}
+	if catchUp < every {
+		// A slot is open for catch_up only, so a slower poll could miss it.
+		bad("source.catch_up (%s) must be at least source.every (%s)", catchUp, every)
+	}
+	a.Source = &Source{Connection: schedule.Name, Adapter: schedule.Name, Kind: schedule.KindSlot,
+		Every: every, Schedule: spec}
+	if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
+		bad("a schedule source runs each due slot once; it takes no triggers or first_sight")
+	}
+	t := schedule.Slot.Type()
+	fields := map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+	a.Triggers = nil
+	a.FirstSight = policy.Expr{Source: "true"}
+	if err := a.FirstSight.CompileFields(policy.MustEnv(policy.WatchVars...), true, fields); err != nil {
+		bad("first_sight: %w", err)
+	}
+	return fields
+}
+
+// CheckGrant reports the end actions the agent's do: names that its grant does
+// not allow; granted says whether the grant lists an action under act:.
+func (a *Agent) CheckGrant(granted func(action string) bool) error {
+	var e []error
+	for _, state := range a.EndStates() {
+		if do := a.Ends[state].Do; do != "" && !granted(EndActions()[do].Grant) {
+			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, do, EndActions()[do].Grant))
+		}
+	}
+	return errors.Join(e...)
 }
 
 // InstallForm is the file as claude --agent sees it: only name, description,

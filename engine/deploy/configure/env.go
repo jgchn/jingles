@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -18,7 +19,8 @@ var (
 		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
-		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN", "PYTHON_PVC"}
+		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN",
+		"SLACK_DIGEST_WEBHOOK_URL", "DNS_NAMESPACE"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -34,6 +36,7 @@ var (
 		"ALLOWED_USER":              "the status page is gone",
 		"IDENTITY_HEADER":           "the status page is gone",
 		"OAUTH_PROXY_COOKIE_SECRET": "the status page is gone",
+		"PYTHON_PVC":                "the cutover import is gone",
 	}
 	// Python switches whose meaning is now a grant: ignoring one would turn an agent
 	// on, so they are refused.
@@ -48,6 +51,7 @@ var (
 type values struct {
 	env                         map[string]string
 	namespace, storageClass     string
+	dnsNamespace                string // of the cluster DNS pods, for the DNS egress rules
 	imageName, imageTag, digest string // one of tag and digest
 	repos                       []string
 	litellmCIDR                 string
@@ -56,8 +60,8 @@ type values struct {
 	posting, ciApproverMode     string
 	issuesBackfill              bool
 	alertSink                   string
+	slackDigest                 bool // SLACK_DIGEST_WEBHOOK_URL is set: daily-digest is on
 	disabled                    []string
-	pythonPVC                   string
 }
 
 func (v *values) get(k string) string { return v.env[k] }
@@ -129,6 +133,10 @@ func check(env map[string]string) (*values, error) {
 	v := &values{env: env, namespace: env["NAMESPACE"], storageClass: env["STORAGE_CLASS"]}
 	if !dnsLabelRE.MatchString(v.namespace) {
 		bad("NAMESPACE %q is not a namespace name", v.namespace)
+	}
+	v.dnsNamespace = cmp.Or(env["DNS_NAMESPACE"], baseDNSNamespace)
+	if !dnsLabelRE.MatchString(v.dnsNamespace) {
+		bad("DNS_NAMESPACE %q is not a namespace name", v.dnsNamespace)
 	}
 	if !loginRE.MatchString(env["GITHUB_USER"]) {
 		bad("GITHUB_USER %q is not a GitHub login", env["GITHUB_USER"])
@@ -208,6 +216,12 @@ func check(env map[string]string) (*values, error) {
 			bad("ALERT_SINK=github needs ALERT_ISSUE and GITHUB_ALERTS_TOKEN")
 		}
 	}
+	if u := env["SLACK_DIGEST_WEBHOOK_URL"]; u != "" {
+		v.slackDigest = true
+		if !strings.HasPrefix(u, "https://hooks.slack.com/") {
+			bad("SLACK_DIGEST_WEBHOOK_URL must start with https://hooks.slack.com/")
+		}
+	}
 	for _, a := range strings.Split(env["DISABLE_AGENTS"], ",") {
 		if a = strings.TrimSpace(a); a == "" {
 			continue
@@ -216,13 +230,6 @@ func check(env map[string]string) (*values, error) {
 			bad("DISABLE_AGENTS: %q is not an agent name", a)
 		}
 		v.disabled = append(v.disabled, a)
-	}
-	v.pythonPVC = env["PYTHON_PVC"]
-	if v.pythonPVC == "" {
-		v.pythonPVC = "jingles-data"
-	}
-	if !dnsSubdomainRE.MatchString(v.pythonPVC) {
-		bad("PYTHON_PVC %q is not a PersistentVolumeClaim name", v.pythonPVC)
 	}
 	return v, errors.Join(errs...)
 }

@@ -8,75 +8,79 @@
 
 agents:
   pr-assigner:
-    # Others' PRs that never asked for me or a team of mine; triggers narrow it to open,
-    # non-draft heads, and the script checks again before it decides.
-    subjects: subject.author.lowerAscii() != me.lowerAscii() && !subject.requested_ever
-    read:
-      - pr.read
-      - pr.reviews.read
-      - pr.comments.read
-      - issue.timeline.read             # review requests and cross-references (core.yaml)
-      - commits.read                    # the login behind a commit email (core.yaml)
-      - discussion.read                 # linked issues and PRs in watched repos
-      - search.read                     # the PRs I reviewed (core.yaml)
-      - user.teams.read: { target: repo } # my teams, for CODEOWNERS, mentions, and requests
-    act:
-      - pr.review.request: { scope: me-once, max: 1 }
+    github:
+      # Others' PRs that never asked for me or a team of mine; triggers narrow it to open,
+      # non-draft heads, and the script checks again before it decides.
+      subjects: subject.author.lowerAscii() != me.lowerAscii() && !subject.requested_ever
+      read:
+        - pr.read
+        - pr.reviews.read
+        - pr.comments.read
+        - issue.timeline.read             # review requests and cross-references (core.yaml)
+        - commits.read                    # the login behind a commit email (core.yaml)
+        - discussion.read                 # linked issues and PRs in watched repos
+        - search.read                     # the PRs I reviewed (core.yaml)
+        - user.teams.read: { target: repo } # my teams, for CODEOWNERS, mentions, and requests
+      act:
+        - pr.review.request: { scope: me-once, max: 1 }
   pr-ci-approver:
-    # Outside contributors' PRs (not mine, not a bot's), and with scope reviewed only the
-    # ones that requested me, as DESIGN.md 4.8's candidates.
-    subjects: >
-      subject.author.lowerAscii() != me.lowerAscii() && !subject.author.endsWith("[bot]") &&
-      (config.ci_approver.scope == "all" || subject.requested_ever)
-    read: [pr.read, actions.runs.read, user.read: { target: repo }]
-    act:
-      - actions.runs.approve: held-at-head
+    github:
+      # Outside contributors' PRs (not mine, not a bot's), and with scope reviewed only the
+      # ones that requested me, as DESIGN.md 4.8's candidates.
+      subjects: >
+        subject.author.lowerAscii() != me.lowerAscii() && !subject.author.endsWith("[bot]") &&
+        (config.ci_approver.scope == "all" || subject.requested_ever)
+      read: [pr.read, actions.runs.read, user.read: { target: repo }]
+      act:
+        - actions.runs.approve: held-at-head
 
-actions:
-  # Shared reads (issue.timeline.read, commits.read, search.read, actions.runs.read)
-  # are defined once in core.yaml, since two actions on one path would both match.
-  discussion.read:
-    # One issue or PR by number, in any watched repo: REST reads are bound to the run's
-    # own number, and evidence needs the ones this PR links.
-    graphql:
-      - query: repository
-        when: request.body.owner + "/" + request.body.name in config.repos
-  user.teams.read:
-    rest: [{ method: GET, path: "/user/teams" }]
-  user.read:
-    rest: [{ method: GET, path: "/users/{login}" }]
-  pr.review.request:
-    rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/requested_reviewers" }]
-  actions.runs.approve:
-    rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/approve" }]
+connections:
+  github:
+    actions:
+      # Shared reads (issue.timeline.read, commits.read, search.read, actions.runs.read)
+      # are defined once in core.yaml, since two actions on one path would both match.
+      discussion.read:
+        # One issue or PR by number, in any watched repo: REST reads are bound to the run's
+        # own number, and evidence needs the ones this PR links.
+        graphql:
+          - query: repository
+            when: request.body.owner + "/" + request.body.name in config.repos
+      user.teams.read:
+        rest: [{ method: GET, path: "/user/teams" }]
+      user.read:
+        rest: [{ method: GET, path: "/users/{login}" }]
+      pr.review.request:
+        rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/requested_reviewers" }]
+      actions.runs.approve:
+        rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/approve" }]
 
-scopes:
-  me-once:                # pr.review.request: me-once
-    # Reviewers exactly [me], no teams, on an open PR not mine that never requested me:
-    # not now (requested_reviewers) and not ever (the timeline keeps removed requests).
-    fetch:
-      pr:
-        rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
-      timeline:
-        rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
-        paginate: true
-    allow: >
-      request.body.size() == 1 && request.body.reviewers == [me] &&
-      pr.state == "open" && pr.user.login.lowerAscii() != me.lowerAscii() &&
-      !subject.requested_ever &&
-      !pr.requested_reviewers.exists(u, u.login.lowerAscii() == me.lowerAscii()) &&
-      !timeline.exists(e, e.event == "review_requested" && has(e.requested_reviewer) &&
-        e.requested_reviewer != null && e.requested_reviewer.login.lowerAscii() == me.lowerAscii())
-  held-at-head:           # actions.runs.approve: held-at-head
-    # Only in auto mode, a pull_request run held for approval on the run's head, which is
-    # still the open PR's head, so a push in between gets its own decision.
-    fetch:
-      held:
-        rest: "GET /repos/{subject.repo}/actions/runs/{request.params.id}"
-      pr:
-        rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
-    allow: >
-      config.ci_approver.mode == "auto" &&
-      held.event == "pull_request" && held.conclusion == "action_required" &&
-      held.head_sha == run.head_sha &&
-      pr.state == "open" && !pr.draft && pr.head.sha == run.head_sha
+    scopes:
+      me-once:                # pr.review.request: me-once
+        # Reviewers exactly [me], no teams, on an open PR not mine that never requested me:
+        # not now (requested_reviewers) and not ever (the timeline keeps removed requests).
+        fetch:
+          pr:
+            rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
+          timeline:
+            rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
+            paginate: true
+        allow: >
+          request.body.size() == 1 && request.body.reviewers == [me] &&
+          pr.state == "open" && pr.user.login.lowerAscii() != me.lowerAscii() &&
+          !subject.requested_ever &&
+          !pr.requested_reviewers.exists(u, u.login.lowerAscii() == me.lowerAscii()) &&
+          !timeline.exists(e, e.event == "review_requested" && has(e.requested_reviewer) &&
+            e.requested_reviewer != null && e.requested_reviewer.login.lowerAscii() == me.lowerAscii())
+      held-at-head:           # actions.runs.approve: held-at-head
+        # Only in auto mode, a pull_request run held for approval on the run's head, which is
+        # still the open PR's head, so a push in between gets its own decision.
+        fetch:
+          held:
+            rest: "GET /repos/{subject.repo}/actions/runs/{request.params.id}"
+          pr:
+            rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
+        allow: >
+          config.ci_approver.mode == "auto" &&
+          held.event == "pull_request" && held.conclusion == "action_required" &&
+          held.head_sha == run.head_sha &&
+          pr.state == "open" && !pr.draft && pr.head.sha == run.head_sha

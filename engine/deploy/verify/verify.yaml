@@ -1,8 +1,8 @@
 # Isolation checks. Run by hand, after the main overlay:
-#   oc apply -k engine/deploy/generated/verify
-#   oc wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
-#   oc logs job/jingles-verify-sandbox; oc logs job/jingles-verify-agent
-#   oc delete -k engine/deploy/generated/verify    # before running again
+#   kubectl apply -k engine/deploy/generated/verify
+#   kubectl wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
+#   kubectl logs job/jingles-verify-sandbox; kubectl logs job/jingles-verify-agent
+#   kubectl delete -k engine/deploy/generated/verify    # before running again
 #
 # jingles-verify-sandbox: a pod labeled like a sandbox Job, with its pod spec's shape. It
 # must have no secrets and no network at all.

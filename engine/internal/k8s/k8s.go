@@ -6,6 +6,7 @@ package k8s
 import (
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,13 +59,16 @@ func Selector(role Role, runID int64) string {
 
 // RunDir is a run's directory, shared by its pod and the controller.
 func RunDir(dataDir string, runID int64) string {
-	return filepath.Join(dataDir, "runs", strconv.FormatInt(runID, 10))
+	return filepath.Join(RunsDir(dataDir), strconv.FormatInt(runID, 10))
 }
 
-// WorktreeDir is a subject's checkout.
+// WorktreeDir is a subject's checkout, worktrees/<origin>/<kind>/<id>. The id is
+// escaped into one path element, since its form is its origin's.
 func WorktreeDir(dataDir string, key core.SubjectKey) string {
-	return filepath.Join(dataDir, "worktrees", key.Repo, strconv.Itoa(key.Number))
+	return filepath.Join(worktreesDir(dataDir), key.Origin, string(key.Kind), url.PathEscape(key.ID))
 }
+
+func worktreesDir(dataDir string) string { return filepath.Join(dataDir, "worktrees") }
 
 // RunCacheDir is a run's own dependency cache: go/ (GOMODCACHE), npm/ (npm's
 // download cache), and node_modules/<dir>/node_modules for each npm project. Only
@@ -78,6 +82,13 @@ func RunCacheDir(dataDir string, runID int64) string {
 func GoModCache(dataDir string, runID int64) string {
 	return filepath.Join(RunCacheDir(dataDir, runID), "go")
 }
+
+// RunsDir holds every run's RunDir.
+func RunsDir(dataDir string) string { return filepath.Join(dataDir, "runs") }
+
+// RemoveRunDir deletes a run's dir, transcript included, once retention is done
+// with it.
+func RemoveRunDir(dataDir string, runID int64) error { return removeTree(RunDir(dataDir, runID)) }
 
 // RemoveRunCache deletes a run's cache.
 func RemoveRunCache(dataDir string, runID int64) error {

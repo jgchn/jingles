@@ -5,13 +5,14 @@ description: "Keeps one of my GitHub PRs moving on the Jingles cluster: resolves
 model: inherit
 tools: Bash, Read, Grep, Glob, Edit, Write
 checkout: write
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
 triggers:
   ci_failed: config.fixer.handle_ci_failures && new.ci.state == "failure" && old.ci.state != "failure"
   conflict: config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING" && old.mergeable != "CONFLICTING"
-  human: config.fixer.respond_to_human_comments && new.human_activity_at > old.human_activity_at
+  human: config.fixer.respond_to_human_comments && new.activity_at > old.activity_at
 result_line: STATUS
 rounds: 5
 stuck: BLOCKED

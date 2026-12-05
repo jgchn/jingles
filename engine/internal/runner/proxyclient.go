@@ -88,9 +88,9 @@ func (c *ProxyClient) Do(ctx context.Context, method, path string, body []byte) 
 	return &ProxyResponse{Status: resp.StatusCode, Body: b}, nil
 }
 
-// report prints a proxy answer the way every helper does and returns the exit
+// Report prints a proxy answer the way every helper does and returns the exit
 // code: the body on stdout; a refusal's reason, or the HTTP status, on stderr.
-func report(prog string, resp *ProxyResponse, stdout, stderr io.Writer) int {
+func Report(prog string, resp *ProxyResponse, stdout, stderr io.Writer) int {
 	if ref := resp.Refusal(); ref != nil {
 		fmt.Fprintf(stderr, "%s: refused: %s\n", prog, ref.Refused)
 		return ExitRefused

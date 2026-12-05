@@ -1,6 +1,6 @@
-# Deploying the Go controller
+# Deploying Jingles
 
-Every value specific to one install, secrets included, goes in one file, `engine/deploy/jingles.env`. `make engine-deploy-config` renders it, with `settings.yaml`, `config/agents/`, and `config/agents/grants/`, into kustomize overlays in `engine/deploy/generated/`; you review them and apply them yourself. Nothing here creates cluster-scoped objects, so namespace admin is enough. The Python deploy in `deploy/` stays as it is until the Python controller is deleted.
+Every value specific to one install, secrets included, goes in one file, `engine/deploy/jingles.env`. `make engine-deploy-config` renders it, with `settings.yaml`, `config/agents/`, and `config/agents/grants/`, into kustomize overlays in `engine/deploy/generated/`; you review them and apply them yourself. Nothing here creates cluster-scoped objects, so namespace admin is enough.
 
 | Path | What it is |
 |---|---|
@@ -15,22 +15,25 @@ Every value specific to one install, secrets included, goes in one file, `engine
 | `base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082 |
 | `base/services.yaml` | `jingles-controller-internal`: 8081 and 8082, not routed |
 | `base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, the controller's 8081 and 8082, LiteLLM; no GitHub. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Controller: 8081 and 8082 from agent pods only |
-| `base/pvc.yaml` | `jingles-engine-data`, 50Gi RWX, a new volume beside the Python controller's `jingles-data` |
+| `base/pvc.yaml` | `jingles-engine-data`, 100Gi RWX |
 | `verify/` | Jobs that prove sandbox pods have no secrets and no network, and agent pods no GitHub |
-| `cutover/` | The one-time `jingles-import` Job |
+| `transcript.sh <run-id>` | Prints a run's transcript from the controller's PVC (`kubectl exec ... cat`); read-only |
 | `generated/` | Output of configure (gitignored); `secrets/` holds real secrets |
 
 ## What goes where
 
-- **`config.yaml`** (ConfigMap `jingles-config`, mutable, fixed name): `settings.yaml`, then the values from `jingles.env`, then every `config/agents/grants/*.yaml` in name order. Sections they share (`agents`, `actions`, `scopes`) are merged; a key set in two places fails the render and names both. The result is validated as the controller loads it. The controller and run pods mount it as a directory at `/etc/jingles`, so after an apply the kubelet swaps the file in place (within about a minute) and the controller reloads it without a restart; a config that fails validation keeps the last good one and alerts once.
+- **`config.yaml`** (ConfigMap `jingles-config`, mutable, fixed name): `settings.yaml`, then the values from `jingles.env`, then every `config/agents/grants/*.yaml` in name order. Mappings they share are merged down to whole keys (a setting such as `fixer.rerun_flaky_once`, one agent's grant on one connection such as `agents.pr-fixer.github`, one connection's action or scope such as `connections.github.actions.pr.read`); a key set in two places fails the render and names both. The result is validated as the controller loads it. The controller and run pods mount it as a directory at `/etc/jingles`, so after an apply the kubelet swaps the file in place (within about a minute) and the controller reloads it without a restart; a config that fails validation keeps the last good one and alerts once.
+- **Connections** (`connections:` in `config.yaml`): each is one use of an adapter, with its Secrets by role, its repos, its settings, and (from the grants files) its actions and scopes. Its name is the origin of its subjects and is the adapter's name alone or with a suffix (`github`, `github-jgchn`), so agent files find the adapter without the config. `settings.yaml` defines `github`, whose repos come from `REPOS` and whose `write` and `read` Secrets (`jingles-github`, `jingles-github-read`) configure renders. Grants are grouped by connection (`agents.pr-reviewer.github`); a grant on a connection other than the agent's source must name its reach (`target: repo` for reads, a scope with a `target:` for writes, or an action that names its own, as `slack.post` and the `jingles` API's reads do), or the render fails. `schedule` and `jingles` (read-only access to the engine's runs and audit log) are built in: no connection, and a grant on `jingles` needs none. Every connection Secret is mounted into the controller only, at `/var/run/jingles/connections/<connection>/<role>/`. For a second connection, add it to `settings.yaml` and create its Secrets yourself (`kubectl create secret generic jingles-github-jgchn --from-file=GITHUB_TOKEN=...`): the controller does not start until they exist. Each Secret holds one key, the role's token; a connection with only `write` reads with it too. Every connection's agents are watched, but api-proxy, review delivery, and pushes still serve only the `github` connection until that code moves behind the adapter. A Slack connection (adapter `slack`) has no repos or settings: each of its secret roles is a webhook, named by the role, whose Secret holds the URL, and its one action `slack.post: { webhook: <role> }` (or a list of roles) lets agents granted `act: [slack.post]` post there with `POST $JINGLES_PROXY/<connection>/post`. Alerts and pings go through the connection `alerts.connection` names, with `alerts.webhook` (Slack) or `alerts.issue` (GitHub); configure makes it from `ALERT_SINK`.
 - **Agent files** (ConfigMap `jingles-agents-<hash>`, immutable, labeled `jingles.io/agents: "true"`, annotated with the commit it came from): every file directly in `config/agents/`, the code files included, never `grants/`. Each content change makes a new ConfigMap. The controller runs agents from the newest one that validates, pins one per run, and deletes all but the newest 5 and those a queued or running run pins. **Never apply with `--prune`**: it would delete versions runs still pin. configure fails on an agent file the controller would disable, and notes agents that have no grant (they stay off).
-- **Secrets**: `jingles-github` (write token), `jingles-github-read`, `jingles-github-public` (optional), `jingles-litellm`, and `jingles-alerts` (the Slack webhook or the alert issue's token). Only the controller gets the GitHub tokens and alert secrets. `LITELLM_KEY` goes to the controller and to the LLM sidecar of run pods, never the agent's container. A run pod gets nothing else but its own token Secret, which the controller creates for the run and deletes after it.
+- **Secrets**: `jingles-github` (write token), `jingles-github-read`, `jingles-github-public` (optional), `jingles-litellm`, `jingles-slack-digest` (only with `SLACK_DIGEST_WEBHOOK_URL`), and the alerts connection's Secret: `jingles-slack-alerts` (the Slack webhook, connection `slack-alerts`) or `jingles-github-alerts` (the alert issue's token, connection `github-alerts`). Only the controller gets the GitHub tokens and alert secrets. `LITELLM_KEY` goes to the controller and to the LLM sidecar of run pods, never the agent's container. A run pod gets nothing else but its own token Secret, which the controller creates for the run and deletes after it.
+
+- **The PVC** (`jingles-engine-data`, 100Gi): the store, mirrors, worktrees, run dirs, and per-run dependency caches. Once a day the controller deletes run dirs (transcripts included) 30 days after the run, audit entries after 90 days (never unsettled ones), a closed subject's snapshots once it closed longer than any agent's `closed_within`, and its pings and agents' state 90 days after the close, then gives the freed pages back with `PRAGMA incremental_vacuum`; it logs what it removed, and `retention:` in `settings.yaml` sets the windows. Nothing of a queued or running run is deleted. Scopes that prove Jingles' own past acts from the audit log (`jingles-closed`, `consented`) can only see back as far as `retention.audit`: an issue Jingles closed, or an ask made, longer ago than that can no longer be proven, so the reopen or assign it would allow is refused. A run's dependency cache is capped at `cluster.run_cache_size` (5Gi). The first start after the upgrade switches the store to `auto_vacuum=INCREMENTAL` with one `VACUUM`, which needs free space about the size of `jingles.db`.
 
 Agent pods hold no GitHub token and have no route to GitHub: they reach GitHub through api-proxy with their per-run token. Nothing on the cluster accepts inbound traffic except the kubelet probes and the controller's two ports, which only agent pods may reach.
 
 ## 1. The image
 
-`.github/workflows/image.yml` builds `engine/Dockerfile` for `linux/amd64` on every push to `main`, runs `scripts/engine-image-check.sh` in it as the cluster runs pods, and pushes `ghcr.io/jgchn/jingles:<full commit sha>` and `:main`. Pin a sha tag in `IMAGE`. The package must be public, since the cluster pulls without credentials (the Python deploy's README, section 1). To build by hand: `podman build --platform linux/amd64 -t "$IMAGE" engine` (`make engine-image` builds for the local platform).
+`.github/workflows/image.yml` builds `engine/Dockerfile` for `linux/amd64` on every push to `main`, runs `scripts/engine-image-check.sh` in it as the cluster runs pods, and pushes `ghcr.io/jgchn/jingles:<full commit sha>` and `:main`. Pin a sha tag in `IMAGE`, so a later push can't change what the cluster runs. The package must be public, since the cluster pulls without credentials: after the first workflow run, open the package settings on GitHub (your profile, **Packages**, `jingles`, **Package settings**) and confirm **Change visibility** shows **Public**. To build by hand: `podman build --platform linux/amd64 -t "$IMAGE" engine` (`make engine-image` builds for the local platform).
 
 ## 2. Tokens
 
@@ -41,8 +44,6 @@ All fine-grained PATs, resource owner of the watched repos, only those repos sel
 - `GITHUB_PUBLIC_TOKEN` (optional): Public repositories, read-only, for reads beyond the watched repos.
 - `GITHUB_ALERTS_TOKEN` (only with `ALERT_SINK=github`): Issues write on the repo of `ALERT_ISSUE`.
 
-The Python deploy's `GITHUB_TOKEN` and `GITHUB_READ_TOKEN` can be reused; widen either first if it lacks a permission above (the Python read token had no Actions or Organization members read).
-
 ## 3. Render, review, apply
 
 ```bash
@@ -51,98 +52,55 @@ chmod 600 engine/deploy/jingles.env
 $EDITOR engine/deploy/jingles.env
 make engine-deploy-config
 kubectl kustomize engine/deploy/generated | less
-oc get networkpolicy
+kubectl get networkpolicy
 ```
 
-configure fails with a list of missing or `REPLACE_ME` values, on unknown keys, and on the Python switches `FIXER`, `ASSIGNER`, and `CI_APPROVER` (an agent now runs when a grant names it; keep one off with `DISABLE_AGENTS`). Other keys of the Python `jingles.env` are ignored with a note, so the old file can be copied and trimmed.
+configure fails with a list of missing or `REPLACE_ME` values, on unknown keys, and on the retired switches `FIXER`, `ASSIGNER`, and `CI_APPROVER` (an agent runs when a grant names it; keep one off with `DISABLE_AGENTS`). Other retired keys are ignored with a note.
 
-Check `DEPS_EGRESS_CIDRS` against `dig +short proxy.golang.org sum.golang.org storage.googleapis.com registry.npmjs.org`. NetworkPolicies add up: a policy that selects every pod and allows traffic (`allow-from-same-namespace`, or one with an empty `podSelector` and `policyTypes: [Egress]`) widens these, so narrow or remove it.
+`DNS_NAMESPACE` (default `kube-system`) is the namespace of the cluster DNS pods, which agent and deps pods may reach on 53 and 5353; find it with `kubectl get pods -A -l k8s-app=kube-dns`, or use the DNS operator's namespace if the cluster has one. Check `DEPS_EGRESS_CIDRS` against `dig +short proxy.golang.org sum.golang.org storage.googleapis.com registry.npmjs.org`. NetworkPolicies add up: a policy that selects every pod and allows traffic (`allow-from-same-namespace`, or one with an empty `podSelector` and `policyTypes: [Egress]`) widens these, so narrow or remove it.
 
-After the cutover, apply every change the same way:
+Apply it, and every later change, the same way:
 
 ```bash
-oc apply -k engine/deploy/generated
+kubectl apply -k engine/deploy/generated
 ```
 
-A config change needs no restart. A new image, a Secret change, or a manifest change rolls the Deployment (Secrets: `oc rollout restart deployment/jingles-controller`).
+A config change needs no restart. A new image, a Secret change, or a manifest change rolls the Deployment (Secrets: `kubectl rollout restart deployment/jingles-controller`).
 
-## 4. Cutover from the Python controller
+### The daily digest
 
-A straight replace: the two never run at once. The Go controller keeps its state on its own volume, so the Python controller's volume and database stay as they were for a rollback.
+`daily-digest` posts one Slack message at 8am New York time about the last 24 hours of runs (runs per agent and their outcomes, PRs that reached READY, failures worth a look, the cost). It is off until you give it a channel:
 
-0. **Before the Go rewrite merges to `main`**, pin the Python controller's agent config to the last commit before the merge. It syncs `config/agents/` from `main` every 5 minutes, and would reject the Go agent files and alert; pinned, it stays quiet, and a rollback gets the files it ran with.
-   ```bash
-   git tag python-last <the main commit before the merge> && git push origin python-last
-   # in deploy/jingles.env: CLAUDE_CONFIG_REF=python-last
-   make deploy-config && oc apply -k deploy/generated
-   oc rollout restart deployment/jingles-controller
-   ```
-1. **Render** with `POSTING=manual` (the default) and `ISSUES_BACKFILL=false`, and review the overlay (section 3):
-   - In manual mode the assigner's candidates wait (its `hold:` opens once `posting.others_prs` is `auto`), and so do the CI approver's approvals in `CI_APPROVER_MODE=auto` and the hand-off of my drafts (until `posting.my_prs` is `auto`). A request api-proxy refuses for the mode, or one GitHub fails with a 401, 409, or 5xx, records no decision: the run fails and a later one tries again. Nothing is lost by leaving them on.
-   - With `ISSUES_BACKFILL=false` the issue reviewer's first sight runs only for an issue opened after the Go controller first watched its repo, and for an open issue with an ask Python made, which waits for a reaction or `issues.ask_timeout` like any other ask. With it on, every open issue gets a run on an empty store (at most half of `limits.agent_jobs` at once, behind PR work and issue changes), but the Python controller already triaged them, and in manual mode those runs could post nothing, so leave it off.
-2. **Stop the Python controller**, wait for its pod to go, then delete the Jobs it left running (agent runs, and their sandbox and deps Jobs), which would otherwise finish with no controller to read them:
-   ```bash
-   oc scale deployment/jingles-controller --replicas=0
-   oc wait --for=delete pod -l app.kubernetes.io/name=jingles,jingles.io/role=controller --timeout=5m
-   oc delete job -l 'app.kubernetes.io/name=jingles,jingles.io/role in (agent,sandbox,deps)'
-   ```
-3. **Apply everything but the Deployment**: the Go `jingles-config`, the agents ConfigMap, Secrets, Role, Service, NetworkPolicies, and the new PVC. Nothing starts yet.
-   ```bash
-   oc apply -k engine/deploy/generated -l 'jingles.io/role!=controller'
-   oc get pvc jingles-engine-data    # Bound
-   ```
-4. **Dry run the import** and read what it would write, and the GitHub report: for each open PR, the newest head each agent's marked reviews name, which the engine reads as that agent's last head at first sight. A PR whose reviewer head is current is not reviewed again; one at an older head gets a review once its CI is green. If every PR says `no marked review`, today's markers did not parse: stop and fix that first, or every open PR gets reviewed again.
-   ```bash
-   oc apply -k engine/deploy/generated/cutover/plan
-   oc wait --for=condition=complete --timeout=10m job/jingles-import-plan
-   oc logs job/jingles-import-plan
-   ```
-5. **Import**: the assigner's and CI approver's decisions from the Python `assignments` and `ci_approvals`, the commit email cache, and those agents' last heads, into the Go store on `jingles-engine-data`. Not carried: the fixer's round counts (the engine counts anew), review drafts Python never posted, and Python's open issue asks (the issue reviewer finds them on GitHub at first sight). It refuses a Go store that already tracks subjects, since it never replaces what is there, and a paused Python controller, since the Go one starts unpaused: resume it before step 2, or add `--force` to the Job's command in `engine/deploy/cutover/import.yaml` and render again.
-   ```bash
-   oc apply -k engine/deploy/generated/cutover/run
-   oc wait --for=condition=complete --timeout=10m job/jingles-import
-   oc logs job/jingles-import     # ends with "imported: ..." and the GitHub report
-   ```
-6. **Start the Go controller**: applying the whole overlay replaces the Python Deployment's spec with the Go one (same name and selector).
-   ```bash
-   oc apply -k engine/deploy/generated
-   oc rollout status deployment/jingles-controller --timeout=10m
-   oc logs deployment/jingles-controller | grep "controller started"
-   ```
-   On its first cycles it clones the mirrors into the new volume and gives every subject a first-sight baseline from markers on GitHub, so only what changed since its last review runs. Reviews stay your pending reviews; every other write is refused.
-7. **Verify** (section 5), and spot-check that run pods carry no GitHub token.
-8. **The next day**, if the pending reviews look right: set `POSTING=auto` (leave `ISSUES_BACKFILL=false`: new issues are triaged without it, and backfill only acts at first sight), then `make engine-deploy-config` and `oc apply -k engine/deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
-9. **Clean up** once nothing needs the logs: `oc delete job jingles-import jingles-import-plan`.
+1. In Slack, add an incoming webhook for the channel (an app with Incoming Webhooks; the URL starts with `https://hooks.slack.com/services/`). It takes `text`, unlike the alerts workflow webhook. Anyone with the URL can post there, so treat it as a secret.
+2. Set `SLACK_DIGEST_WEBHOOK_URL` in `jingles.env` and render again. configure keeps the grant and the `slack-digest` connection from `config/agents/grants/digest.yaml` and renders Secret `jingles-slack-digest` with the URL; without the URL it drops both and notes that the digest stays off.
+3. Apply as above; the Secret is new, so the Deployment rolls.
 
-**Rollback** (any time before the Python controller is deleted):
+To turn it off again, clear the value (or add `daily-digest` to `DISABLE_AGENTS`) and apply.
 
-1. Stop the Go controller and delete the Jobs it left running:
-   ```bash
-   oc scale deployment/jingles-controller --replicas=0
-   oc wait --for=delete pod -l app.kubernetes.io/name=jingles,jingles.io/role=controller --timeout=5m
-   oc delete job -l 'app.kubernetes.io/name=jingles,jingles.io/role in (agent,sandbox,deps)'
-   ```
-2. Discard the Go controller's pending reviews. Python's marker is `<!-- pr-reviewer sha=... draft=N -->` and Go's is `<!-- pr-reviewer run=N call=K sha=... -->`, so Python would not know them as its own. Only I see my pending reviews, so run this logged in to `gh` as `GITHUB_USER`, for each watched repo:
-   ```bash
-   repo=inference-sim/inference-sim
-   for n in $(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq '.[].number'); do
-     gh api "repos/$repo/pulls/$n/reviews?per_page=100" --paginate        --jq '.[] | select(.state == "PENDING" and (.body | test("<!-- pr-reviewer run=[0-9]+ call=[0-9]+ "))) | .id' |
-     while read -r id; do gh api -X DELETE "repos/$repo/pulls/$n/reviews/$id" --silent && echo "deleted $repo#$n review $id"; done
-   done
-   ```
-   Reviews the Go controller submitted (in `auto` mode) stay. Python does not recognize them or their threads as its own: it reviews those PRs as if it had never reviewed them, and leaves their threads alone.
-3. Start the Python controller: `oc apply -k deploy/generated` (the Python overlay: its Deployment, `jingles-config`, Role, Service, and NetworkPolicies come back) and `oc rollout status deployment/jingles-controller`. Its database on `jingles-data` is as it was at step 2.
+## 4. First deploy
 
-A second cutover after a rollback starts from an empty `jingles-engine-data` (`oc delete pvc jingles-engine-data` once the Go controller is stopped; step 3 makes a new one), since the Go store's state from the first one is older than what Python decided since. `jingles-import --force` imports over it instead, keeping the Go state wherever both have a head; use it only knowing that.
+1. **Render** with `POSTING=manual` (the default), and review the overlay (section 3). In manual mode every agent write is refused except reviews, which stay your pending reviews on GitHub: the assigner's candidates wait (its `hold:` opens once the PR's posting mode is `auto`: `connections.github.settings.posting`, whose `default` is `POSTING` and whose `auto_authors` are always auto), and so do the CI approver's approvals in `CI_APPROVER_MODE=auto` and the hand-off of my drafts. A request api-proxy refuses for the mode, or one GitHub fails with a 401, 409, or 5xx, records no decision: the run fails and a later one tries again, so nothing is lost by leaving them on. Set `ISSUES_BACKFILL=false` when the open issues were already triaged; with it on, every open issue gets a run on an empty store (at most half of `limits.agent_jobs` at once, behind PR work and issue changes).
+2. **Apply** and wait for the controller:
+   ```bash
+   kubectl apply -k engine/deploy/generated
+   kubectl get pvc jingles-engine-data    # Bound
+   kubectl rollout status deployment/jingles-controller --timeout=10m
+   kubectl logs deployment/jingles-controller | grep "controller started"
+   ```
+   On its first cycles it clones the mirrors and gives every subject a first-sight baseline from markers on GitHub (the `sha=` of each agent's newest marked review stands in for its last head), so only what changed since its last review runs, and an empty store never reviews every open PR again.
+3. **Verify** (section 5), and spot-check that run pods carry no GitHub token.
+4. **The next day**, if the pending reviews look right: set `POSTING=auto`, then `make engine-deploy-config` and `kubectl apply -k engine/deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
+
+A run's transcript is `engine/deploy/transcript.sh <run-id>` (the id ends the run's Job name and is its `jingles.io/run-id` label, `kubectl get jobs -L jingles.io/run-id`).
 
 ## 5. Verify
 
 ```bash
-oc apply -k engine/deploy/generated/verify
-oc wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
-oc logs job/jingles-verify-sandbox     # last line: VERIFY: PASS
-oc logs job/jingles-verify-agent       # last line: VERIFY: PASS
-oc delete -k engine/deploy/generated/verify
+kubectl apply -k engine/deploy/generated/verify
+kubectl wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
+kubectl logs job/jingles-verify-sandbox     # last line: VERIFY: PASS
+kubectl logs job/jingles-verify-agent       # last line: VERIFY: PASS
+kubectl delete -k engine/deploy/generated/verify
 ```
 
 `jingles-verify-sandbox` must find no secret env vars, no service account token, no secret mounts, no DNS, and no route to GitHub, the internet, the Kubernetes API, or the controller. `jingles-verify-agent`, labeled like a run pod, must resolve DNS and reach LiteLLM, but reach neither GitHub, the internet, nor the Kubernetes API. If `wait` times out, a Job failed: read its `FAIL` lines.
@@ -150,23 +108,23 @@ oc delete -k engine/deploy/generated/verify
 Run pods once they start:
 
 ```bash
-oc get pods -l jingles.io/role=agent -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[*].env[*].name}{"\n"}{end}' | grep -E 'GITHUB_(READ_)?TOKEN|SLACK' && echo "a secret leaked into a run pod"
+kubectl get pods -l jingles.io/role=agent -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[*].env[*].name}{"\n"}{end}' | grep -E 'GITHUB_(READ_)?TOKEN|SLACK' && echo "a secret leaked into a run pod"
 ```
 
 ### To verify on the cluster
 
-- [ ] The cluster supports native sidecars (Kubernetes 1.29+, OpenShift 4.16+): a run pod's `llm-proxy` init container keeps running and the agent container starts after its startup probe.
+- [ ] The cluster supports native sidecars (Kubernetes 1.29+): a run pod's `llm-proxy` init container keeps running and the agent container starts after its startup probe.
 - [ ] `LITELLM_IP` is the address run pods connect to (the verify Job reports the address LiteLLM's host resolves to).
 - [ ] Kubelet probes reach `/healthz` on 8080 under the ingress policy (the pod goes Ready).
 - [ ] A deps Job completes: `DEPS_EGRESS_CIDRS` covers the Go proxy and npm registry.
-- [ ] `jingles-engine-data` is writable by the arbitrary UID OpenShift assigns (the controller creates `/data/jingles.db`).
-- [ ] An edit to `settings.yaml` applied with `oc apply -k` shows up as `config.yaml reloaded` in the controller's log without a restart.
+- [ ] `jingles-engine-data` is writable by an arbitrary non-root UID in group 0 (the controller creates `/data/jingles.db`).
+- [ ] An edit to `settings.yaml` applied with `kubectl apply -k` shows up as `config.yaml reloaded` in the controller's log without a restart.
 - [ ] A changed agent file applied makes a new `jingles-agents-<hash>` ConfigMap, which new runs pin.
 
 ## Removing everything
 
 ```bash
-oc delete -k engine/deploy/generated   # includes the Secrets and the PVC with all Go state on it
-oc delete configmap -l jingles.io/agents=true
-oc delete job -l app.kubernetes.io/name=jingles
+kubectl delete -k engine/deploy/generated   # includes the Secrets and the PVC with all Go state on it
+kubectl delete configmap -l jingles.io/agents=true
+kubectl delete job -l app.kubernetes.io/name=jingles
 ```

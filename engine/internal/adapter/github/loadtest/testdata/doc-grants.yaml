@@ -1,0 +1,20 @@
+agents:
+  pr-reviewer:
+    github:
+      subjects: subject.author == me || subject.requested_ever
+      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read]
+      act:
+        - pr.review: { max: 1 }
+        - pr.thread.resolve: own          # only threads Jingles started
+        - pr.reaction.add: reactable      # people's replies in those threads, other reviewers' comments
+        - pr.approve: { scope: when-green, max: 1 }
+        - pr.review.dismiss: own-approval
+  pr-fixer:
+    github:
+      subjects: subject.author == me
+      read: [pr.read, pr.comments.read, pr.reviews.read, checks.read, actions.logs.read, code.read]
+      act:
+        - pr.push                         # built-in: fast-forward of the PR head only (Part 4)
+        - pr.comment.reply
+        - pr.comment: { max: 1 }
+        - actions.rerun: { scope: once, max: 1 }

@@ -15,33 +15,33 @@ import (
 	"time"
 
 	"cel.dev/cel-go/cel"
-	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
-	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Variables the engine provides. Fetch results and let bindings of a scope are
 // added by name on top of RequestVars.
 const (
-	VarOld      = "old"       // the subject's previous snapshot (null at first sight)
-	VarNew      = "new"       // its current snapshot
-	VarSubject  = "subject"   // the snapshot the decision is about
-	VarRequest  = "request"   // the normalized api-proxy request
-	VarRun      = "run"       // id, agent, head_sha, pushed
-	VarMe       = "me"        // the owner's login
-	VarConfig   = "config"    // values from config.yaml
-	VarLastHead = "last_head" // head of this agent's last successful run on the subject
-	VarHeldFor  = "held_for"  // how long the current hold has lasted
-	VarLastEnd  = "last_end"  // end state of this agent's last successful run on the subject, or ""
-	VarNow      = "now"       // when the expression is evaluated, for ages such as an ask's
+	VarOld         = "old"          // the subject's previous snapshot (null at first sight)
+	VarNew         = "new"          // its current snapshot
+	VarSubject     = "subject"      // the snapshot the decision is about
+	VarRequest     = "request"      // the normalized api-proxy request
+	VarRun         = "run"          // id, agent, head_sha, pushed
+	VarMe          = "me"           // the owner's login
+	VarConfig      = "config"       // values from config.yaml
+	VarLastVersion = "last_version" // the subject's version at this agent's last successful run on it
+	VarHeldFor     = "held_for"     // how long the current hold has lasted
+	VarLastEnd     = "last_end"     // end state of this agent's last successful run on the subject, or ""
+	VarNow         = "now"          // when the expression is evaluated, for ages such as an ask's
 	// VarWatchedSince is when this agent first watched the subject's repo, so a
 	// first sight can tell a subject new since then from the backlog it found.
 	VarWatchedSince = "watched_since"
 	// VarEnds is every agent's last successful run on the subject, by agent name:
-	// {end, head}, so one agent can act on another's verdict (pr-handoff on the
+	// {end, version}, so one agent can act on another's verdict (pr-handoff on the
 	// reviewer's READY).
 	VarEnds = "ends"
 )
@@ -51,7 +51,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -63,15 +63,13 @@ const DefaultTimeout = time.Second
 // costLimit caps the work one evaluation may do, independent of wall time.
 const costLimit = 10_000_000
 
-const markedFn = "@marked" // '@' keeps it out of reach of expression authors
-
 var builtinTypes = map[string]*cel.Type{
-	VarMe:       cel.StringType,
-	VarLastHead: cel.StringType,
-	VarHeldFor:  cel.DurationType,
-	VarLastEnd:  cel.StringType,
-	VarNow:      cel.TimestampType,
-	VarEnds:     cel.MapType(cel.StringType, cel.DynType),
+	VarMe:          cel.StringType,
+	VarLastVersion: cel.StringType,
+	VarHeldFor:     cel.DurationType,
+	VarLastEnd:     cel.StringType,
+	VarNow:         cel.TimestampType,
+	VarEnds:        cel.MapType(cel.StringType, cel.DynType),
 
 	VarWatchedSince: cel.TimestampType,
 }
@@ -80,7 +78,7 @@ var builtinTypes = map[string]*cel.Type{
 // scope's fetches and lets may not shadow.
 func IsBuiltinVar(name string) bool {
 	switch name {
-	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
+	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
 		return true
 	}
 	return false
@@ -95,11 +93,22 @@ type Env struct {
 var (
 	envMu    sync.Mutex
 	envCache = map[string]*Env{}
+	extended []cel.EnvOption
 )
 
-// NewEnv returns the environment declaring vars (and always me, which marked()
-// reads). Variables other than the engine's typed ones are dyn. Environments are
-// cached, since config reloads build the same few many times.
+// Extend adds functions and macros to every environment, for an adapter whose
+// expressions need its own, such as marked(). Adapters call it from init, before
+// any expression is compiled.
+func Extend(opts ...cel.EnvOption) {
+	envMu.Lock()
+	defer envMu.Unlock()
+	extended = append(extended, opts...)
+	clear(envCache)
+}
+
+// NewEnv returns the environment declaring vars (and always me, which an
+// extension may read). Variables other than the engine's typed ones are dyn.
+// Environments are cached, since config reloads build the same few many times.
 func NewEnv(vars ...string) (*Env, error) {
 	vs := slices.Clone(vars)
 	if !slices.Contains(vs, VarMe) {
@@ -117,11 +126,8 @@ func NewEnv(vars ...string) (*Env, error) {
 	opts := []cel.EnvOption{
 		ext.Strings(),
 		cel.CrossTypeNumericComparisons(true),
-		cel.Macros(cel.GlobalMacro("marked", 1, expandMarked)),
-		cel.Function(markedFn, cel.Overload("marked_dyn_string",
-			[]*cel.Type{cel.DynType, cel.StringType}, cel.BoolType,
-			cel.BinaryBinding(marked))),
 	}
+	opts = append(opts, extended...)
 	for _, v := range vs {
 		t := builtinTypes[v]
 		if t == nil {
@@ -147,12 +153,6 @@ func MustEnv(vars ...string) *Env {
 	return e
 }
 
-// expandMarked turns marked(x) into @marked(x, me), so the function needs no
-// state of its own and one compiled program serves every owner.
-func expandMarked(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
-	return eh.NewCall(markedFn, args[0], eh.NewIdent(VarMe)), nil
-}
-
 // CompileError is an expression that does not parse or type-check.
 type CompileError struct {
 	Expr   string
@@ -171,19 +171,22 @@ type Program struct {
 func (p *Program) String() string { return p.src }
 
 // Compile compiles src to a program returning any type.
-func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false) }
+func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false, nil) }
 
 // CompileBool compiles src and requires it to return a bool (or dyn, checked when
 // it runs).
-func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true) }
+func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true, nil) }
 
-func (e *Env) compile(src string, wantBool bool) (*Program, error) {
+func (e *Env) compile(src string, wantBool bool, fields map[string]adapter.Type) (*Program, error) {
 	if strings.TrimSpace(src) == "" {
 		return nil, &CompileError{Expr: src, Detail: "empty expression"}
 	}
 	checked, iss := e.env.Compile(src)
 	if iss.Err() != nil {
 		return nil, &CompileError{Expr: src, Detail: iss.Err().Error()}
+	}
+	if err := checkFields(checked, fields); err != nil {
+		return nil, &CompileError{Expr: src, Detail: err.Error()}
 	}
 	if wantBool {
 		t := checked.OutputType()
@@ -282,7 +285,18 @@ func (e *Expr) IsZero() bool { return e == nil || e.Source == "" }
 
 // Compile compiles the expression in env; wantBool requires a predicate.
 func (e *Expr) Compile(env *Env, wantBool bool) error {
-	p, err := env.compile(e.Source, wantBool)
+	p, err := env.compile(e.Source, wantBool, nil)
+	if err != nil {
+		return err
+	}
+	e.prog = p
+	return nil
+}
+
+// CompileFields is Compile, also requiring every field the expression selects on
+// a variable of fields (old, new, subject) to be in that variable's schema.
+func (e *Expr) CompileFields(env *Env, wantBool bool, fields map[string]adapter.Type) error {
+	p, err := env.compile(e.Source, wantBool, fields)
 	if err != nil {
 		return err
 	}
@@ -309,48 +323,4 @@ func (e *Expr) Eval(ctx context.Context, vars map[string]any) (ref.Val, error) {
 		return nil, fmt.Errorf("CEL %q: %w", e.Source, errNotCompiled)
 	}
 	return e.prog.Eval(ctx, vars)
-}
-
-// marked is marked(comment) from DESIGN Part 5: true when the comment's author is
-// me and its body, or its review's body, ends with a Jingles marker line. Since
-// Jingles posts as me, the author alone cannot tell its comments from mine; the
-// marker can, and only api-proxy writes markers. Null, or anything that is not
-// an object, is false.
-func marked(comment, me ref.Val) ref.Val {
-	who, _ := me.(types.String)
-	if who == "" || !strings.EqualFold(authorLogin(comment), string(who)) {
-		return types.False
-	}
-	if _, ok := TrailingMarker(str(field(comment, "body"))); ok {
-		return types.True
-	}
-	if _, ok := TrailingMarker(str(field(field(comment, "pullRequestReview"), "body"))); ok {
-		return types.True
-	}
-	return types.False
-}
-
-// authorLogin reads GraphQL's author.login or REST's user.login.
-func authorLogin(c ref.Val) string {
-	if login := str(field(field(c, "author"), "login")); login != "" {
-		return login
-	}
-	return str(field(field(c, "user"), "login"))
-}
-
-func field(v ref.Val, key string) ref.Val {
-	m, ok := v.(traits.Mapper)
-	if !ok {
-		return nil
-	}
-	out, found := m.Find(types.String(key))
-	if !found {
-		return nil
-	}
-	return out
-}
-
-func str(v ref.Val) string {
-	s, _ := v.(types.String)
-	return string(s)
 }

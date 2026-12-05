@@ -1,0 +1,24 @@
+# The grant of daily-digest (config/agents/digest.py), and its Slack connection. Its
+# subject is a schedule slot, so both entries are off the subject's connection: each
+# action names what it reaches itself (the engine's own data; the connection's digest
+# webhook), so neither needs a target or a scope. It reads no GitHub: the runs already
+# say which PRs reached READY.
+#
+# configure renders Secret jingles-slack-digest from SLACK_DIGEST_WEBHOOK_URL in
+# jingles.env; when that is empty it drops both the grant and the connection, so a
+# deploy without the webhook still starts, with the digest off.
+
+agents:
+  daily-digest:
+    jingles:
+      read: [jingles.runs.read]
+    slack-digest:
+      act:
+        - slack.post: { max: 1 }
+
+connections:
+  slack-digest:
+    adapter: slack
+    secrets: { digest: jingles-slack-digest }   # an incoming webhook URL
+    actions:
+      slack.post: { webhook: digest }

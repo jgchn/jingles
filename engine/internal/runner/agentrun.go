@@ -53,8 +53,12 @@ type AgentRun struct {
 	ContextFile string // where Context was read from; the agent may read it
 	RunDir      string
 	AgentsDir   string // the mounted agents ConfigMap
-	WorktreeDir string // used only when a claude agent has a checkout
-	Mirror      string // the subject repo's read-only mirror
+	// WorktreeDir, Mirror, and CheckoutRef come from the subject's Workspace when
+	// the agent checks out code: where a claude agent's worktree goes, the
+	// read-only mirror, and the mirror's ref to check out.
+	WorktreeDir string
+	Mirror      string
+	CheckoutRef string
 	Model       string // alias-translated; "" to pick it from config
 	Home        string
 	TokenFile   string // the run token, from the run's Secret; only the helpers read it
@@ -71,7 +75,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	vals, err := requireEnv(core.EnvRunContext, core.EnvRunDir)
+	vals, err := RequireEnv(core.EnvRunContext, core.EnvRunDir)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +84,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		AgentsDir:   os.Getenv(EnvAgentsDir),
 		WorktreeDir: os.Getenv(core.EnvWorktree),
 		Mirror:      os.Getenv(EnvMirror),
+		CheckoutRef: os.Getenv(EnvCheckoutRef),
 		Model:       os.Getenv(EnvModel),
 		Home:        os.Getenv("HOME"),
 		TokenFile:   os.Getenv(core.EnvTokenFile),
@@ -98,12 +103,6 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	}
 	if r.AgentsDir == "" {
 		r.AgentsDir = DefaultAgentsDir
-	}
-	if r.WorktreeDir == "" {
-		r.WorktreeDir = WorktreeDir(cfg.Cluster.DataDir, r.Context.Subject.Repo, r.Context.Subject.Number)
-	}
-	if r.Mirror == "" {
-		r.Mirror = MirrorDir(cfg.Cluster.DataDir, r.Context.Subject.Repo)
 	}
 	if r.Home == "" {
 		r.Home = "/tmp"
@@ -185,6 +184,7 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		core.EnvRunContext: r.ContextFile,
 		core.EnvRunDir:     r.RunDir,
 		core.EnvProxyURL:   r.ProxyURL,
+		core.EnvConnection: os.Getenv(core.EnvConnection),
 		core.EnvSandboxURL: r.SandboxURL,
 		core.EnvTokenFile:  r.TokenFile,
 		EnvCheckout:        string(a.Checkout),
@@ -198,6 +198,9 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		"GH_TOKEN":                       "",
 	}
 	if a.Checkout != core.CheckoutNone {
+		if r.Mirror == "" {
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no mirror ($%s)", EnvMirror)
+		}
 		env[EnvMirror] = r.Mirror
 	}
 	if a.Runtime == core.RuntimeScript {
@@ -206,11 +209,10 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 	}
 	cwd := r.RunDir
 	if a.Checkout != core.CheckoutNone {
-		wt := Worktree{
-			Mirror: r.Mirror,
-			Dir:    r.WorktreeDir, Kind: r.Context.Kind, Number: r.Context.Subject.Number,
-			Requested: r.Context.HeadSHA,
+		if r.WorktreeDir == "" || r.CheckoutRef == "" {
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no worktree ($%s) or ref ($%s)", core.EnvWorktree, EnvCheckoutRef)
 		}
+		wt := Worktree{Mirror: r.Mirror, Dir: r.WorktreeDir, Ref: r.CheckoutRef, Requested: r.Context.Version}
 		var name, email string
 		if a.Checkout == core.CheckoutWrite {
 			name, email = r.Config.CommitIdentity()
@@ -241,13 +243,13 @@ func ChildEnv(base []string, set map[string]string) []string {
 	return out
 }
 
-// SubjectURL is the subject's page on GitHub.
-func SubjectURL(kind core.SubjectKind, s core.SubjectKey) string {
-	page := "pull"
-	if kind == core.KindIssue {
-		page = "issues"
+// SubjectURL is where a person looks at the run's subject, or its key when it
+// has no page.
+func SubjectURL(c core.RunContext) string {
+	if c.URL != "" {
+		return c.URL
 	}
-	return fmt.Sprintf("https://github.com/%s/%s/%d", s.Repo, page, s.Number)
+	return c.Subject.String()
 }
 
 // PromptValues are the $NAMEs cluster-prompt.md may use. env holds the paths the
@@ -255,17 +257,19 @@ func SubjectURL(kind core.SubjectKind, s core.SubjectKey) string {
 func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[string]string {
 	c := r.Context
 	v := map[string]string{
-		"JINGLES_AGENT":       a.Name,
-		"JINGLES_SUBJECT":     c.Subject.String(),
-		"JINGLES_SUBJECT_URL": SubjectURL(c.Kind, c.Subject),
-		"JINGLES_KIND":        string(c.Kind),
-		"JINGLES_TRIGGER":     c.Trigger,
-		"JINGLES_HEAD_SHA":    c.HeadSHA,
-		"JINGLES_LAST_HEAD":   c.LastHead,
-		"JINGLES_POSTING":     c.Posting,
-		"JINGLES_GRANT":       c.Grant,
-		"JINGLES_CHECKOUT":    string(a.Checkout),
-		"JINGLES_HELPERS":     strings.Join(Helpers(a), ", "),
+		"JINGLES_AGENT":        a.Name,
+		"JINGLES_SUBJECT":      c.Subject.String(),
+		"JINGLES_SUBJECT_URL":  SubjectURL(c),
+		"JINGLES_KIND":         string(c.Kind),
+		"JINGLES_TRIGGER":      c.Trigger,
+		"JINGLES_VERSION":      c.Version,
+		"JINGLES_LAST_VERSION": c.LastVersion,
+		"JINGLES_GRANT":        c.Grant,
+		"JINGLES_CHECKOUT":     string(a.Checkout),
+		"JINGLES_HELPERS":      strings.Join(Helpers(a), ", "),
+	}
+	for k, val := range c.Vars {
+		v["JINGLES_"+strings.ToUpper(k)] = val
 	}
 	for _, k := range []string{core.EnvRunContext, core.EnvRunDir, core.EnvWorktree, EnvStartHead} {
 		if env[k] != "" {
@@ -311,7 +315,7 @@ func (r *AgentRun) runClaude(ctx context.Context, set *agentfile.Set, a *agentfi
 		return core.RunResult{}, err
 	}
 	prompt := RenderPrompt(set.Files[agentfile.ClusterPrompt], r.PromptValues(a, env))
-	task := fmt.Sprintf("Handle %s (trigger: %s)", SubjectURL(r.Context.Kind, r.Context.Subject), r.Context.Trigger)
+	task := fmt.Sprintf("Handle %s (trigger: %s)", SubjectURL(r.Context), r.Context.Trigger)
 	argv := ClaudeArgv(r.Claude, a, task, settingsPath, prompt)
 
 	// The transcript holds subject content, so it goes only to the run dir, never

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pr-handoff, a runtime: script agent: hands the issue implementer's draft PR to people.
 
-DESIGN.md 4.9 and today's src/jingles/handoff.py. The reviewer hands this agent my PRs it
+DESIGN.md 4.9, as the Python controller's handoff.py did it. The reviewer hands this agent my PRs it
 found READY, and the grant keeps only the implementer's drafts. Once CI is green (or
 absent) and GitHub reports no conflict, it marks the draft ready for review and requests up
 to issues.reviewers people, chosen from evidence rather than by a model: CODEOWNERS users of
@@ -117,15 +117,15 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     limit = int(issues.get("reviewers", 2))
     ctx = json.loads(Path(environ["JINGLES_RUN_CONTEXT"]).read_text())
     proxy = asg.Proxy.from_environ(environ)
-    raw = proxy.get(f"/github/repos/{env.repo}/pulls/{env.number}")
+    raw = proxy.get(proxy.gh(f"/repos/{env.repo}/pulls/{env.number}"))
     head = (raw.get("head") or {}).get("sha") or ""
-    done = proxy.state_get(head) if head == ctx.get("head_sha") else None
+    done = proxy.state_get(head) if head == ctx.get("version") else None
     if done is not None and done.get("end"):  # a rerun on a head handed off says the same
         return result_line(str(done.get("end")), str(done.get("detail", "")))
     if done is None:
         if reason := why_not(raw, s.owner, env.repo):
             return result_line("NOT_CANDIDATE", reason)
-        if head != ctx.get("head_sha"):
+        if head != ctx.get("version"):
             return result_line("NOT_CANDIDATE", "The head moved since the READY review.")
         who = mark_ready(proxy, env, raw, s, ctx, now)
     else:  # marked ready by a run cut short before its requests
@@ -149,7 +149,7 @@ def mark_ready(
 
     issue_number = int(BRANCH.match(raw["head"]["ref"])[1])
     try:
-        issue = proxy.get(f"/github/repos/{env.repo}/issues/{issue_number}")
+        issue = proxy.get(proxy.gh(f"/repos/{env.repo}/issues/{issue_number}"))
         issue_author = (issue.get("user") or {}).get("login")
     except GitHubError as e:
         log(f"no issue author: {e}")
@@ -181,7 +181,7 @@ def request_reviewers(proxy: Any, env: Any, who: list[str], limit: int) -> list[
             break
         try:
             proxy.post(
-                f"/github/repos/{env.repo}/pulls/{env.number}/requested_reviewers",
+                proxy.gh(f"/repos/{env.repo}/pulls/{env.number}/requested_reviewers"),
                 {"reviewers": [login]},
             )
         except GitHubError as e:  # 422: not a collaborator GitHub can request

@@ -149,7 +149,7 @@ func SandboxMain(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintf(stderr, "sandbox-run: $%s is unset or unreadable\n", core.EnvTokenFile)
 		return SandboxNoTokenExit
 	}
-	vals, err := requireEnv(core.EnvWorktree, core.EnvSandboxURL)
+	vals, err := RequireEnv(core.EnvWorktree, core.EnvSandboxURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "sandbox-run: %v\n", err)
 		return SandboxErrorExit

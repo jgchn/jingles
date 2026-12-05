@@ -8,13 +8,15 @@ import "time"
 
 // Ports and paths of api-proxy, served by jingles-controller on cluster.api_proxy_port.
 const (
-	// ProxyGitHubPrefix forwards a GitHub REST call: METHOD /github/repos/o/r/... with
-	// the same query and body as api.github.com would take.
-	ProxyGitHubPrefix = "/github"
-	// ProxyGraphQLPath takes one GraphQL request body ({"query", "variables"}).
-	ProxyGraphQLPath = "/github/graphql"
-	// ProxyPushPath asks for the built-in push of the run's bundle (PushRequest).
-	ProxyPushPath = "/builtin/push"
+	// Any path but ProxyStatePath is /<connection>/<rest>, handed to that
+	// connection's adapter: for a GitHub connection, METHOD
+	// /<connection>/repos/o/r/... as api.github.com would take it,
+	// /<connection>/graphql for one GraphQL request body, and
+	// /<connection>/push (PushPath) for the push of the run's bundle.
+
+	// PushPath, under the run's own connection, asks its adapter to push the
+	// run's bundle (PushRequest).
+	PushPath = "/push"
 	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord):
 	// GET ?head=<sha> for the run's subject at a head, or ?key=<name> for a record
 	// of the agent's own that spans subjects.
@@ -65,7 +67,7 @@ const (
 	RunContextFile = "run-context.json" // written by the controller before launch
 	TranscriptFile = "transcript.jsonl"
 	ResultFile     = "result.json" // written by jingles-agent-run, always, even on failure
-	BundleFile     = "push.bundle" // written by jingles-push before it calls ProxyPushPath
+	BundleFile     = "push.bundle" // written by jingles-push before it calls PushPath
 )
 
 // Environment variables a run's pod gets.
@@ -73,7 +75,10 @@ const (
 	EnvRunContext = "JINGLES_RUN_CONTEXT" // path of RunContextFile
 	EnvRunDir     = "JINGLES_RUN_DIR"
 	EnvWorktree   = "JINGLES_WORKTREE"
-	EnvProxyURL   = "JINGLES_PROXY_URL"   // base URL of api-proxy
+	EnvProxyURL   = "JINGLES_PROXY_URL" // base URL of api-proxy
+	// EnvConnection is the run's subject's connection, where jingles-gh and
+	// jingles-gh-get send calls that name no other.
+	EnvConnection = "JINGLES_CONNECTION"
 	EnvSandboxURL = "JINGLES_SANDBOX_URL" // base URL of the sandbox API
 	EnvTokenFile  = "JINGLES_RUN_TOKEN_FILE"
 )
@@ -81,17 +86,22 @@ const (
 // RunContext is what the controller tells a run before it starts. It replaces
 // review-context.json and the per-agent output files.
 type RunContext struct {
-	RunID    int64       `json:"run_id"`
-	Agent    string      `json:"agent"`
-	Subject  SubjectKey  `json:"subject"`
-	Kind     SubjectKind `json:"kind"`
-	Trigger  string      `json:"trigger"`
-	HeadSHA  string      `json:"head_sha,omitempty"`
-	LastHead string      `json:"last_head,omitempty"` // this agent's last successful run's head
+	RunID   int64       `json:"run_id"`
+	Agent   string      `json:"agent"`
+	Subject SubjectKey  `json:"subject"`
+	Kind    SubjectKind `json:"kind"`
+	Trigger string      `json:"trigger"`
+	// Version is the subject's version the run works on (a PR's head commit).
+	Version string `json:"version,omitempty"`
+	// URL is where a person looks at the subject, "" when it has no page.
+	URL string `json:"url,omitempty"`
+	// LastVersion is the subject's version at this agent's last successful run.
+	LastVersion string `json:"last_version,omitempty"`
 	// Grant is the run's grant rendered for the prompt: what it may read and do.
 	Grant string `json:"grant"`
-	// Posting is the subject's posting mode, manual or auto.
-	Posting string `json:"posting"`
+	// Vars are the subject's source's values for the prompt, as $JINGLES_<NAME>
+	// by lowercase name (GitHub's posting, manual or auto).
+	Vars map[string]string `json:"vars,omitempty"`
 	// Config is config.yaml's settings as CEL's config sees them (no grants,
 	// actions, or scopes), with every default filled in and durations in seconds,
 	// so a script reads its settings here rather than parsing config.yaml.

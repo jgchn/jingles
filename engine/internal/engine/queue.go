@@ -48,7 +48,7 @@ func (e *Engine) queue(ctx context.Context, cfg *config.Config, p pinned, a *age
 		}
 	}
 	r := &core.Run{
-		Agent: a.Name, Kind: snap.Kind(), Subject: key, Trigger: trigger, HeadSHA: snap.Head(),
+		Agent: a.Name, Subject: key, Trigger: trigger, Version: snap.Version(),
 		Status: core.RunQueued, AgentsConfigMap: p.name, CreatedAt: e.now(),
 	}
 	if err := e.d.Store.CreateRun(ctx, r); err != nil {
@@ -82,20 +82,20 @@ func (e *Engine) applyEnd(ctx context.Context, cfg *config.Config, p pinned, a *
 	if !e.endHolds(ctx, cfg, a, st, snap, end) {
 		return nil
 	}
-	head, runHead := snap.Head(), ""
+	head, runHead := snap.Version(), ""
 	if run != nil {
-		head = run.HeadSHA
+		head = run.Version
 		pushed, err := e.pushedHead(ctx, run)
 		if err != nil {
 			return err
 		}
 		if pushed != "" && pushed != head {
-			head, runHead = pushed, run.HeadSHA
+			head, runHead = pushed, run.Version
 		}
 	}
 	if end.Ping != "" {
 		err := e.d.Store.PutPendingPing(ctx, store.PendingPing{
-			Agent: a.Name, Subject: snap.Key(), Kind: end.Ping, Head: head, RunHead: runHead, Detail: detail, CreatedAt: e.now(),
+			Agent: a.Name, Subject: snap.Key(), EndState: state, Kind: end.Ping, Version: head, RunVersion: runHead, Detail: detail, CreatedAt: e.now(),
 		})
 		if err != nil {
 			return err
@@ -112,7 +112,7 @@ func (e *Engine) endHolds(ctx context.Context, cfg *config.Config, a *agentfile.
 		return true
 	}
 	cur := snap.CEL()
-	return e.truth(ctx, a.Name+" ends if", &end.If, e.watchVars(ctx, cfg, cur, cur, st))
+	return e.truth(ctx, a.Name+" ends if", &end.If, e.watchVars(ctx, cfg, cur, cur, snap.Scope(), st))
 }
 
 // handoff gives the subject to the next agent. When the run moved the head (a
@@ -130,7 +130,7 @@ func (e *Engine) handoff(ctx context.Context, cfg *config.Config, p pinned, name
 		return err
 	}
 	snap := e.forAgent(ctx, cfg, b, shared)
-	if cur := snap.CEL(); !e.watched(b, cur) || !e.inGrant(ctx, cfg, name, cur) {
+	if cur := snap.CEL(); !e.watched(b, cur) || !e.inGrant(ctx, cfg, name, key.Origin, cur) {
 		return nil
 	}
 	st, err := e.d.Store.GetAgentSubject(ctx, name, key)
@@ -144,9 +144,9 @@ func (e *Engine) handoff(ctx context.Context, cfg *config.Config, p pinned, name
 	if err != nil {
 		return err
 	}
-	if b.Hold != nil && run != nil && head != run.HeadSHA {
-		if st.HoldSince.IsZero() || st.HoldHead != head {
-			st.HoldSince, st.HoldHead, st.HoldTrigger = e.now(), head, TriggerNext
+	if b.Hold != nil && run != nil && head != run.Version {
+		if st.HoldSince.IsZero() || st.HoldVersion != head {
+			st.HoldSince, st.HoldVersion, st.HoldTrigger = e.now(), head, TriggerNext
 		}
 		marks.ActiveAt = e.now()
 	} else if err := e.queue(ctx, cfg, p, b, st, &marks, snap, TriggerNext); err != nil {
@@ -166,7 +166,8 @@ func agentOf(run *core.Run) string {
 	return run.Agent
 }
 
-// pushedHead is the commit a run's last landed push left at the branch tip, or "".
+// pushedHead is the version the run's last landed call that made one left (a
+// push's commit), or "".
 func (e *Engine) pushedHead(ctx context.Context, run *core.Run) (string, error) {
 	if !run.Pushed {
 		return "", nil
@@ -176,8 +177,8 @@ func (e *Engine) pushedHead(ctx context.Context, run *core.Run) (string, error) 
 		return "", err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {
-		if en := entries[i]; en.Path == core.ProxyPushPath && en.Outcome == core.AuditOK && en.ResponseID != "" {
-			return en.ResponseID, nil
+		if en := entries[i]; en.Outcome == core.AuditOK && en.Version != "" {
+			return en.Version, nil
 		}
 	}
 	return "", nil
@@ -194,7 +195,7 @@ func (e *Engine) wrote(ctx context.Context, cfg *config.Config, run *core.Run) (
 		return false, err
 	}
 	return slices.ContainsFunc(entries, func(en *core.AuditEntry) bool {
-		a := cfg.Actions[en.Action]
+		a := cfg.Actions(en.Subject.Origin)[en.Action]
 		return en.Outcome == core.AuditOK && a != nil && !a.IsRead()
 	}), nil
 }

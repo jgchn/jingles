@@ -1,0 +1,50 @@
+package loadtest
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jgchn/jingles/engine/internal/config"
+)
+
+// twoConnections is a config.yaml with two GitHub connections, the second with
+// no settings of its own.
+const twoConnections = `
+owner: jgchn
+llm: { base_url: http://llm }
+images: { agent: a, sandbox: s }
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings:
+      posting: { default: manual, auto_authors: [jgchn] }
+      review: { approve: true, ignore_checks: [codecov/patch] }
+  github-jgchn:
+    adapter: github
+    repos: [jgchn/jingles]
+`
+
+// TestGitHubSettings: the GitHub adapter checks its connections' settings and
+// fills in their defaults when config.yaml loads, and config checks GitHub alerts.
+func TestGitHubSettings(t *testing.T) {
+	for _, tt := range []struct{ name, old, new, want string }{
+		{"a bad repo", "[jgchn/jingles]", "[jgchn]", "want owner/name"},
+		{"a connection without repos", "    repos: [jgchn/jingles]\n", "", "connections.github-jgchn: repos: list at least one owner/name"},
+		{"a bad posting mode", "posting: { default: manual,", "posting: { default: sometimes,", `settings.posting.default: must be manual or auto, got "sometimes"`},
+		{"an unknown setting", "review: { approve: true,", "review: { aprove: true,", `unknown field "aprove"`},
+		{"alerts without an issue", "connections:\n", "alerts: { connection: github }\nconnections:\n", "alerts.issue"},
+	} {
+		y := strings.Replace(twoConnections, tt.old, tt.new, 1)
+		if y == twoConnections {
+			t.Fatalf("%s: %q not found", tt.name, tt.old)
+		}
+		if _, err := config.Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
+		}
+	}
+	cfg := parse(t, []byte(twoConnections))
+	if v, _ := cfg.Lookup("github-jgchn", "posting.default"); v != "manual" {
+		t.Errorf("config.posting.default on github-jgchn = %v, want the adapter's default", v)
+	}
+}

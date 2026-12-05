@@ -1,6 +1,5 @@
 // Command configure renders engine/deploy/jingles.env into the kustomize overlays
-// under engine/deploy/generated/: the deploy, its verify Jobs, and the cutover
-// import. It runs client-side only: it never contacts the cluster, applies
+// under engine/deploy/generated/: the deploy and its verify Jobs. It runs client-side only: it never contacts the cluster, applies
 // nothing, and never prints a secret. Run it from engine/ (make engine-deploy-config).
 package main
 
@@ -16,8 +15,10 @@ import (
 	"slices"
 	"strings"
 
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // maxAgentsBytes keeps the agents ConfigMap under Kubernetes' 1 MiB object limit,
@@ -31,7 +32,7 @@ func main() {
 	}
 	o := options{}
 	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else deploy/jingles.env)")
-	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, cutover/, and settings.yaml")
+	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, and settings.yaml")
 	flag.StringVar(&o.agents, "agents", "../config/agents", "the agent files, with grants/ in it")
 	flag.StringVar(&o.out, "out", "deploy/generated", "where the overlays go; emptied first")
 	flag.Parse()
@@ -81,7 +82,7 @@ func configure(o options, log io.Writer) error {
 	if err := checkAgents(set, cfg, log); err != nil {
 		return err
 	}
-	return render(o.out, o.deploy, v, configYAML, set.Files, sourceCommit(o.agents, log))
+	return render(o.out, o.deploy, v, cfg, configYAML, set.Files, sourceCommit(o.agents, log))
 }
 
 // readGrants reads every *.yaml in dir, by file name.
@@ -123,13 +124,32 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		if a.Image != "" && cfg.Images[a.Image] == "" {
 			errs = append(errs, fmt.Errorf("%s: image %q is not a key of images", a.File, a.Image))
 		}
-		if a.Watch != nil && a.Watch.IgnoreChecks != "" {
-			if _, err := cfg.StringList(a.Watch.IgnoreChecks); err != nil {
-				errs = append(errs, fmt.Errorf("%s: watch.ignore_checks: %w", a.File, err))
+		var conn, adp string
+		var kind core.SubjectKind
+		if a.Source != nil {
+			// A built-in source has no connection: every grant entry is off the
+			// subject's connection.
+			conn, adp, kind = a.Source.Conn(), a.Source.Adapter, a.Source.Kind
+		}
+		if a.Source != nil && a.Source.IgnoreChecks != "" {
+			if _, err := cfg.StringList(conn, a.Source.IgnoreChecks); err != nil {
+				errs = append(errs, fmt.Errorf("%s: source.ignore_checks: %w", a.File, err))
 			}
 		}
 		if cfg.Agents[name] == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
+			if name == digestAgent && cfg.Connections[digestConn] == nil {
+				fmt.Fprintln(log, "configure: set SLACK_DIGEST_WEBHOOK_URL in jingles.env to turn daily-digest on")
+			}
+			continue
+		}
+		if err := cfg.CheckAgent(name, conn, adp, kind); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.File, err))
+		}
+		// End actions are granted on the source's own connection.
+		g := cfg.Grant(name, conn)
+		if err := a.CheckGrant(func(act string) bool { return g != nil && g.ActEntry(act) != nil }); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {

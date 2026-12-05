@@ -10,7 +10,7 @@ import (
 
 func reviewerRun(t *testing.T, s *Store) *core.Run {
 	t.Helper()
-	r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code",
+	r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code",
 		Status: core.RunRunning, CreatedAt: t0}
 	if err := s.CreateRun(ctx, r); err != nil {
 		t.Fatal(err)

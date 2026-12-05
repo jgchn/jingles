@@ -114,6 +114,11 @@ func TestOthersPRApproved(t *testing.T) {
 		t.Errorf("pings = %q", p)
 	}
 	w.wantAudit(1, "pr-reviewer", "pr.comment/refused", "pr.approve/ok")
+	// 10am in New York is within the 8am slot's catch_up: the digest ran too, read
+	// the jingles API, and posted once.
+	if d := w.digests.texts; len(d) != 1 || !strings.HasPrefix(d[0], "Jingles, last 24 hours:") {
+		t.Errorf("digests = %q", d)
+	}
 }
 
 // The assigner, a script agent, requests my review on a PR that @-mentions me.

@@ -5,6 +5,7 @@ and a real git repo as the mirror."""
 import pytest
 from script_fakes import (
     ALICE,
+    CONNECTION,
     OWNER,
     REPO,
     Run,
@@ -110,9 +111,9 @@ def test_a_decided_head_says_the_same_again_without_deciding(run):
 
     assert again == first and len(run.proxy.review_requests) == 1
     assert run.proxy.calls[calls:] == [
-        "GET /github/repos/inference-sim/inference-sim/pulls/7",
+        f"GET /{CONNECTION}/repos/inference-sim/inference-sim/pulls/7",
         *[
-            f"GET /github/repos/{REPO}/{p}"
+            f"GET /{CONNECTION}/repos/{REPO}/{p}"
             for p in (
                 "pulls/7/reviews",
                 "issues/7/comments",

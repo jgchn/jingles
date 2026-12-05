@@ -4,13 +4,17 @@
 package core
 
 import (
+	"database/sql/driver"
+	"encoding/json"
 	"fmt"
-	"strconv"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
-// SubjectKind is what an agent watches and acts on.
+// SubjectKind is what kind of thing a subject is on its origin: a PR or an issue
+// on GitHub. Each Source publishes its kinds (adapter.KindSchema).
 type SubjectKind string
 
 const (
@@ -18,26 +22,73 @@ const (
 	KindIssue SubjectKind = "issue"
 )
 
-// Valid reports whether k is a kind the engine snapshots.
-func (k SubjectKind) Valid() bool { return k == KindPR || k == KindIssue }
-
-// SubjectKey names a PR or issue. GitHub numbers PRs and issues from one sequence
-// per repo, so the repo and number alone are unique.
+// SubjectKey names what one run is about: its origin (the connection, or a
+// built-in source, it comes from), its kind there, and an id the origin gives it,
+// such as github/pr/inference-sim/blis#12. Keys never collide across origins, so
+// two GitHub connections can watch the same repo name. The core never looks
+// inside ID.
 type SubjectKey struct {
-	Repo   string // owner/name
-	Number int
+	Origin string
+	Kind   SubjectKind
+	ID     string
 }
 
-func (k SubjectKey) String() string { return fmt.Sprintf("%s#%d", k.Repo, k.Number) }
+func (k SubjectKey) String() string { return k.Origin + "/" + string(k.Kind) + "/" + k.ID }
 
-// ParseSubjectKey parses "owner/name#number".
+// IsZero reports whether k names nothing.
+func (k SubjectKey) IsZero() bool { return k == SubjectKey{} }
+
+var (
+	originRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	kindRE   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
+
+// ValidOrigin reports whether s can name an origin: a connection or built-in
+// source name, lowercase words joined by -.
+func ValidOrigin(s string) bool { return originRE.MatchString(s) }
+
+// ParseSubjectKey parses "origin/kind/id".
 func ParseSubjectKey(s string) (SubjectKey, error) {
-	repo, num, ok := strings.Cut(s, "#")
-	n, err := strconv.Atoi(num)
-	if !ok || err != nil || n <= 0 || !ValidRepo(repo) {
-		return SubjectKey{}, fmt.Errorf("subject %q: want owner/name#number", s)
+	origin, rest, ok1 := strings.Cut(s, "/")
+	kind, id, ok2 := strings.Cut(rest, "/")
+	if !ok1 || !ok2 || !originRE.MatchString(origin) || !kindRE.MatchString(kind) || id == "" {
+		return SubjectKey{}, fmt.Errorf("subject %q: want origin/kind/id", s)
 	}
-	return SubjectKey{Repo: repo, Number: n}, nil
+	return SubjectKey{Origin: origin, Kind: SubjectKind(kind), ID: id}, nil
+}
+
+// MarshalText makes a key its string form in JSON, also as a map key.
+func (k SubjectKey) MarshalText() ([]byte, error) {
+	if k.IsZero() {
+		return []byte{}, nil
+	}
+	return []byte(k.String()), nil
+}
+
+func (k *SubjectKey) UnmarshalText(b []byte) error {
+	if len(b) == 0 {
+		*k = SubjectKey{}
+		return nil
+	}
+	p, err := ParseSubjectKey(string(b))
+	if err != nil {
+		return err
+	}
+	*k = p
+	return nil
+}
+
+// Value and Scan store a key as its string form.
+func (k SubjectKey) Value() (driver.Value, error) { return k.String(), nil }
+
+func (k *SubjectKey) Scan(src any) error {
+	switch v := src.(type) {
+	case string:
+		return k.UnmarshalText([]byte(v))
+	case []byte:
+		return k.UnmarshalText(v)
+	}
+	return fmt.Errorf("cannot read a subject key from %T", src)
 }
 
 // ValidRepo reports whether s is "owner/name" with both parts non-empty.
@@ -47,205 +98,81 @@ func ValidRepo(s string) bool {
 }
 
 // Snapshot is what the engine knows about a subject at one moment. CEL sees CEL(),
-// as old, new, and subject.
+// as old, new, and subject. Every source supplies the generic fields below, and
+// the core's holds, retries, pings, rounds, and dormancy use only them.
 type Snapshot interface {
-	Kind() SubjectKind
 	Key() SubjectKey
-	// Head is the commit the subject is at, or "" for kinds without one.
-	Head() string
+	// Type names the snapshot's Go type for the store (RegisterSnapshot), such as
+	// github.pr.
+	Type() string
+	// Version is what a new version of the subject means to its source: a PR's
+	// head commit; "" for kinds without one (an issue). Holds, one ping per
+	// version, and retries ending on a new version key on it.
+	Version() string
+	// ActivityAt is when a person last acted on the subject, as its source counts
+	// people (GitHub leaves out Jingles' marked comments): what resets rounds.
+	ActivityAt() time.Time
+	// Open reports whether the subject is open; ClosedTime is when it closed,
+	// zero while open.
+	Open() bool
+	ClosedTime() time.Time
+	// Label is a short name for messages ("blis#12 Fix the cache"), and URL where
+	// a person looks at the subject ("" when it has no page).
+	Label() string
+	URL() string
+	// Scope is the part of its origin the source lists on its own (a GitHub
+	// repo): watched_since is kept per agent and scope.
+	Scope() string
 	CEL() map[string]any
 }
 
-// CI states as DESIGN.md 4.3 computes them, plus none for a head with no checks.
-const (
-	CISuccess          = "success"
-	CIFailure          = "failure"
-	CIPending          = "pending"
-	CINone             = "none"
-	CIAwaitingApproval = "awaiting_approval"
+// snapshotTypes decode stored snapshots by their Type.
+var (
+	snapshotMu    sync.RWMutex
+	snapshotTypes = map[string]func([]byte) (Snapshot, error){}
 )
 
-// CheckRun is the newest run of one check name in one suite.
-type CheckRun struct {
-	Name       string
-	Status     string // queued | in_progress | completed
-	Conclusion string // success | failure | ... ; "" until completed
+// RegisterSnapshot lets the store decode snapshots of type typ; an adapter
+// registers its types when it is compiled in.
+func RegisterSnapshot(typ string, decode func([]byte) (Snapshot, error)) {
+	snapshotMu.Lock()
+	defer snapshotMu.Unlock()
+	snapshotTypes[typ] = decode
 }
 
-// HeldRun is a pull_request Actions run on the head that waits for a maintainer.
-type HeldRun struct {
-	ID   int64
-	Name string // the workflow's name
-	Path string // its file, e.g. .github/workflows/ci.yml
+// storedSnapshot is a snapshot as the store keeps it.
+type storedSnapshot struct {
+	Type  string          `json:"type"`
+	Value json.RawMessage `json:"value"`
 }
 
-// CI is a head's CI state after superseded runs and ignored checks are left out.
-type CI struct {
-	State    string // one of the CI* constants
-	Checks   []CheckRun
-	HeldRuns []HeldRun
-}
-
-func (c CI) cel() map[string]any {
-	checks := make([]any, len(c.Checks))
-	for i, r := range c.Checks {
-		checks[i] = map[string]any{"name": r.Name, "status": r.Status, "conclusion": r.Conclusion}
+// EncodeSnapshot is snap as the store keeps it: its type and its JSON. nil is "".
+func EncodeSnapshot(snap Snapshot) (string, error) {
+	if snap == nil {
+		return "", nil
 	}
-	held := make([]any, len(c.HeldRuns))
-	for i, r := range c.HeldRuns {
-		held[i] = map[string]any{"id": r.ID, "name": r.Name, "path": r.Path}
+	v, err := json.Marshal(snap)
+	if err != nil {
+		return "", err
 	}
-	state := c.State
-	if state == "" {
-		state = CINone
-	}
-	return map[string]any{"state": state, "checks": checks, "held_runs": held}
+	b, err := json.Marshal(storedSnapshot{Type: snap.Type(), Value: v})
+	return string(b), err
 }
 
-// PR is the pr snapshot. Times are zero when the event never happened, so CEL
-// comparisons like new.last_requested_at > old.last_requested_at need no null checks.
-type PR struct {
-	Repo     string
-	Number   int
-	NodeID   string
-	Title    string
-	Author   string
-	HeadSHA  string // head commit sha; CEL sees it as head
-	HeadRef  string // head branch name
-	HeadRepo string // owner/name of the head branch's repo; differs from Repo for forks
-	Base     string // base branch name
-	State    string // open | closed | merged
-	Draft    bool
-	// MERGEABLE | CONFLICTING | UNKNOWN, as GraphQL reports it.
-	Mergeable string
-	CI        CI
-	Labels    []string
-	// RequestedNow is a pending review request of me or my teams; RequestedEver
-	// also counts requests GitHub has since dropped (the timeline).
-	RequestedNow    bool
-	RequestedEver   bool
-	LastRequestedAt time.Time
-	// HumanActivityAt is the newest comment or review without a Jingles marker.
-	HumanActivityAt time.Time
-	UpdatedAt       time.Time
-	ClosedAt        time.Time // zero while open
-}
-
-func (p *PR) Kind() SubjectKind { return KindPR }
-func (p *PR) Key() SubjectKey   { return SubjectKey{Repo: p.Repo, Number: p.Number} }
-func (p *PR) Head() string      { return p.HeadSHA }
-
-func (p *PR) CEL() map[string]any {
-	return map[string]any{
-		"kind":              string(KindPR),
-		"repo":              p.Repo,
-		"number":            int64(p.Number),
-		"node_id":           p.NodeID,
-		"title":             p.Title,
-		"author":            p.Author,
-		"head":              p.HeadSHA,
-		"head_ref":          p.HeadRef,
-		"head_repo":         p.HeadRepo,
-		"base":              p.Base,
-		"state":             p.State,
-		"draft":             p.Draft,
-		"mergeable":         p.Mergeable,
-		"ci":                p.CI.cel(),
-		"labels":            anyList(p.Labels),
-		"requested_now":     p.RequestedNow,
-		"requested_ever":    p.RequestedEver,
-		"last_requested_at": p.LastRequestedAt.UTC(),
-		"human_activity_at": p.HumanActivityAt.UTC(),
-		"updated_at":        p.UpdatedAt.UTC(),
-		"closed_at":         p.ClosedAt.UTC(),
+// DecodeSnapshot reads what EncodeSnapshot wrote; "" is nil.
+func DecodeSnapshot(s string) (Snapshot, error) {
+	if s == "" {
+		return nil, nil
 	}
-}
-
-// Issue is the issue snapshot.
-type Issue struct {
-	Repo        string
-	Number      int
-	NodeID      string
-	Title       string
-	Author      string
-	State       string // open | closed
-	StateReason string // completed | not_planned | reopened | ""
-	Labels      []string
-	Assignees   []string
-	// BodyHash is a short hash of the body, so an edit is a change triggers see.
-	BodyHash string
-	// Asks holds, by agent, its newest comment here that mentions someone other
-	// than me: how an agent asks a person something, the way the consented scope
-	// reads an ask. A reaction does not move updated_at, so a trigger that waits on
-	// one needs a hold, which re-snapshots the subject every cycle.
-	Asks            map[string]Ask
-	HumanActivityAt time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	ClosedAt        time.Time // zero while open
-	ClosedBy        string    // who closed it last; "" while open
-}
-
-// ReactionContents are GitHub's reaction contents, as REST names them.
-var ReactionContents = []string{"+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"}
-
-// Ask is a Jingles comment that mentions people.
-type Ask struct {
-	CommentID int64
-	Mentions  []string // logins, never mine
-	CreatedAt time.Time
-	Reactions map[string]int // count by content, from GitHub's rollup
-}
-
-func (a Ask) cel() map[string]any {
-	reactions := map[string]any{}
-	for _, c := range ReactionContents {
-		reactions[c] = int64(a.Reactions[c]) // every content, so CEL can index any
+	var st storedSnapshot
+	if err := json.Unmarshal([]byte(s), &st); err != nil {
+		return nil, err
 	}
-	return map[string]any{
-		"comment_id": a.CommentID, "mentions": anyList(a.Mentions),
-		"created_at": a.CreatedAt.UTC(), "reactions": reactions,
+	snapshotMu.RLock()
+	decode := snapshotTypes[st.Type]
+	snapshotMu.RUnlock()
+	if decode == nil {
+		return nil, fmt.Errorf("stored snapshot of unknown type %q", st.Type)
 	}
-}
-
-func (i *Issue) Kind() SubjectKind { return KindIssue }
-func (i *Issue) Key() SubjectKey   { return SubjectKey{Repo: i.Repo, Number: i.Number} }
-
-// Head is "" for issues: they have no commit.
-func (i *Issue) Head() string { return "" }
-
-func (i *Issue) CEL() map[string]any {
-	asks := map[string]any{}
-	for agent, a := range i.Asks {
-		asks[agent] = a.cel()
-	}
-	return map[string]any{
-		"kind":              string(KindIssue),
-		"repo":              i.Repo,
-		"number":            int64(i.Number),
-		"node_id":           i.NodeID,
-		"title":             i.Title,
-		"author":            i.Author,
-		"state":             i.State,
-		"state_reason":      i.StateReason,
-		"labels":            anyList(i.Labels),
-		"assignees":         anyList(i.Assignees),
-		"body_hash":         i.BodyHash,
-		"asks":              asks,
-		"human_activity_at": i.HumanActivityAt.UTC(),
-		"created_at":        i.CreatedAt.UTC(),
-		"updated_at":        i.UpdatedAt.UTC(),
-		"closed_at":         i.ClosedAt.UTC(),
-		"closed_by":         i.ClosedBy,
-	}
-}
-
-// anyList gives CEL a []any, which it reads as a list of dyn; a nil slice becomes
-// an empty list rather than null.
-func anyList(s []string) []any {
-	out := make([]any, len(s))
-	for i, v := range s {
-		out[i] = v
-	}
-	return out
+	return decode(st.Value)
 }
