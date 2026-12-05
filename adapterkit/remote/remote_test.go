@@ -46,26 +46,40 @@ func start(t *testing.T, things *adaptertest.Things) (*conformance.Remote, *adap
 func TestHandleHasExactlyTheReportedCapabilities(t *testing.T) {
 	r, _ := start(t, adaptertest.NewThings())
 	h := r.Handle
-	for name, ok := range map[string]bool{
-		"source": is[adapter.Source](h), "viewer": is[adapter.Viewer](h), "baseliner": is[adapter.Baseliner](h),
-		"acknowledger": is[adapter.Acknowledger](h), "run vars": is[adapter.RunVars](h), "end actor": is[adapter.EndActor](h),
-		"notifier": is[adapter.Notifier](h), "api": is[adapter.API](h), "workspace": is[adapter.Workspace](h), "upkeep": is[adapter.Upkeep](h),
-	} {
-		if !ok {
-			t.Errorf("the full fake's handle is not a %s", name)
-		}
+	if got := adapter.CapabilitiesOf(h); !reflect.DeepEqual(got, adapter.Capabilities) {
+		t.Errorf("the full fake's handle has %v, want every capability", got)
+	}
+	if !is[adapter.Source](h) || !is[adapter.Viewer](h) || !is[adapter.Notifier](h) || !is[adapter.Upkeep](h) {
+		t.Error("the full fake's handle is not asked as what it has")
 	}
 
-	// An adapter with only an API gives a handle with only an API.
+	// An adapter with only an API gives a handle with only an API, though its
+	// type has every method.
 	info := adapter.Info{Name: "only", Capabilities: []adapter.Capability{adapter.CapAPI},
 		Open: func(context.Context, adapter.Connection) (any, error) { return apiOnly{}, nil }}
 	h = conformance.Start(t, info, adapter.Connection{Name: "only"}, nil).Handle
+	if got := adapter.CapabilitiesOf(h); !reflect.DeepEqual(got, []adapter.Capability{adapter.CapAPI}) {
+		t.Errorf("the API-only handle has %v", got)
+	}
 	if !is[adapter.API](h) || is[adapter.Source](h) || is[adapter.Notifier](h) || is[adapter.Upkeep](h) {
 		t.Errorf("handle %T is not exactly an API", h)
 	}
+	if _, ok := h.(adapter.Source); !ok {
+		t.Error("the handle's type should have every method; As tells what it has")
+	}
 }
 
-func is[T any](h any) bool { _, ok := h.(T); return ok }
+func is[T any](h any) bool { _, ok := adapter.As[T](h); return ok }
+
+// must is h as T, which the test needs it to have.
+func must[T any](t *testing.T, h any) T {
+	t.Helper()
+	v, ok := adapter.As[T](h)
+	if !ok {
+		t.Fatalf("handle %T is not a %T", h, (*T)(nil))
+	}
+	return v
+}
 
 type apiOnly struct{}
 
@@ -114,7 +128,7 @@ func TestInfoAndCheck(t *testing.T) {
 func TestSourceRoundTrip(t *testing.T) {
 	things := adaptertest.NewThings(thing("a"), thing("b"))
 	r, _ := start(t, things)
-	src := r.Handle.(adapter.Source)
+	src := must[adapter.Source](t, r.Handle)
 	ctx := context.Background()
 	var listed []string
 	w := adapter.Watch{
@@ -150,16 +164,16 @@ func TestSourceRoundTrip(t *testing.T) {
 	}
 
 	snap := second[1].New
-	if v := r.Handle.(adapter.Viewer).View(snap, map[string]any{"hide_tags": true}); len(v.CEL()["tags"].([]any)) != 0 {
+	if v := must[adapter.Viewer](t, r.Handle).View(snap, map[string]any{"hide_tags": true}); len(v.CEL()["tags"].([]any)) != 0 {
 		t.Errorf("view kept tags: %v", v.CEL())
 	}
-	if v := r.Handle.(adapter.Viewer).View(snap, nil); !reflect.DeepEqual(v.CEL(), snap.CEL()) {
+	if v := must[adapter.Viewer](t, r.Handle).View(snap, nil); !reflect.DeepEqual(v.CEL(), snap.CEL()) {
 		t.Error("view with no options changed the snapshot")
 	}
-	if v, err := r.Handle.(adapter.Baseliner).LastActed(ctx, "seen", snap.Key()); err != nil || v != "1" {
+	if v, err := must[adapter.Baseliner](t, r.Handle).LastActed(ctx, "seen", snap.Key()); err != nil || v != "1" {
 		t.Errorf("last acted %q, %v", v, err)
 	}
-	ack := r.Handle.(adapter.Acknowledger)
+	ack := must[adapter.Acknowledger](t, r.Handle)
 	if at, err := ack.Acknowledge(ctx, snap, now, regexp.MustCompile(`^thing b$`), "eyes"); err != nil || !at.Equal(now.Add(time.Minute)) {
 		t.Errorf("acknowledge %v, %v", at, err)
 	}
@@ -168,7 +182,7 @@ func TestSourceRoundTrip(t *testing.T) {
 	}
 	// The adapter read its token from the mounted Secret, and its values kept
 	// their types.
-	if vars := r.Handle.(adapter.RunVars).RunVars(snap); vars["label"] != "thing b" || vars["token"] != "true" || vars["ttl"] != "1h30m0s" {
+	if vars := must[adapter.RunVars](t, r.Handle).RunVars(snap); vars["label"] != "thing b" || vars["token"] != "true" || vars["ttl"] != "1h30m0s" {
 		t.Errorf("run vars %v", vars)
 	}
 }
@@ -180,7 +194,7 @@ func TestEndNotifyWorkspaceUpkeep(t *testing.T) {
 	run := adapter.Run{ID: 7, Agent: "bot", Subject: core.SubjectKey{Origin: adaptertest.FullName, Kind: adaptertest.KindThing, ID: "a"}, Worktree: "/wt/7"}
 	th := things.Get("a")
 	th.Origin = adaptertest.FullName
-	if err := r.Handle.(adapter.EndActor).Do(ctx, adaptertest.EndFinish, run, th); err != nil {
+	if err := must[adapter.EndActor](t, r.Handle).Do(ctx, adaptertest.EndFinish, run, th); err != nil {
 		t.Fatal(err)
 	}
 	if !things.Get("a").Done {
@@ -190,14 +204,14 @@ func TestEndNotifyWorkspaceUpkeep(t *testing.T) {
 	if audit := host.Audit(); len(audit) != 1 || audit[0].Action != "thing.finish" || audit[0].Seq != 1 {
 		t.Errorf("audit %+v", audit)
 	}
-	n := r.Handle.(adapter.Notifier)
+	n := must[adapter.Notifier](t, r.Handle)
 	if err := n.Notify(ctx, "room", "hello"); err != nil || !slices.Equal(things.Notified(), []string{"room: hello"}) {
 		t.Errorf("notify %v, %v", err, things.Notified())
 	}
 	if err := n.Notify(ctx, "", "x"); err == nil || err.Error() != "no destination" {
 		t.Errorf("notify error %v", err)
 	}
-	ws := r.Handle.(adapter.Workspace)
+	ws := must[adapter.Workspace](t, r.Handle)
 	p, err := ws.Prepare(ctx, run)
 	if err != nil || p.Env["THING"] != "a" || len(p.Mounts) != 1 || p.Mounts[0].Source != "/wt/7" {
 		t.Errorf("prepare %+v, %v", p, err)
@@ -205,7 +219,7 @@ func TestEndNotifyWorkspaceUpkeep(t *testing.T) {
 	if err := ws.Cleanup(ctx, run); err != nil {
 		t.Error(err)
 	}
-	u := r.Handle.(adapter.Upkeep)
+	u := must[adapter.Upkeep](t, r.Handle)
 	if err := errors.Join(u.Reconcile(ctx), u.Tick(ctx), u.Tick(ctx)); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +233,7 @@ func TestEndNotifyWorkspaceUpkeep(t *testing.T) {
 func TestHandleLedger(t *testing.T) {
 	things := adaptertest.NewThings(thing("a"))
 	r, host := start(t, things)
-	api := r.Handle.(adapter.API)
+	api := must[adapter.API](t, r.Handle)
 	ctx := context.Background()
 	run := &core.Run{ID: 9, Agent: "bot", Subject: core.SubjectKey{Origin: adaptertest.FullName, Kind: adaptertest.KindThing, ID: "a"}}
 	grant := adapter.Grant{Agent: "bot", Act: []adapter.Act{{Action: adaptertest.ActionWrite}}}
@@ -293,7 +307,7 @@ func TestReopenAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := h.(adapter.Notifier)
+	n := must[adapter.Notifier](t, h)
 	if err := n.Notify(context.Background(), "room", "one"); err != nil {
 		t.Fatal(err)
 	}

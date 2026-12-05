@@ -13,7 +13,8 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
-// Capability is one of the four interfaces an adapter may implement.
+// Capability is one of the four interfaces an adapter may implement, or an
+// optional one a handle may have beyond them (as.go).
 type Capability string
 
 const (

@@ -1,7 +1,8 @@
 // Command jingles-controller is the Go controller: one process that watches
 // config.yaml and the agents ConfigMaps, runs the engine loop, and serves
-// api-proxy (agent pods' only way to GitHub), the sandbox API, and /healthz for
-// the kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
+// api-proxy (agent pods' only way to GitHub), the sandbox API, the host API
+// (adapters' calls back, by their connection's token), and /healthz for the
+// kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
 // gracefully; if any loop or server dies, it exits nonzero so Kubernetes
 // restarts it.
 package main
@@ -31,6 +32,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -70,6 +72,7 @@ type options struct {
 	// connection, when set, changes each connection before it opens (a test
 	// points GitHub's api_url at a fake).
 	connection func(*adapter.Connection)
+	tokensDir  string // "" means config.AdapterTokensDir
 	log        *slog.Logger
 }
 
@@ -126,13 +129,20 @@ func serve(ctx context.Context, o options) error {
 	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
 	// Each connection is opened once, with its Host: what its adapter may ask of
 	// the controller. sets is made below; nothing opens a connection before.
+	// The host API serves the same Hosts to adapter pods; an adapter reaches the
+	// Ledger of a call it handles through calls, where its remote handle keeps it.
 	var sets *k8s.AgentSets
+	calls := &remote.Calls{}
 	hosts := host.New(host.Deps{
 		Store: st, Config: cfg, Judge: llm.Judge{Client: llmClient},
 		Verifier:  &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		AgentSets: func(cm string) (*agentfile.Set, error) { return pinnedSet(sets)(cm) },
-		Alerts:    alerts.Send, DataDir: first.Cluster.DataDir,
+		Alerts:    alerts.Send, Ledgers: calls.Ledger, DataDir: first.Cluster.DataDir,
 	})
+	tokens := host.Tokens{Dir: o.tokensDir, Connections: func() []string { return cfg().Origins() }}
+	if tokens.Dir == "" {
+		tokens.Dir = config.AdapterTokensDir
+	}
 	conns = &engadapter.Connections{
 		Connection: func(name string) (string, adapter.Connection, error) {
 			adp, c, ok := cfg().AdapterConnection(name)
@@ -167,7 +177,7 @@ func serve(ctx context.Context, o options) error {
 			if err != nil {
 				return nil, err
 			}
-			api, ok := h.(adapter.API)
+			api, ok := adapter.As[adapter.API](h)
 			if !ok {
 				return nil, fmt.Errorf("connection %s takes no calls", conn)
 			}
@@ -192,6 +202,7 @@ func serve(ctx context.Context, o options) error {
 		{Addr: port(c.HealthPort), Handler: health},
 		{Addr: port(c.APIProxyPort), Handler: px},
 		{Addr: port(c.SandboxAPIPort), Handler: sandbox.New(kube, ns, cfg, st, sets).Handler()},
+		{Addr: port(c.HostAPIPort), Handler: remote.HostHandler(tokens.Lookup, func(conn string) adapter.Host { return hosts.For(conn) })},
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

@@ -30,6 +30,9 @@ func (e *Engine) watch(ctx context.Context, cfg *config.Config, p pinned) {
 		if last, ok := e.lastWatch[w.key]; ok && now.Sub(last) < watchEvery(w.agents) {
 			continue
 		}
+		if !e.migrateSnapshots(ctx, w.key.conn) {
+			continue
+		}
 		e.lastWatch[w.key] = now
 		e.watchOne(ctx, cfg, p, w)
 	}
@@ -412,7 +415,7 @@ func (e *Engine) lastActed(ctx context.Context, agent string, key core.SubjectKe
 	if err != nil {
 		return ""
 	}
-	b, ok := h.(adapter.Baseliner)
+	b, ok := adapter.As[adapter.Baseliner](h)
 	if !ok {
 		return ""
 	}
@@ -443,7 +446,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if err != nil {
 		return
 	}
-	ack, ok := h.(adapter.Acknowledger)
+	ack, ok := adapter.As[adapter.Acknowledger](h)
 	if !ok {
 		return
 	}

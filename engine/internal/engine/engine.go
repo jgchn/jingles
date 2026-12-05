@@ -26,7 +26,7 @@ import (
 
 // Connections opens connections' handles; internal/adapter's *Connections is one.
 // The engine finds a connection's other capabilities (Workspace, Upkeep, EndActor,
-// ...) by asserting them on its handle.
+// ...) by asking its handle with adapter.As.
 type Connections interface {
 	Source(ctx context.Context, conn string) (adapter.Source, error)
 	Handle(ctx context.Context, conn string) (any, error)
@@ -89,6 +89,9 @@ type Engine struct {
 	watchedAt map[string]time.Time
 	// launchFails are queued runs whose own launch failed, by run ID.
 	launchFails map[int64]launchFail
+	// migrated are the connections whose stored snapshots are all in the wire
+	// form (migrateSnapshots).
+	migrated map[string]bool
 }
 
 // New returns an engine over d.
@@ -102,7 +105,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, lastUpkeep: map[string]time.Time{}, watchedAt: map[string]time.Time{}}
+	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, migrated: map[string]bool{}, lastUpkeep: map[string]time.Time{}, watchedAt: map[string]time.Time{}}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each
@@ -177,17 +180,23 @@ func (e *Engine) Step(ctx context.Context) {
 	}
 }
 
-// Start is the startup reconcile, before the first Step: api-proxy settles calls a
-// crash left unknown, each connection's Upkeep settles its own work, running runs a crash
-// left are finished when their Job ended or is gone, ends a crash cut short are
-// carried out, and stale agents ConfigMaps are pruned (and retention runs if a day
-// has passed).
+// Start is the startup reconcile, before the first Step: snapshots stored in the
+// old form are migrated, api-proxy settles calls a crash left unknown, each
+// connection's Upkeep settles its own work, running runs a crash left are
+// finished when their Job ended or is gone, ends a crash cut short are carried
+// out, and stale agents ConfigMaps are pruned (and retention runs if a day has
+// passed).
 func (e *Engine) Start(ctx context.Context) error {
 	cfg := e.d.Config()
 	if e.d.ReconcileProxy != nil {
 		if err := e.d.ReconcileProxy(ctx); err != nil {
 			e.alert(ctx, "reconcile", "Settling api-proxy calls at startup failed: "+err.Error(), nil)
 		}
+	}
+	// Snapshots stored before the wire form are read once by their adapters,
+	// before anything below reads them.
+	for _, conn := range cfg.Origins() {
+		e.migrateSnapshots(ctx, conn)
 	}
 	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
 		if u := e.upkeep(ctx, conn); u != nil {
@@ -252,7 +261,7 @@ func (e *Engine) upkeep(ctx context.Context, conn string) adapter.Upkeep {
 		e.d.Log.Warn("opening a connection for upkeep", "connection", conn, "err", err)
 		return nil
 	}
-	u, _ := h.(adapter.Upkeep)
+	u, _ := adapter.As[adapter.Upkeep](h)
 	return u
 }
 

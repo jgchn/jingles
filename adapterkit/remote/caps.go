@@ -14,8 +14,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/rpc"
 )
 
-// Each capability's wrapper over a conn; handles.go embeds those a connection
-// has in its handle.
+// Each capability's wrapper over a conn, all of which a handle embeds.
 type (
 	source       struct{ c *conn }
 	viewer       struct{ c *conn }
@@ -28,6 +27,35 @@ type (
 	workspace    struct{ c *conn }
 	upkeep       struct{ c *conn }
 )
+
+// handle is an open connection: it implements every capability interface and
+// has those its adapter reported (an adapter.Capabler), so the core asks it
+// with adapter.As.
+type handle struct {
+	source
+	viewer
+	baseliner
+	acknowledger
+	runVars
+	endActor
+	notifier
+	api
+	workspace
+	upkeep
+	caps []adapter.Capability
+}
+
+func (h *handle) Capabilities() []adapter.Capability { return h.caps }
+
+// DecodeLegacy reads a snapshot the store kept before the wire form, of the
+// adapter's own type, with the adapter's code.
+func (h *handle) DecodeLegacy(ctx context.Context, stored string) (core.Snapshot, error) {
+	w, err := h.source.c.cl.DecodeSnapshot(ctx, stored)
+	if err != nil {
+		return nil, err
+	}
+	return h.source.c.snapshot(w)
+}
 
 // syncTimeout bounds a call whose interface method takes no context (View,
 // RunVars).

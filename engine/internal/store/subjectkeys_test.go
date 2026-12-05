@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
@@ -89,9 +91,19 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("next run id = %d, %v", next.ID, err)
 	}
 
+	// Its snapshots are in the old form until the adapter migrates them.
+	if _, err := s.GetSubject(ctx, pr1); !errors.Is(err, ErrLegacySnapshot) {
+		t.Errorf("an old snapshot reads as %v", err)
+	}
+	if n := migrateLegacy(t, s, "github"); n != 4 {
+		t.Errorf("%d old snapshots, want 4", n)
+	}
 	snap, err := s.GetSubject(ctx, pr1)
-	if p, ok := snap.(*ghRow); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
-		t.Errorf("PR snapshot = %+v, %v", snap, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" || snap.CEL()["author"] != "jgchn" {
+		t.Errorf("PR snapshot = %+v", snap)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
 		t.Errorf("open PRs = %v, %v", got, err)
@@ -165,7 +177,8 @@ func TestSubjectKeyMigration(t *testing.T) {
 }
 
 // ghRow reads the GitHub snapshots the migration writes (types github.pr and
-// github.issue) without the GitHub adapter, which the store's tests do not link.
+// github.issue), and a stand-in github adapter has their kinds, without the
+// GitHub adapter, which the store's tests do not link.
 type ghRow struct {
 	kind     core.SubjectKind
 	Origin   string
@@ -178,6 +191,9 @@ type ghRow struct {
 }
 
 func init() {
+	fields := map[string]adapter.Type{"state": adapter.String, "author": adapter.String}
+	adapter.Register(adapter.Info{Name: "github", Capabilities: []adapter.Capability{adapter.CapSource},
+		Kinds: []adapter.KindSchema{{Kind: core.KindPR, Fields: fields}, {Kind: core.KindIssue, Fields: fields}}})
 	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
 		core.RegisterSnapshot("github."+string(kind), func(b []byte) (core.Snapshot, error) {
 			r := &ghRow{kind: kind}
@@ -202,4 +218,6 @@ func (r *ghRow) ClosedTime() time.Time { return r.ClosedAt }
 func (r *ghRow) Label() string         { return r.Key().ID }
 func (r *ghRow) URL() string           { return "" }
 func (r *ghRow) Scope() string         { return r.Repo }
-func (r *ghRow) CEL() map[string]any   { return nil }
+func (r *ghRow) CEL() map[string]any {
+	return map[string]any{"state": r.State, "author": r.Author}
+}

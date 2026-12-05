@@ -73,6 +73,23 @@ func (c *Config) validate() error {
 			e.add(name, "must not be negative")
 		}
 	}
+	ports := map[int]string{}
+	for _, p := range []struct {
+		name string
+		n    int
+	}{
+		{"cluster.health_port", c.Cluster.HealthPort}, {"cluster.sandbox_api_port", c.Cluster.SandboxAPIPort},
+		{"cluster.api_proxy_port", c.Cluster.APIProxyPort}, {"cluster.host_api_port", c.Cluster.HostAPIPort},
+	} {
+		switch {
+		case p.n < 1 || p.n > 65535:
+			e.add(p.name, "must be a port, 1 to 65535")
+		case ports[p.n] != "":
+			e.add(p.name, "is %s's port too", ports[p.n])
+		default:
+			ports[p.n] = p.name
+		}
+	}
 	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
 		e.add("issues.reviewers", "must be between 0 and 10")
 	}

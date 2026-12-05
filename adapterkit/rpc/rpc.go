@@ -80,51 +80,24 @@ const HeaderOpen = "Jingles-Open"
 // The optional capabilities an open handle may have beyond Info.Capabilities,
 // as /v1/open reports them.
 const (
-	CapViewer       adapter.Capability = "viewer"
-	CapBaseliner    adapter.Capability = "baseliner"
-	CapAcknowledger adapter.Capability = "acknowledger"
-	CapRunVars      adapter.Capability = "run_vars"
-	CapEndActor     adapter.Capability = "end_actor"
-	CapNotifier     adapter.Capability = "notifier"
+	CapViewer       = adapter.CapViewer
+	CapBaseliner    = adapter.CapBaseliner
+	CapAcknowledger = adapter.CapAcknowledger
+	CapRunVars      = adapter.CapRunVars
+	CapEndActor     = adapter.CapEndActor
+	CapNotifier     = adapter.CapNotifier
 )
 
-// Capabilities lists every capability /v1/open may report, primary ones
-// first: the bit order of a handle's capability set.
-var Capabilities = []adapter.Capability{
-	adapter.CapSource, CapViewer, CapBaseliner, CapAcknowledger, CapRunVars, CapEndActor,
-	CapNotifier, adapter.CapAPI, adapter.CapWorkspace, adapter.CapUpkeep,
-}
-
-// HandleCapabilities is what h implements of Capabilities; a primary one counts
-// only when info lists it.
+// HandleCapabilities is what h has of adapter.Capabilities; a primary one
+// counts only when info lists it.
 func HandleCapabilities(info adapter.Info, h any) []adapter.Capability {
 	var out []adapter.Capability
-	add := func(c adapter.Capability, ok bool) {
+	for _, c := range adapter.CapabilitiesOf(h) {
 		primary := c == adapter.CapSource || c == adapter.CapAPI || c == adapter.CapWorkspace || c == adapter.CapUpkeep
-		if ok && (!primary || slices.Contains(info.Capabilities, c)) {
+		if !primary || slices.Contains(info.Capabilities, c) {
 			out = append(out, c)
 		}
 	}
-	_, src := h.(adapter.Source)
-	add(adapter.CapSource, src)
-	_, ok := h.(adapter.Viewer)
-	add(CapViewer, ok)
-	_, ok = h.(adapter.Baseliner)
-	add(CapBaseliner, ok)
-	_, ok = h.(adapter.Acknowledger)
-	add(CapAcknowledger, ok)
-	_, ok = h.(adapter.RunVars)
-	add(CapRunVars, ok)
-	_, ok = h.(adapter.EndActor)
-	add(CapEndActor, ok)
-	_, ok = h.(adapter.Notifier)
-	add(CapNotifier, ok)
-	_, ok = h.(adapter.API)
-	add(adapter.CapAPI, ok)
-	_, ok = h.(adapter.Workspace)
-	add(adapter.CapWorkspace, ok)
-	_, ok = h.(adapter.Upkeep)
-	add(adapter.CapUpkeep, ok)
 	return out
 }
 

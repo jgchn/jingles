@@ -82,24 +82,24 @@ func Run(t *testing.T, cfg Config) {
 			t.Errorf("/v1/info is\n%s\nwant\n%s", got, want)
 		}
 		for _, c := range cfg.Info.Capabilities {
-			if !has(r.Handle, c) {
+			if !slices.Contains(adapter.CapabilitiesOf(r.Handle), c) {
 				t.Errorf("the open connection is not a %s, which Info lists", c)
 			}
 		}
-		if _, ok := r.Handle.(adapter.EndActor); len(cfg.Info.EndActions) > 0 && !ok {
+		if _, ok := adapter.As[adapter.EndActor](r.Handle); len(cfg.Info.EndActions) > 0 && !ok {
 			t.Error("the adapter declares end actions, but its connection is not an EndActor")
 		}
 	})
-	if src, ok := r.Handle.(adapter.Source); ok {
+	if src, ok := adapter.As[adapter.Source](r.Handle); ok {
 		t.Run("source", func(t *testing.T) { testSource(t, cfg, src) })
 	}
-	if a, ok := r.Handle.(adapter.API); ok {
+	if a, ok := adapter.As[adapter.API](r.Handle); ok {
 		t.Run("api", func(t *testing.T) { testAPI(t, cfg, a) })
 	}
-	if ws, ok := r.Handle.(adapter.Workspace); ok {
+	if ws, ok := adapter.As[adapter.Workspace](r.Handle); ok {
 		t.Run("workspace", func(t *testing.T) { testWorkspace(t, cfg, ws) })
 	}
-	if u, ok := r.Handle.(adapter.Upkeep); ok {
+	if u, ok := adapter.As[adapter.Upkeep](r.Handle); ok {
 		t.Run("upkeep", func(t *testing.T) {
 			if err := u.Reconcile(ctx); err != nil {
 				t.Errorf("Reconcile: %v", err)
@@ -111,21 +111,6 @@ func Run(t *testing.T, cfg Config) {
 			}
 		})
 	}
-}
-
-func has(h any, c adapter.Capability) bool {
-	var ok bool
-	switch c {
-	case adapter.CapSource:
-		_, ok = h.(adapter.Source)
-	case adapter.CapAPI:
-		_, ok = h.(adapter.API)
-	case adapter.CapWorkspace:
-		_, ok = h.(adapter.Workspace)
-	case adapter.CapUpkeep:
-		_, ok = h.(adapter.Upkeep)
-	}
-	return ok
 }
 
 func testSource(t *testing.T, cfg Config, src adapter.Source) {
@@ -169,7 +154,7 @@ func testSource(t *testing.T, cfg Config, src adapter.Source) {
 					t.Errorf("%s: version moved from %q to %q with no change", c.Key, old.Version(), c.New.Version())
 				}
 			}
-			if v, ok := src.(adapter.Viewer); ok {
+			if v, ok := adapter.As[adapter.Viewer](src); ok {
 				for _, c := range second {
 					if got := v.View(c.New, nil); got == nil || got.Key() != c.Key {
 						t.Errorf("%s: View with no options is another subject", c.Key)

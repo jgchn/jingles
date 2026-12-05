@@ -1,10 +1,9 @@
 // Package remote is the controller's side of package rpc: Client opens a
-// connection on an adapter's process and gives back a handle implementing the
-// capability interfaces it has, so the core uses it as it uses one compiled
-// in; HostHandler serves the adapter's calls back to the controller.
+// connection on an adapter's process and gives back a handle that has the
+// capabilities the adapter reports (asked with adapter.As), so the core uses it
+// as it uses one compiled in; HostHandler serves the adapter's calls back to
+// the controller.
 package remote
-
-//go:generate go run gen_handles.go
 
 import (
 	"context"
@@ -72,8 +71,8 @@ func (c *Client) DecodeSnapshot(ctx context.Context, stored string) (rpc.Wire, e
 }
 
 // Open opens connection cn on the adapter (which adds its own secrets) and
-// returns its handle: it implements exactly the capability interfaces the
-// adapter reported for it (rpc.HandleCapabilities). A call on it that finds the
+// returns its handle: an adapter.Capabler with the capabilities the adapter
+// reported for it (rpc.HandleCapabilities). A call on it that finds the
 // connection no longer open (the adapter restarted) opens it again and is
 // retried once.
 func (c *Client) Open(ctx context.Context, cn adapter.Connection) (any, error) {
@@ -85,25 +84,28 @@ func (c *Client) Open(ctx context.Context, cn adapter.Connection) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &conn{cl: c, info: info, name: cn.Name, body: body}
-	caps, err := h.open(ctx)
+	cc := &conn{cl: c, info: info, name: cn.Name, body: body}
+	caps, err := cc.open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	set := 0
 	for _, cp := range caps {
-		i := slices.Index(rpc.Capabilities, cp)
-		if i < 0 {
+		if !slices.Contains(adapter.Capabilities, cp) {
 			return nil, fmt.Errorf("connection %s: unknown capability %q", cn.Name, cp)
 		}
-		set |= 1 << i
+		if slices.Contains(sourceOnly, cp) && !slices.Contains(caps, adapter.CapSource) {
+			return nil, fmt.Errorf("connection %s: capabilities %v extend a source it does not have", cn.Name, caps)
+		}
 	}
-	build := handles[set]
-	if build == nil {
-		return nil, fmt.Errorf("connection %s: capabilities %v extend a source it does not have", cn.Name, caps)
-	}
-	return build(h), nil
+	return &handle{
+		source: source{cc}, viewer: viewer{cc}, baseliner: baseliner{cc}, acknowledger: acknowledger{cc},
+		runVars: runVars{cc}, endActor: endActor{cc}, notifier: notifier{cc}, api: api{cc},
+		workspace: workspace{cc}, upkeep: upkeep{cc}, caps: caps,
+	}, nil
 }
+
+// sourceOnly are the capabilities that extend a Source and mean nothing without it.
+var sourceOnly = []adapter.Capability{adapter.CapViewer, adapter.CapBaseliner, adapter.CapAcknowledger, adapter.CapRunVars, adapter.CapEndActor}
 
 // conn is one open connection on the adapter, which every capability wrapper
 // of its handle calls through.

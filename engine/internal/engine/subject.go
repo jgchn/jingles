@@ -41,7 +41,7 @@ func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.
 		e.alert(ctx, "config", err.Error(), nil)
 		return snap
 	}
-	if v, ok := src.(adapter.Viewer); ok {
+	if v, ok := adapter.As[adapter.Viewer](src); ok {
 		return v.View(snap, map[string]any{"ignore_checks": ignore})
 	}
 	return snap

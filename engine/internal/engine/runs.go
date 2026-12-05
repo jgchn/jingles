@@ -143,7 +143,7 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	}
 	if a != nil && a.Checkout != core.CheckoutNone {
 		if h, err := e.d.Sources.Handle(ctx, r.Subject.Origin); err == nil {
-			if ws, ok := h.(adapter.Workspace); ok {
+			if ws, ok := adapter.As[adapter.Workspace](h); ok {
 				if err := ws.Cleanup(ctx, adapterRun(cfg, a, r)); err != nil {
 					e.d.Log.Warn("cleaning up a run's workspace", "run", r.ID, "err", err)
 				}
@@ -526,7 +526,7 @@ func (e *Engine) prepare(ctx context.Context, cfg *config.Config, a *agentfile.A
 		e.alert(ctx, "config", fmt.Sprintf("Preparing %s run %d on %s: %v", r.Agent, r.ID, key, err), &key)
 		return adapter.PodPatch{}, false
 	}
-	ws, ok := h.(adapter.Workspace)
+	ws, ok := adapter.As[adapter.Workspace](h)
 	if !ok {
 		e.alert(ctx, "config", fmt.Sprintf("%s checks out code, but connection %s has no workspace; run %d waits", r.Agent, key.Origin, r.ID), &key)
 		return adapter.PodPatch{}, false
@@ -545,7 +545,7 @@ func (e *Engine) runVars(ctx context.Context, snap core.Snapshot) map[string]str
 	if err != nil {
 		return nil
 	}
-	if rv, ok := h.(adapter.RunVars); ok {
+	if rv, ok := adapter.As[adapter.RunVars](h); ok {
 		return rv.RunVars(snap)
 	}
 	return nil

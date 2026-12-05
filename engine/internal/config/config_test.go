@@ -92,6 +92,8 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "an action the adapter refuses", action: "pr.x: { rest: [] }", want: `connections.fake.actions.pr.x: json: unknown field "rest"`},
 		{name: "a scope the adapter refuses", scope: "s: { allow: 'true' }", want: `connections.fake.scopes.s: json: unknown field "allow"`},
 		{name: "an action defined twice", action: "pr.read: {}", want: `"pr.read" is defined twice`},
+		{name: "port out of range", extra: "cluster: { host_api_port: 70000 }\n", want: "cluster.host_api_port: must be a port"},
+		{name: "port shared", extra: "cluster: { host_api_port: 8082 }\n", want: "cluster.host_api_port: is cluster.api_proxy_port's port too"},
 		{name: "missing image", base: strings.Replace(minimal, "sandbox: s", "", 1), want: "images.sandbox: required"},
 		{name: "duplicate key", extra: "owner: other\n", want: "already defined"},
 		{name: "unknown action", extra: "agents: { a: { fake: { act: [pr.nope] } } }\n", want: `unknown action "pr.nope"`},

@@ -12,6 +12,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -51,6 +52,7 @@ func (v *fakeVerifier) Verify(_ context.Context, req adapter.VerifyRequest) (boo
 
 type env struct {
 	st     *store.Store
+	calls  *remote.Calls
 	hosts  *Hosts
 	judge  *fakeJudge
 	verify *fakeVerifier
@@ -76,12 +78,12 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{st: st, judge: &fakeJudge{}, verify: &fakeVerifier{}, data: data}
+	e := &env{st: st, calls: &remote.Calls{}, judge: &fakeJudge{}, verify: &fakeVerifier{}, data: data}
 	e.hosts = New(Deps{
 		Store: st, Config: func() *config.Config { return cfg }, Judge: e.judge, Verifier: e.verify,
 		AgentSets: func(string) (*agentfile.Set, error) { return set, nil },
 		Alerts:    func(_ context.Context, a core.Alert) error { e.alerts = append(e.alerts, a); return nil },
-		DataDir:   data,
+		Ledgers:   e.calls.Ledger, DataDir: data,
 	})
 	return e
 }

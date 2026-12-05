@@ -23,6 +23,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
@@ -225,6 +226,20 @@ func (h *harness) step() {
 }
 
 // at moves the clock to t0+d and steps.
+// mergeable is PR n's stored mergeable state, as the adapter reads it.
+func (h *harness) mergeable(n int) string {
+	h.t.Helper()
+	snap, err := h.st.GetSubject(h.ctx, key(n))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	pr, err := rpc.Local(snap.(*rpc.Snapshot).Wire())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return pr.(*ghclient.PR).Mergeable
+}
+
 func (h *harness) at(d time.Duration) {
 	h.t.Helper()
 	h.clock.Advance(t0.Add(d).Sub(h.clock.Now()))

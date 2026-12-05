@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/rpc"
+	adapterserve "github.com/jgchn/jingles/adapterkit/serve"
 )
 
 func freePort(t *testing.T) int {
@@ -30,7 +33,7 @@ func freePort(t *testing.T) int {
 }
 
 // setup writes a config.yaml on free ports and a fake GitHub that has nothing.
-func setup(t *testing.T, health int) options {
+func setup(t *testing.T, health, hostAPI int) options {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`
@@ -41,8 +44,8 @@ connections:
     repos: [inference-sim/inference-sim]
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
-cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d }
-`, dir, health, freePort(t), freePort(t))
+cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d, host_api_port: %d }
+`, dir, health, freePort(t), freePort(t), hostAPI)
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -52,14 +55,14 @@ cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: 
 		w.Write([]byte("[]"))
 	}))
 	t.Cleanup(gh.Close)
-	return options{configPath: path, kube: fake.NewClientset(),
+	return options{configPath: path, kube: fake.NewClientset(), tokensDir: filepath.Join(dir, "tokens"),
 		connection: func(c *adapter.Connection) { c.Settings["api_url"] = gh.URL },
 		log:        slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 func TestServesHealthAndStopsOnCancel(t *testing.T) {
 	health := freePort(t)
-	o := setup(t, health)
+	o := setup(t, health, freePort(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, o) }()
@@ -95,9 +98,54 @@ func TestExitsWithAnErrorWhenAServerCannotRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-	o := setup(t, busy.Addr().(*net.TCPAddr).Port)
+	o := setup(t, busy.Addr().(*net.TCPAddr).Port, freePort(t))
 	err = serve(context.Background(), o)
 	if err == nil || !strings.Contains(err.Error(), "address already in use") {
 		t.Errorf("serve = %v", err)
+	}
+}
+
+// The host API answers a connection's adapter by its token, read from the
+// mounted token when the call comes, and refuses any other token.
+func TestServesTheHostAPIByToken(t *testing.T) {
+	health, hostAPI := freePort(t), freePort(t)
+	o := setup(t, health, hostAPI)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, o) }()
+	defer func() { cancel(); <-done }()
+
+	// The token is mounted after the controller started.
+	dir := filepath.Join(o.tokensDir, "github")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("gh-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d", hostAPI)
+	gh := adapterserve.NewHost(url, "gh-token", nil)
+	var err error
+	for range 200 {
+		if _, err = gh.ListRecords(ctx, "drafts"); err == nil || !errors.Is(err, rpc.ErrDown) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("the github connection's call: %v", err)
+	}
+	r, err := gh.PutRecord(ctx, adapter.Record{Collection: "drafts", ID: "1", Value: []byte(`{"n":1}`)})
+	if err != nil || r.Revision != 1 {
+		t.Fatalf("PutRecord = %+v, %v", r, err)
+	}
+	if got, err := gh.GetRecord(ctx, "drafts", "1"); err != nil || string(got.Value) != `{"n":1}` {
+		t.Errorf("GetRecord = %+v, %v", got, err)
+	}
+	for _, tok := range []string{"wrong", ""} {
+		if _, err := adapterserve.NewHost(url, tok, nil).ListRecords(ctx, "drafts"); !errors.Is(err, rpc.ErrUnauthorized) {
+			t.Errorf("token %q: %v", tok, err)
+		}
 	}
 }

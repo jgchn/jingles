@@ -216,13 +216,6 @@ func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]*co
 	return out, rows.Err()
 }
 
-// Snapshots are stored as core.EncodeSnapshot writes them, so they come back
-// typed; their generic fields are columns too, so retention and listings never
-// read the JSON.
-func encodeSnapshot(snap core.Snapshot) (string, error) { return core.EncodeSnapshot(snap) }
-
-func decodeSnapshot(s string) (core.Snapshot, error) { return core.DecodeSnapshot(s) }
-
 // PutSubject stores a subject's newest snapshot.
 func (s *Store) PutSubject(ctx context.Context, snap core.Snapshot, at time.Time) error {
 	js, err := encodeSnapshot(snap)

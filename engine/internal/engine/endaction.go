@@ -34,7 +34,7 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 		e.alert(ctx, "config", fmt.Sprintf("%s: ends.%s.do: %s on %s: %v", a.Name, state, end.Do, key, err), &key)
 		return
 	}
-	actor, ok := h.(adapter.EndActor)
+	actor, ok := adapter.As[adapter.EndActor](h)
 	if !ok {
 		e.alert(ctx, "config", fmt.Sprintf("%s: ends.%s.do: connection %s has no end actions; %s skipped", a.Name, state, key.Origin, end.Do), &key)
 		return

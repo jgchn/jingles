@@ -71,12 +71,22 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 	return h, nil
 }
 
+// openOne opens c in the controller's process, its handle and Host local to
+// the adapter's code.
 func (cs *Connections) openOne(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+	if c.Host != nil {
+		c.Host = localHost{c.Host}
+	}
+	open := Open
 	// A built-in has no outside system for a test to fake.
 	if cs.Open != nil && !adapter.Builtin(adp) {
-		return cs.Open(ctx, adp, c)
+		open = cs.Open
 	}
-	return Open(ctx, adp, c)
+	h, err := open(ctx, adp, c)
+	if err != nil {
+		return nil, err
+	}
+	return local{h}, nil
 }
 
 // Open opens c with the registered adapter adp's Info.Open.
@@ -97,7 +107,7 @@ func (cs *Connections) Source(ctx context.Context, name string) (adapter.Source,
 	if err != nil {
 		return nil, err
 	}
-	src, ok := h.(adapter.Source)
+	src, ok := adapter.As[adapter.Source](h)
 	if !ok {
 		return nil, fmt.Errorf("connection %s is not a source", name)
 	}
@@ -110,7 +120,7 @@ func (cs *Connections) Notifier(ctx context.Context, name string) (adapter.Notif
 	if err != nil {
 		return nil, err
 	}
-	n, ok := h.(adapter.Notifier)
+	n, ok := adapter.As[adapter.Notifier](h)
 	if !ok {
 		return nil, fmt.Errorf("connection %s cannot take alerts", name)
 	}

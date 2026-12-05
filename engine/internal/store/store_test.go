@@ -145,8 +145,7 @@ func TestSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.GetSubject(ctx, pr)
-	p, ok := got.(*adaptertest.Subject)
-	if err != nil || !ok || p.Version() != "def" || p.Author != "jgchn" || p.Labels[0] != "ready" {
+	if err != nil || got.Version() != "def" || got.CEL()["author"] != "jgchn" || local(t, got).Labels[0] != "ready" {
 		t.Errorf("GetSubject = %+v, %v", got, err)
 	}
 
@@ -154,9 +153,15 @@ func TestSubjects(t *testing.T) {
 	if err := s.PutSubject(ctx, &adaptertest.Subject{Kind: adaptertest.KindNote, ID: prRepo + "#43", Labels: []string{"bug"}}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != adaptertest.KindNote || got.(*adaptertest.Subject).Labels[0] != "bug" {
+	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != adaptertest.KindNote || local(t, got).Labels[0] != "bug" {
 		t.Errorf("issue = %+v", got)
 	}
+}
+
+// local is a stored snapshot as the fake adapter reads it.
+func local(t *testing.T, snap core.Snapshot) *adaptertest.Subject {
+	t.Helper()
+	return asLocal(t, snap).(*adaptertest.Subject)
 }
 
 func TestAgentSubjects(t *testing.T) {

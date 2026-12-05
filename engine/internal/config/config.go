@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the image is static and may have no zoneinfo
@@ -39,6 +41,10 @@ const (
 	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
 	// mounts them; run pods never do.
 	ConnectionSecretsDir = "/var/run/jingles/connections"
+	// AdapterTokensDir holds each connection's adapter token in the controller:
+	// <dir>/<connection>/token, the key of its Secret jingles-adapter-<connection>.
+	// The token is how the host API tells which connection calls it.
+	AdapterTokensDir = "/var/run/jingles/adapters"
 )
 
 // Config is config.yaml after defaults and validation.
@@ -205,6 +211,7 @@ type Cluster struct {
 	HealthPort            int       `yaml:"health_port"`
 	SandboxAPIPort        int       `yaml:"sandbox_api_port"`
 	APIProxyPort          int       `yaml:"api_proxy_port"`
+	HostAPIPort           int       `yaml:"host_api_port"` // adapters' calls back to the controller
 	JobTTL                Duration  `yaml:"job_ttl"`
 	ConfigMap             string    `yaml:"config_map"`   // jingles-config, mounted at /etc/jingles
 	AgentsLabel           string    `yaml:"agents_label"` // marks the agents ConfigMaps
@@ -255,7 +262,7 @@ func defaults() Config {
 		Cluster: Cluster{
 			PVC: "jingles-data", DataDir: "/data", AgentServiceAccount: "jingles-agent",
 			ControllerInternalURL: "http://jingles-controller-internal:8081",
-			HealthPort:            8080, SandboxAPIPort: 8081, APIProxyPort: 8082,
+			HealthPort:            8080, SandboxAPIPort: 8081, APIProxyPort: 8082, HostAPIPort: 8083,
 			JobTTL:    Duration(time.Hour),
 			ConfigMap: "jingles-config", AgentsLabel: "jingles.io/agents", AgentsKept: 5,
 			AgentResources: Resources{
@@ -321,6 +328,18 @@ func (c *Config) Settings(conn string) map[string]any {
 		return cn.Settings
 	}
 	return nil
+}
+
+// Origins are what subjects may come from, and what adapters run for: the
+// connections, sorted, then the built-in adapters.
+func (c *Config) Origins() []string {
+	out := slices.Sorted(maps.Keys(c.Connections))
+	for _, name := range adapter.Names() {
+		if adapter.Builtin(name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Repos is connection conn's repos.

@@ -163,7 +163,7 @@ func (s *server) openHandle(ctx context.Context, hash string, c adapter.Connecti
 		return nil, fmt.Errorf("opening connection %s: %w", c.Name, err)
 	}
 	// Agent files are checked against Info.Kinds, so a source must emit those.
-	if src, ok := h.(adapter.Source); ok && !reflect.DeepEqual(src.Kinds(), s.c.Info.Kinds) {
+	if src, ok := adapter.As[adapter.Source](h); ok && !reflect.DeepEqual(src.Kinds(), s.c.Info.Kinds) {
 		return nil, fmt.Errorf("connection %s: its source's kinds are not the adapter's Info.Kinds", c.Name)
 	}
 	s.open[hash] = h
@@ -185,7 +185,7 @@ func handle[T any](s *server, r *http.Request, name string) (T, error) {
 	if !ok {
 		return zero, rpc.ErrNotOpen
 	}
-	t, ok := h.(T)
+	t, ok := adapter.As[T](h)
 	if !ok {
 		return zero, fmt.Errorf("%w: the connection is not %s", rpc.ErrNotImplemented, name)
 	}

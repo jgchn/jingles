@@ -808,8 +808,8 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "DONE", "")
 				h.gh.set(pr(1, mine, checks(green), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*ghclient.PR).Mergeable != "CONFLICTING" {
-					t.Errorf("mergeable = %q, want the last known value", s.(*ghclient.PR).Mergeable)
+				if m := h.mergeable(1); m != "CONFLICTING" {
+					t.Errorf("mergeable = %q, want the last known value", m)
 				}
 				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
 				h.step()
@@ -817,8 +817,8 @@ func TestScenarios(t *testing.T) {
 				// A new head starts unknown.
 				h.gh.set(pr(1, mine, head(shaB), checks(pending), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*ghclient.PR).Mergeable != "UNKNOWN" {
-					t.Errorf("mergeable on a new head = %q", s.(*ghclient.PR).Mergeable)
+				if m := h.mergeable(1); m != "UNKNOWN" {
+					t.Errorf("mergeable on a new head = %q", m)
 				}
 			},
 		},
