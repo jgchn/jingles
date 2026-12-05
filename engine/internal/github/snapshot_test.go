@@ -54,7 +54,7 @@ func prRoutes(p map[string]any) map[string]any {
 	}
 }
 
-func snapshot(t *testing.T, routes map[string]any, opts SnapshotOptions) *core.PR {
+func snapshot(t *testing.T, routes map[string]any, opts SnapshotOptions) *PR {
 	t.Helper()
 	c := newClient(t, newFake(t, routes))
 	pr, err := c.PRSnapshot(context.Background(), prKey, opts)
@@ -84,10 +84,10 @@ func TestPRSnapshot(t *testing.T) {
 		map[string]any{"event": "review_requested", "requested_reviewer": usr(owner), "created_at": at(1)},
 	}
 	pr := snapshot(t, routes, SnapshotOptions{})
-	want := &core.PR{
+	want := &PR{
 		Repo: repo, Number: 7, NodeID: "PR_7", Title: "Add routing", Author: "alice",
 		HeadSHA: headSHA, HeadRef: "routing", HeadRepo: "alice/inference-sim", Base: "main",
-		State: "open", Mergeable: "MERGEABLE", CI: core.CI{State: core.CINone},
+		State: "open", Mergeable: "MERGEABLE", CI: CI{State: CINone},
 		Labels:       []string{"bug"},
 		RequestedNow: true, RequestedEver: true, LastRequestedAt: hours(1),
 		// carol's review (3h) and my unmarked inline note (4h) are human; the marked
@@ -100,7 +100,7 @@ func TestPRSnapshot(t *testing.T) {
 	}
 }
 
-func equalPR(a, b *core.PR) bool {
+func equalPR(a, b *PR) bool {
 	return a.Repo == b.Repo && a.Number == b.Number && a.NodeID == b.NodeID && a.Title == b.Title &&
 		a.Author == b.Author && a.HeadSHA == b.HeadSHA && a.HeadRef == b.HeadRef && a.HeadRepo == b.HeadRepo &&
 		a.Base == b.Base && a.State == b.State && a.Draft == b.Draft && a.Mergeable == b.Mergeable &&
@@ -110,7 +110,7 @@ func equalPR(a, b *core.PR) bool {
 		a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
-func equalCI(a, b core.CI) bool {
+func equalCI(a, b CI) bool {
 	return a.State == b.State && slices.Equal(a.Checks, b.Checks) && slices.Equal(a.HeldRuns, b.HeldRuns)
 }
 
@@ -169,8 +169,8 @@ var (
 	heldCI = workflowRunJSON(30, 2, 300, map[string]any{"name": "CI", "path": ".github/workflows/ci.yml", "conclusion": "action_required"})
 )
 
-func done(name, conclusion string) core.CheckRun {
-	return core.CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
+func done(name, conclusion string) CheckRun {
+	return CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
 }
 
 func TestCI(t *testing.T) {
@@ -180,12 +180,12 @@ func TestCI(t *testing.T) {
 		checks []any
 		runs   any // workflow runs, or a handler
 		ignore []string
-		want   core.CI
+		want   CI
 	}{
-		{"no checks", nil, nil, nil, core.CI{State: core.CINone}},
+		{"no checks", nil, nil, nil, CI{State: CINone}},
 		{
 			"newest check per name per suite, superseded runs left out", staleChecks, ciRuns, nil,
-			core.CI{State: core.CISuccess, Checks: []core.CheckRun{
+			CI{State: CISuccess, Checks: []CheckRun{
 				done("oracle-sglang / oracle", "success"), done("oracle-sglang / oracle-checks", "success"), done("required", "success"),
 			}},
 		},
@@ -193,7 +193,7 @@ func TestCI(t *testing.T) {
 			"same-named checks of other workflows count",
 			append(slices.Clone(staleChecks), check(8, "required", "failure", 300)),
 			append(slices.Clone(ciRuns), workflowRunJSON(30, 2, 300, nil)), nil,
-			core.CI{State: core.CIFailure, Checks: []core.CheckRun{
+			CI{State: CIFailure, Checks: []CheckRun{
 				done("oracle-sglang / oracle", "success"), done("oracle-sglang / oracle-checks", "success"),
 				done("required", "success"), done("required", "failure"),
 			}},
@@ -201,38 +201,38 @@ func TestCI(t *testing.T) {
 		{
 			"without Actions read earlier attempts still drop",
 			[]any{check(4, "required", "failure", 200), check(7, "required", "success", 200)}, forbidden, nil,
-			core.CI{State: core.CISuccess, Checks: []core.CheckRun{done("required", "success")}},
+			CI{State: CISuccess, Checks: []CheckRun{done("required", "success")}},
 		},
 		{
 			"held pull_request runs await approval; comment-triggered ones do not count", nil,
 			[]any{heldCI, workflowRunJSON(31, 3, 301, map[string]any{"event": "pull_request_review_comment", "conclusion": "action_required"})}, nil,
-			core.CI{State: core.CIAwaitingApproval, HeldRuns: []core.HeldRun{{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}}},
+			CI{State: CIAwaitingApproval, HeldRuns: []HeldRun{{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}}},
 		},
-		{"without Actions read nothing is held", nil, forbidden, nil, core.CI{State: core.CINone}},
+		{"without Actions read nothing is held", nil, forbidden, nil, CI{State: CINone}},
 		{
 			"a failure reads pending until every check finished",
 			[]any{check(1, "lint", "failure", 1), map[string]any{"id": 2, "name": "test", "status": "in_progress", "conclusion": nil, "check_suite": map[string]any{"id": 1}}}, nil, nil,
-			core.CI{State: core.CIPending, Checks: []core.CheckRun{done("lint", "failure"), {Name: "test", Status: "in_progress"}}},
+			CI{State: CIPending, Checks: []CheckRun{done("lint", "failure"), {Name: "test", Status: "in_progress"}}},
 		},
 		{
 			"timed_out fails; neutral and skipped pass",
 			[]any{check(1, "a", "timed_out", 1), check(2, "b", "neutral", 1), check(3, "c", "skipped", 1)}, nil, nil,
-			core.CI{State: core.CIFailure, Checks: []core.CheckRun{done("a", "timed_out"), done("b", "neutral"), done("c", "skipped")}},
+			CI{State: CIFailure, Checks: []CheckRun{done("a", "timed_out"), done("b", "neutral"), done("c", "skipped")}},
 		},
 		{
 			"ignored checks are left out",
 			[]any{check(1, "codecov/patch", "failure", 1), check(2, "test", "success", 1)}, nil, []string{"codecov/patch"},
-			core.CI{State: core.CISuccess, Checks: []core.CheckRun{done("test", "success")}},
+			CI{State: CISuccess, Checks: []CheckRun{done("test", "success")}},
 		},
 		{
 			"only ignored checks is success, not none",
 			[]any{check(1, "codecov/patch", "failure", 1)}, nil, []string{"codecov/patch"},
-			core.CI{State: core.CISuccess},
+			CI{State: CISuccess},
 		},
 		{
 			"ignore_checks never opens a held run",
 			[]any{check(1, "codecov/patch", "success", 1)}, []any{heldCI}, []string{"codecov/patch"},
-			core.CI{State: core.CIAwaitingApproval, HeldRuns: []core.HeldRun{{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}}},
+			CI{State: CIAwaitingApproval, HeldRuns: []HeldRun{{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,11 +273,11 @@ func TestCIReadsTheRunsOfTheHead(t *testing.T) {
 }
 
 func TestComputeCIReappliesIgnores(t *testing.T) {
-	shared := ComputeCI([]core.CheckRun{done("codecov/patch", "failure"), done("test", "success")}, nil, nil)
-	if shared.State != core.CIFailure {
+	shared := ComputeCI([]CheckRun{done("codecov/patch", "failure"), done("test", "success")}, nil, nil)
+	if shared.State != CIFailure {
 		t.Fatalf("shared = %+v", shared)
 	}
-	if mine := ComputeCI(shared.Checks, shared.HeldRuns, []string{"codecov/patch"}); mine.State != core.CISuccess || len(mine.Checks) != 1 {
+	if mine := ComputeCI(shared.Checks, shared.HeldRuns, []string{"codecov/patch"}); mine.State != CISuccess || len(mine.Checks) != 1 {
 		t.Errorf("with ignores = %+v", mine)
 	}
 }
@@ -465,7 +465,7 @@ func TestHumanActivity(t *testing.T) {
 }
 
 func TestIssueSnapshot(t *testing.T) {
-	key := core.SubjectKey{Repo: repo, Number: 5}
+	key := Ref{Repo: repo, Number: 5}
 	routes := map[string]any{
 		base + "/issues/5": map[string]any{
 			"node_id": "I_5", "number": 5, "title": "Crash on start", "user": usr("frank"),
@@ -498,7 +498,7 @@ func TestIssueSnapshot(t *testing.T) {
 	}
 
 	snap, err := c.Snapshot(context.Background(), core.KindIssue, key, SnapshotOptions{})
-	if err != nil || snap.Kind() != core.KindIssue || snap.Key() != key {
+	if err != nil || snap.Key().Kind != core.KindIssue || RefOf(snap.Key()) != key {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
 
@@ -513,7 +513,7 @@ func TestIssueSnapshot(t *testing.T) {
 // The body hash shows edits, and each agent's newest marked comment that mentions
 // someone but me is its ask, with GitHub's reaction counts.
 func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
-	key := core.SubjectKey{Repo: repo, Number: 6}
+	key := Ref{Repo: repo, Number: 6}
 	ask := func(id int, body string, h int, plus, minus float64) map[string]any {
 		return map[string]any{"id": id, "user": usr(owner), "body": body, "created_at": at(h),
 			"reactions": map[string]any{"url": "u", "total_count": plus + minus, "+1": plus, "-1": minus, "heart": 0}}
@@ -534,7 +534,7 @@ func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]core.Ask{
+	want := map[string]Ask{
 		"issue-reviewer":    {CommentID: 2, Mentions: []string{"Gus"}, CreatedAt: hours(2), Reactions: map[string]int{"+1": 1}},
 		"issue-implementer": {CommentID: 5, Mentions: []string{"erin"}, CreatedAt: hours(5), Reactions: map[string]int{}},
 	}
@@ -559,7 +559,7 @@ func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
 func TestSnapshotByKind(t *testing.T) {
 	c := newClient(t, newFake(t, prRoutes(pullJSON(nil))))
 	snap, err := c.Snapshot(context.Background(), core.KindPR, prKey, SnapshotOptions{})
-	if err != nil || snap.Head() != headSHA {
+	if err != nil || snap.Version() != headSHA {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
 	if _, err := c.Snapshot(context.Background(), "discussion", prKey, SnapshotOptions{}); err == nil {

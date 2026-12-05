@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/config"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -31,7 +31,7 @@ var (
 	ctx = context.Background()
 	t0  = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	sha = strings.Repeat("a", 40)
-	key = core.SubjectKey{Repo: repo, Number: 7}
+	key = github.Key("github", core.KindPR, repo, 7)
 )
 
 // What the fake does with the next create.
@@ -281,8 +281,8 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	run := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key, Trigger: "new_code",
-		HeadSHA: sha, Status: core.RunRunning, CreatedAt: t0}
+	run := &core.Run{Agent: "pr-reviewer", Subject: key, Trigger: "new_code",
+		Version: sha, Status: core.RunRunning, CreatedAt: t0}
 	if err := st.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -299,10 +299,10 @@ func comment(path string, line int, body string) map[string]any {
 
 // deliver hands Deliver a review the way api-proxy does: with a pending audit
 // entry whose seq numbers the marker, and every body marked.
-func (e *env) deliver(t *testing.T, mode config.Mode, event, body string, comments ...map[string]any) (*core.Response, policy.Marker, error) {
+func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*core.Response, policy.Marker, error) {
 	t.Helper()
 	entry := &core.AuditEntry{RunID: e.run.ID, At: e.clock.Now(), Agent: e.run.Agent, Subject: key,
-		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(key), Outcome: core.AuditPending}
+		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Outcome: core.AuditPending}
 	if event == "APPROVE" {
 		entry.Action = "pr.approve"
 	}
@@ -323,8 +323,8 @@ func (e *env) deliver(t *testing.T, mode config.Mode, event, body string, commen
 	if event != "" {
 		b["event"] = event
 	}
-	req := &proxy.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(key), Repo: repo, Number: 7, Body: b}
-	resp, err := e.d.Deliver(ctx, proxy.Delivery{Run: e.run, Mode: mode, Request: req, Marker: m})
+	req := &ghapi.Request{Action: entry.Action, Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Repo: repo, Number: 7, Body: b}
+	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: mode, Request: req, Marker: m})
 	return resp, m, err
 }
 

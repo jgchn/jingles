@@ -15,11 +15,11 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -141,6 +141,15 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	if err := e.d.Launcher.Cleanup(ctx, *r); err != nil {
 		e.d.Log.Warn("cleaning up a run", "run", r.ID, "err", err)
 	}
+	if a != nil && a.Checkout != core.CheckoutNone {
+		if h, err := e.d.Sources.Handle(ctx, r.Subject.Origin); err == nil {
+			if ws, ok := h.(adapter.Workspace); ok {
+				if err := ws.Cleanup(ctx, adapterRun(cfg, a, r)); err != nil {
+					e.d.Log.Warn("cleaning up a run's workspace", "run", r.ID, "err", err)
+				}
+			}
+		}
+	}
 	if r.Status == core.RunFailed {
 		e.failureAlert(ctx, r)
 		return
@@ -237,12 +246,12 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	}
 	state, detail := r.EndState, r.Detail
 	end := a.Ends[state]
-	st.LastHead = r.HeadSHA
+	st.LastVersion = r.Version
 	// A finished run saw its head: a hold on it is spent, unless the run handed
 	// the subject on (the loop is not done with this head yet). A subject without
 	// a head (an issue) has nothing a run could have seen for the hold, which
 	// waits on time or people, so only its until: ends it.
-	if !st.HoldSince.IsZero() && r.HeadSHA != "" && st.HoldHead == r.HeadSHA && end.Next == "" {
+	if !st.HoldSince.IsZero() && r.Version != "" && st.HoldVersion == r.Version && end.Next == "" {
 		dropHold(st)
 	}
 	marks.ActiveAt = now
@@ -275,7 +284,7 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	if err := e.applyEnd(ctx, cfg, p, a, st, snap, r, state, detail); err != nil {
 		return err
 	}
-	e.dismissStale(ctx, cfg, a, r, state, snap)
+	e.endAction(ctx, cfg, a, r, state, snap)
 	return nil
 }
 
@@ -295,8 +304,9 @@ func (e *Engine) costUnknown(ctx context.Context, cfg *config.Config, r *core.Ru
 // startReady starts queued runs while the global cap allows: one running run per
 // subject, nothing while paused. PR work goes first, then issues, and within each
 // a first-sight run after the others; an issue's first-sight run (the backfill)
-// takes at most half the cap, as today's queue gave it. Otherwise oldest first. A mirror
-// that cannot sync keeps its repo's runs queued; a launch the cluster refuses stops
+// takes at most half the cap, as today's queue gave it. Otherwise oldest first. A
+// workspace that cannot be prepared (a mirror that cannot sync) keeps its scope's
+// runs queued; a launch the cluster refuses stops
 // this pass, and one that fails for its own reason skips that run (launchFailed).
 func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	if e.paused(ctx, cfg) {
@@ -320,7 +330,7 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		}
 	}
 	slices.SortStableFunc(runs, func(a, b *core.Run) int { return startRank(a) - startRank(b) })
-	synced := map[string]bool{}
+	failed := map[string]bool{}
 	for _, r := range runs {
 		if free <= 0 {
 			return
@@ -332,7 +342,7 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		if f, ok := e.launchFails[r.ID]; ok && e.now().Before(f.next) {
 			continue
 		}
-		started, stop := e.start(ctx, cfg, r, synced)
+		started, stop := e.start(ctx, cfg, r, failed)
 		if stop {
 			return
 		}
@@ -346,24 +356,41 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	}
 }
 
-func isBackfill(r *core.Run) bool { return r.Kind != core.KindPR && r.Trigger == agentfile.FirstSight }
+// isBackfill reports whether r is a first-sight run on a kind after its
+// adapter's first (GitHub's issues), which shares half the slots at most.
+func isBackfill(r *core.Run) bool {
+	return kindRank(r.Subject) > 0 && r.Trigger == agentfile.FirstSight
+}
 
-// startRank orders queued runs: PRs before issues, and a first-sight run after
-// the other runs of its kind.
+// startRank orders queued runs: by kind in the order their adapter lists them
+// (GitHub's PRs before issues), and a first-sight run after the other runs of
+// its kind.
 func startRank(r *core.Run) int {
-	rank := 0
-	if r.Kind != core.KindPR {
-		rank += 2
-	}
+	rank := 2 * kindRank(r.Subject)
 	if r.Trigger == agentfile.FirstSight {
 		rank++
 	}
 	return rank
 }
 
+// kindRank is key's kind's place in its adapter's Info.Kinds, where an adapter
+// lists first the kind whose runs go first.
+func kindRank(key core.SubjectKey) int {
+	info, ok := adapter.Lookup(adapter.ForConnection(key.Origin))
+	if !ok {
+		return 0
+	}
+	for i, k := range info.Kinds {
+		if k.Kind == key.Kind {
+			return i
+		}
+	}
+	return len(info.Kinds)
+}
+
 // start launches one queued run. It reports whether the run started, and whether
 // the pass should stop (the API refused a launch).
-func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, synced map[string]bool) (started, stop bool) {
+func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, failed map[string]bool) (started, stop bool) {
 	key := r.Subject
 	p := e.setFor(r)
 	var a *agentfile.Agent
@@ -385,14 +412,18 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	}
 	// The run pins the set it starts from, and works on the newest head.
 	r.AgentsConfigMap = p.name
-	r.HeadSHA = snap.Head()
+	r.Version = snap.Version()
+	var patch adapter.PodPatch
 	if a.Checkout != core.CheckoutNone {
-		ok, tried := synced[key.Repo]
-		if !tried {
-			ok = e.syncMirror(ctx, key)
-			synced[key.Repo] = ok
+		// A scope (a GitHub repo) whose workspace failed once this pass is not
+		// tried again until the next.
+		scope := key.Origin + "/" + snap.Scope()
+		if failed[scope] {
+			return false, false
 		}
-		if !ok {
+		var ok bool
+		if patch, ok = e.prepare(ctx, cfg, a, r); !ok {
+			failed[scope] = true
 			return false, false
 		}
 	}
@@ -405,7 +436,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 		e.d.Log.Error("writing a run context", "run", r.ID, "err", err)
 		return false, false
 	}
-	r.Status, r.StartedAt, r.TokenHash = core.RunRunning, e.now(), proxy.HashToken(token)
+	r.Status, r.StartedAt, r.TokenHash = core.RunRunning, e.now(), core.HashToken(token)
 	// Recorded before the launch, so api-proxy knows the token when the pod calls.
 	if err := e.d.Store.UpdateRun(ctx, r); err != nil {
 		e.d.Log.Error("starting a run", "run", r.ID, "err", err)
@@ -414,13 +445,13 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	spec := core.LaunchSpec{
 		Run: *r, Runtime: a.Runtime, Image: cfg.Images[imageKey(a)], Model: cfg.ModelFor(a.Name, a.Model),
 		Script: a.Run, Checkout: a.Checkout, Sandbox: a.UsesSandbox(), Token: token,
-		Timeout: time.Duration(cfg.Limits.AgentTimeout),
+		Env: patch.Env, Mounts: patch.Mounts, Timeout: time.Duration(cfg.Limits.AgentTimeout),
 	}
 	if err := e.d.Launcher.Launch(ctx, spec); err != nil {
 		return false, e.launchFailed(ctx, r, err)
 	}
 	delete(e.launchFails, r.ID)
-	e.d.Log.Info("started", "run", r.ID, "agent", r.Agent, "subject", key, "head", short(r.HeadSHA))
+	e.d.Log.Info("started", "run", r.ID, "agent", r.Agent, "subject", key, "head", short(r.Version))
 	return true, false
 }
 
@@ -486,15 +517,38 @@ func imageKey(a *agentfile.Agent) string {
 	return "agent"
 }
 
-func (e *Engine) syncMirror(ctx context.Context, key core.SubjectKey) bool {
-	if e.d.SyncMirror == nil {
-		return true
+// prepare is the pod patch of a run that checks out code, from the Workspace of
+// its subject's connection, and whether there is one.
+func (e *Engine) prepare(ctx context.Context, cfg *config.Config, a *agentfile.Agent, r *core.Run) (adapter.PodPatch, bool) {
+	key := r.Subject
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
+	if err != nil {
+		e.alert(ctx, "config", fmt.Sprintf("Preparing %s run %d on %s: %v", r.Agent, r.ID, key, err), &key)
+		return adapter.PodPatch{}, false
 	}
-	if err := e.d.SyncMirror(ctx, key.Repo); err != nil {
-		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", key.Repo, err), nil)
-		return false
+	ws, ok := h.(adapter.Workspace)
+	if !ok {
+		e.alert(ctx, "config", fmt.Sprintf("%s checks out code, but connection %s has no workspace; run %d waits", r.Agent, key.Origin, r.ID), &key)
+		return adapter.PodPatch{}, false
 	}
-	return true
+	patch, err := ws.Prepare(ctx, adapterRun(cfg, a, r))
+	if err != nil {
+		e.adapterAlerts(ctx, key.Origin, nil, err)
+		return adapter.PodPatch{}, false
+	}
+	return patch, true
+}
+
+// runVars are the prompt values snap's source gives a run on it, if any.
+func (e *Engine) runVars(ctx context.Context, snap core.Snapshot) map[string]string {
+	h, err := e.d.Sources.Handle(ctx, snap.Key().Origin)
+	if err != nil {
+		return nil
+	}
+	if rv, ok := h.(adapter.RunVars); ok {
+		return rv.RunVars(snap)
+	}
+	return nil
 }
 
 // cancel ends a queued run that can no longer start.
@@ -514,12 +568,12 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 		return err
 	}
 	rc := core.RunContext{
-		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Kind, Trigger: r.Trigger, HeadSHA: r.HeadSHA,
-		Grant: RenderGrant(cfg, a.Name), Posting: string(cfg.PostingMode(author(snap))),
-		Config: cfg.JSONValues(), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
+		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Subject.Kind, Trigger: r.Trigger, Version: r.Version, URL: snap.URL(),
+		Grant: RenderGrant(cfg, a.Name, r.Subject.Origin), Vars: e.runVars(ctx, snap),
+		Config: cfg.JSONValues(r.Subject.Origin), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
 	}
 	if st != nil {
-		rc.LastHead = st.LastHead
+		rc.LastVersion = st.LastVersion
 	}
 	if rc.Earlier, err = e.earlier(ctx, r); err != nil {
 		return err
@@ -559,7 +613,7 @@ func (e *Engine) earlier(ctx context.Context, r *core.Run) ([]core.AuditEntry, e
 		return nil, err
 	}
 	for _, prev := range runs {
-		if prev.ID >= r.ID || prev.HeadSHA != r.HeadSHA {
+		if prev.ID >= r.ID || prev.Version != r.Version {
 			continue
 		}
 		if prev.Status != core.RunFailed {

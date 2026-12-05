@@ -24,7 +24,7 @@ func TestRetries(t *testing.T) {
 			h.clock.Advance(2 * time.Minute)
 			h.e.Step(h.ctx) // queued and started
 			r := h.running(1)
-			if r.Trigger != "first_sight" || r.HeadSHA != shaA {
+			if r.Trigger != "first_sight" || r.Version != shaA {
 				t.Errorf("retry = %+v", r)
 			}
 			h.finish(1, "", "")

@@ -13,20 +13,37 @@ import (
 
 // Names in base/ that config.yaml must agree with.
 const (
-	pvcName         = "jingles-engine-data"
-	configMapName   = "jingles-config"
-	agentsName      = "jingles-agents"
-	agentsLabel     = "jingles.io/agents"
-	agentSA         = "jingles-agent"
-	slackWebhookEnv = "SLACK_WEBHOOK_URL"
+	pvcName       = "jingles-engine-data"
+	configMapName = "jingles-config"
+	agentsName    = "jingles-agents"
+	agentsLabel   = "jingles.io/agents"
+	agentSA       = "jingles-agent"
+)
+
+// The alerts connection ALERT_SINK makes: a Slack webhook (the role alerts) or
+// a GitHub connection whose only token comments on ALERT_ISSUE.
+const (
+	alertsSlackConn    = "slack-alerts"
+	alertsSlackSecret  = "jingles-slack-alerts"
+	alertsWebhook      = "alerts"
+	alertsGitHubConn   = "github-alerts"
+	alertsGitHubSecret = "jingles-github-alerts"
+)
+
+// The digest's connection (grants/digest.yaml), whose Secret is
+// SLACK_DIGEST_WEBHOOK_URL. Without it the grant and the connection are dropped:
+// the controller does not start until every connection's Secret exists.
+const (
+	digestAgent  = "daily-digest"
+	digestConn   = "slack-digest"
+	digestSecret = "jingles-slack-digest"
 )
 
 // source names a file for duplicate key errors.
 const envSource = "jingles.env"
 
 // assembler builds config.yaml as one YAML mapping, remembering where each key
-// (and each key one level down) came from, so a key two files set is reported
-// with both.
+// came from, so a key two files set is reported with both.
 type assembler struct {
 	root *yaml.Node
 	from map[string]string
@@ -36,8 +53,21 @@ func newAssembler() *assembler {
 	return &assembler{root: &yaml.Node{Kind: yaml.MappingNode}, from: map[string]string{}}
 }
 
-// merge adds a file's top-level sections. Sections both have are merged one level
-// down; any key set twice is an error.
+// leafDepth is how deep files' mappings merge before a key is whole: a setting
+// (review.approve), an agent's grant on one connection (agents.pr-reviewer.github),
+// or one connection's action or scope (connections.github.actions.pr.read). Two
+// files setting the same whole key is an error.
+func leafDepth(top string) int {
+	switch top {
+	case "connections":
+		return 4
+	case "agents":
+		return 3
+	}
+	return 2
+}
+
+// merge adds a file's sections, merging mappings both have down to leafDepth.
 func (a *assembler) merge(src string, b []byte) error {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
@@ -51,37 +81,58 @@ func (a *assembler) merge(src string, b []byte) error {
 		return fmt.Errorf("%s: want a mapping at the top", src)
 	}
 	stripComments(m)
+	return a.mergeInto(a.root, m, "", 1, 0, src)
+}
+
+func (a *assembler) mergeInto(dst, m *yaml.Node, prefix string, depth, leaf int, src string) error {
 	for i := 0; i < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
-		cur := lookup(a.root, k.Value)
+		path, l := prefix+k.Value, leaf
+		if depth == 1 {
+			l = leafDepth(k.Value)
+		}
+		cur := lookup(dst, k.Value)
 		if cur == nil {
-			a.root.Content = append(a.root.Content, k, v)
-			a.from[k.Value] = src
-			if v.Kind == yaml.MappingNode {
-				for j := 0; j < len(v.Content); j += 2 {
-					a.from[k.Value+"."+v.Content[j].Value] = src
-				}
-			}
+			dst.Content = append(dst.Content, k, v)
+			a.mark(path, v, depth, l, src)
 			continue
 		}
-		if cur.Kind != yaml.MappingNode || v.Kind != yaml.MappingNode {
-			return fmt.Errorf("%s is set in both %s and %s", k.Value, a.from[k.Value], src)
+		if depth >= l || cur.Kind != yaml.MappingNode || v.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s is set in both %s and %s", path, a.source(path), src)
 		}
-		for j := 0; j < len(v.Content); j += 2 {
-			ck, cv := v.Content[j], v.Content[j+1]
-			path := k.Value + "." + ck.Value
-			if lookup(cur, ck.Value) != nil {
-				return fmt.Errorf("%s is set in both %s and %s", path, a.from[path], src)
-			}
-			cur.Content = append(cur.Content, ck, cv)
-			a.from[path] = src
+		if err := a.mergeInto(cur, v, path+".", depth+1, l, src); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// set puts a value from jingles.env at a path one or two keys deep, replacing a
-// settings default there.
+// mark records src as the source of path and of its keys down to the leaves.
+func (a *assembler) mark(path string, v *yaml.Node, depth, leaf int, src string) {
+	a.from[path] = src
+	if depth < leaf && v.Kind == yaml.MappingNode {
+		for j := 0; j < len(v.Content); j += 2 {
+			a.mark(path+"."+v.Content[j].Value, v.Content[j+1], depth+1, leaf, src)
+		}
+	}
+}
+
+// source is the file that set path, or the nearest key above it.
+func (a *assembler) source(path string) string {
+	for p := path; ; {
+		if s, ok := a.from[p]; ok {
+			return s
+		}
+		i := strings.LastIndex(p, ".")
+		if i < 0 {
+			return "?"
+		}
+		p = p[:i]
+	}
+}
+
+// set puts a value from jingles.env at a dotted path, creating the mappings above
+// it and replacing a settings default there.
 func (a *assembler) set(path string, value any) error {
 	var n yaml.Node
 	if err := n.Encode(value); err != nil {
@@ -89,11 +140,13 @@ func (a *assembler) set(path string, value any) error {
 	}
 	keys := strings.Split(path, ".")
 	parent := a.root
-	if len(keys) == 2 {
-		if parent = lookup(a.root, keys[0]); parent == nil {
-			parent = &yaml.Node{Kind: yaml.MappingNode}
-			a.root.Content = append(a.root.Content, scalar(keys[0]), parent)
+	for _, k := range keys[:len(keys)-1] {
+		next := lookup(parent, k)
+		if next == nil {
+			next = &yaml.Node{Kind: yaml.MappingNode}
+			parent.Content = append(parent.Content, scalar(k), next)
 		}
+		parent = next
 	}
 	key := keys[len(keys)-1]
 	if old := lookup(parent, key); old != nil {
@@ -103,6 +156,28 @@ func (a *assembler) set(path string, value any) error {
 	}
 	a.from[path] = envSource
 	return nil
+}
+
+// hasGrant reports whether some grants file grants agent.
+func (a *assembler) hasGrant(agent string) bool {
+	grants := lookup(a.root, "agents")
+	for j := 0; grants != nil && j+1 < len(grants.Content); j += 2 {
+		if grants.Content[j].Value == agent {
+			return true
+		}
+	}
+	return false
+}
+
+// dropConnection removes connection name, if a file defined it.
+func (a *assembler) dropConnection(name string) {
+	conns := lookup(a.root, "connections")
+	for j := 0; conns != nil && j+1 < len(conns.Content); j += 2 {
+		if conns.Content[j].Value == name {
+			conns.Content = slices.Delete(conns.Content, j, j+2)
+			return
+		}
+	}
 }
 
 // drop removes agents' grants, so they stay disabled.
@@ -171,18 +246,26 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		{"owner", v.get("GITHUB_USER")},
 		{"namespace", v.namespace},
 		{"timezone", v.get("TIMEZONE")},
-		{"repos", v.repos},
+		{"connections.github.repos", v.repos},
+		{"connections.github.settings.posting.default", v.posting},
 		{"llm.base_url", v.get("LITELLM_BASE_URL")},
-		{"posting.my_prs", v.posting},
-		{"posting.others_prs", v.posting},
 		{"ci_approver.mode", v.ciApproverMode},
 		{"issues.backfill", v.issuesBackfill},
-		{"alerts.sink", v.alertSink},
 		{"images.agent", v.get("IMAGE")},
 		{"images.sandbox", v.get("IMAGE")},
 	}
-	if v.alertSink == "github" {
-		sets = append(sets, setting{"alerts.github_issue", v.get("ALERT_ISSUE")})
+	switch v.alertSink {
+	case "slack":
+		sets = append(sets,
+			setting{"connections." + alertsSlackConn, map[string]any{
+				"adapter": "slack", "secrets": map[string]string{alertsWebhook: alertsSlackSecret}}},
+			setting{"alerts.connection", alertsSlackConn}, setting{"alerts.webhook", alertsWebhook})
+	case "github":
+		repo, _, _ := strings.Cut(v.get("ALERT_ISSUE"), "#")
+		sets = append(sets,
+			setting{"connections." + alertsGitHubConn, map[string]any{
+				"adapter": "github", "secrets": map[string]string{"write": alertsGitHubSecret}, "repos": []string{repo}}},
+			setting{"alerts.connection", alertsGitHubConn}, setting{"alerts.issue", v.get("ALERT_ISSUE")})
 	}
 	for _, s := range sets {
 		if err := a.set(s.path, s.value); err != nil {
@@ -199,7 +282,14 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 			return nil, nil, err
 		}
 	}
-	if err := a.drop(v.disabled); err != nil {
+	drop := v.disabled
+	if !v.slackDigest && a.hasGrant(digestAgent) {
+		if !slices.Contains(drop, digestAgent) {
+			drop = append(slices.Clone(drop), digestAgent)
+		}
+		a.dropConnection(digestConn)
+	}
+	if err := a.drop(drop); err != nil {
 		return nil, nil, err
 	}
 	// The alias applies to every model config names, so it goes in last.
@@ -255,7 +345,6 @@ func checkWiring(cfg *config.Config) error {
 		{"cluster.health_port", c.HealthPort, 8080},
 		{"cluster.sandbox_api_port", c.SandboxAPIPort, 8081},
 		{"cluster.api_proxy_port", c.APIProxyPort, 8082},
-		{"alerts.slack_webhook_env", cfg.Alerts.SlackWebhookEnv, slackWebhookEnv},
 	} {
 		if w.got != w.want {
 			return fmt.Errorf("%s is %v, but base/ is wired for %v", w.key, w.got, w.want)

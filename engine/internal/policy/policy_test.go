@@ -170,21 +170,21 @@ func TestCompileErrors(t *testing.T) {
 		vars []string
 		src  string
 	}{
-		{WatchVars, "old.head !="},                 // syntax
+		{WatchVars, "old.version !="},              // syntax
 		{WatchVars, "request.body.event == 1"},     // request is not a watch variable
 		{SubjectVars, "held_for > duration('1m')"}, // nor held_for a subject one
 		{WatchVars, "held_for > 5"},                // type error
 		{WatchVars, "last_end > 5"},                // last_end is a string
 		{WatchVars, "now > 5"},                     // and now a timestamp
 		{RequestVars, "last_end == 'READY'"},       // neither is a request variable
-		{WatchVars, "new.head"},                    // fine as an expression, not a predicate? dyn: allowed
+		{WatchVars, "new.version"},                 // fine as an expression, not a predicate? dyn: allowed
 		{WatchVars, "'x'"},                         // a string is not a bool
 		{WatchVars, ""},
 		{WatchVars, "unknown_fn(new)"},
 	}
 	for _, tt := range tests {
 		_, err := MustEnv(tt.vars...).CompileBool(tt.src)
-		if tt.src == "new.head" {
+		if tt.src == "new.version" {
 			if err != nil {
 				t.Errorf("%q: dyn result should compile, got %v", tt.src, err)
 			}
@@ -217,18 +217,18 @@ func TestBoolRefusesOnErrors(t *testing.T) {
 }
 
 func TestWatchTypes(t *testing.T) {
-	old := map[string]any{"head": "a", "last_requested_at": time.Unix(100, 0).UTC()}
-	nu := map[string]any{"head": "a", "last_requested_at": time.Unix(200, 0).UTC(), "ci": map[string]any{"state": "none"}}
-	in := map[string]any{"old": old, "new": nu, "held_for": 6 * time.Minute, "last_head": "b", "me": "jgchn",
+	old := map[string]any{"version": "a", "last_requested_at": time.Unix(100, 0).UTC()}
+	nu := map[string]any{"version": "a", "last_requested_at": time.Unix(200, 0).UTC(), "ci": map[string]any{"state": "none"}}
+	in := map[string]any{"old": old, "new": nu, "held_for": 6 * time.Minute, "last_version": "b", "me": "jgchn",
 		"last_end": "READY", "now": time.Unix(400, 0).UTC()}
 	for src, want := range map[string]bool{
 		"new.last_requested_at > old.last_requested_at":        true,
 		`new.ci.state == "none" && held_for >= duration("5m")`: true,
-		"new.head != last_head":                                true,
+		"new.version != last_version":                          true,
 		`last_end in ["READY", "REJECT"]`:                      true,
 		`now - new.last_requested_at >= duration("200s")`:      true,
 		`now - new.last_requested_at > duration("200s")`:       false,
-		"old.head != new.head":                                 false,
+		"old.version != new.version":                           false,
 		`"Ab".lowerAscii() == "ab"`:                            true,
 		`'Nit: rename'.matches('(?i)^\\s*\\**\\s*nit\\b')`:     true,
 	} {

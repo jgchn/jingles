@@ -1,17 +1,14 @@
 .venv/
 __pycache__/
 *.py[cod]
-*.egg-info/
-build/
-dist/
 .pytest_cache/
 .ruff_cache/
 *.db
 *.db-wal
 *.db-shm
-config.yaml
 .env
-deploy/jingles.env
-deploy/generated/
 engine/deploy/jingles.env
 engine/deploy/generated/
+# go build output of the engine's cmds and deploy/configure, run from engine/
+/engine/configure
+/engine/jingles-*

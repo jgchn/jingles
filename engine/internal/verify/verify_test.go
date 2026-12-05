@@ -12,6 +12,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -19,7 +20,10 @@ func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
 llm: { base_url: http://litellm }
 images: { agent: agent-img, sandbox: sandbox-img }
 `))
@@ -29,7 +33,7 @@ images: { agent: agent-img, sandbox: sandbox-img }
 	return cfg
 }
 
-var run = &core.Run{ID: 7, Agent: "pr-fixer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: "inference-sim/inference-sim", Number: 3}}
+var run = &core.Run{ID: 7, Agent: "pr-fixer", Subject: github.Key("github", core.KindPR, "inference-sim/inference-sim", 3)}
 
 func TestBuildJobIsLockedDown(t *testing.T) {
 	job, err := BuildJob(testConfig(t), run, config.Verify{Script: `git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"`},

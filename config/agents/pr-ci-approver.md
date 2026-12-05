@@ -5,29 +5,29 @@ description: "Lets outside contributors' held CI run: hard rules in code first, 
 runtime: script
 run: ci_approver.py
 checkout: read                      # the head's diff and files on the read-only mirror
-watch:
-  subject: pr
+source:
+  connection: github
+  kind: pr
   every: 1m
 triggers:
   # A head whose pull_request runs wait for a maintainer, newly or after a push.
   held: >
     new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
-    (old.ci.state != "awaiting_approval" || new.head != old.head || old.draft || old.state != "open")
+    (old.ci.state != "awaiting_approval" || new.version != old.version || old.draft || old.state != "open")
   # My decision on this head was left to me, and its runs left the hold: I approved
-  # them on GitHub, which the script records for the author's later PRs. last_end is
-  # "" on a head jingles-import seeded from Python's decision, which had no run here.
+  # them on GitHub, which the script records for the author's later PRs.
   released: >
     old.ci.state == "awaiting_approval" && new.ci.state != "awaiting_approval" &&
-    new.head == old.head && new.head == last_head &&
-    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED", ""]
+    new.version == old.version && new.version == last_version &&
+    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED"]
 first_sight: >
   new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
-  new.head != last_head
+  new.version != last_version
 # In auto mode an approval is a write, which api-proxy refuses in manual posting mode,
 # so a held head waits for auto. Suggest mode writes nothing and never waits.
 hold:
   for: [held, first_sight]
-  until: config.ci_approver.mode != "auto" || config.posting.others_prs == "auto"
+  until: config.ci_approver.mode != "auto" || (config.posting.default == "auto" || config.posting.auto_authors.exists(l, l.lowerAscii() == new.author.lowerAscii()))
 result_line: CI_APPROVER
 ends:
   APPROVED: {}

@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func freePort(t *testing.T) int {
@@ -35,7 +36,10 @@ func setup(t *testing.T, health int) options {
 	dir := t.TempDir()
 	cfg := fmt.Sprintf(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
 cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: %d }
@@ -99,11 +103,11 @@ func TestExitsWithAnErrorWhenAServerCannotRun(t *testing.T) {
 }
 
 func TestIssueBranch(t *testing.T) {
-	issue := &core.Run{Kind: core.KindIssue, Subject: core.SubjectKey{Repo: "o/r", Number: 12}}
+	issue := &core.Run{Subject: github.Key("github", core.KindIssue, "o/r", 12)}
 	if re := issueBranch(issue); re == nil || !re.MatchString("jingles/issue-12") || re.MatchString("jingles/issue-123") {
 		t.Errorf("issue pattern = %v", re)
 	}
-	if re := issueBranch(&core.Run{Kind: core.KindPR}); re != nil {
+	if re := issueBranch(&core.Run{Subject: github.Key("github", core.KindPR, "o/r", 12)}); re != nil {
 		t.Errorf("a PR may create a branch: %v", re)
 	}
 }

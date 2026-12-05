@@ -17,9 +17,13 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -41,11 +45,13 @@ var (
 // cluster is the least of config.yaml besides the shipped grants files.
 const cluster = `
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings: { posting: { default: auto }, review: { approve: true, ignore_checks: [codecov/patch] } }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
-posting: { my_prs: auto, others_prs: auto }
-review: { approve: true, ignore_checks: [codecov/patch] }
 issues: { repos: { inference-sim/inference-sim: { skip_labels: [wontfix] } } }
 `
 
@@ -192,20 +198,20 @@ func (f *fakeGitHub) node(id, typ string, number int) {
 
 type fakeSnapshots struct {
 	snap core.Snapshot
-	ci   core.CI
+	ci   github.CI
 }
 
 func (f *fakeSnapshots) Subject(context.Context, core.SubjectKind, core.SubjectKey) (core.Snapshot, error) {
 	return f.snap, nil
 }
 
-func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (core.CI, error) {
+func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (github.CI, error) {
 	return f.ci, nil
 }
 
-type fakeReviews struct{ got []proxy.Delivery }
+type fakeReviews struct{ got []ghapi.Delivery }
 
-func (f *fakeReviews) Deliver(_ context.Context, d proxy.Delivery) (*core.Response, error) {
+func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*core.Response, error) {
 	f.got = append(f.got, d)
 	return jsonResp(200, map[string]any{"id": 900, "html_url": "https://github.com/" + repo + "/pull/42#review-900"}), nil
 }
@@ -242,19 +248,29 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	h := &harness{
 		t: t, cfg: shippedConfig(t, edit...), st: st,
 		gh:      &fakeGitHub{rest: map[string]*core.Response{}, nodes: map[string]*core.Response{}},
-		snaps:   &fakeSnapshots{ci: core.CI{State: core.CISuccess}},
+		snaps:   &fakeSnapshots{ci: github.CI{State: github.CISuccess}},
 		reviews: &fakeReviews{}, pusher: &fakePusher{},
 	}
 	h.pr("alice")
-	h.p = proxy.New(proxy.Deps{
-		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		Config:    func() *config.Config { return h.cfg },
-		AgentSets: func(string) (*agentfile.Set, error) { return set, nil },
-		Clock:     core.NewFakeClock(t0),
+	cfg := func() *config.Config { return h.cfg }
+	agentSets := func(string) (*agentfile.Set, error) { return set, nil }
+	clock := core.NewFakeClock(t0)
+	api := ghapi.New(ghapi.Deps{
+		Conn: "github", Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+		Config: cfg, AgentSets: agentSets, Clock: clock,
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no network in tests")
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	h.p = proxy.New(proxy.Deps{
+		Store: st, Config: cfg, AgentSets: agentSets, Clock: clock,
+		API: func(_ context.Context, conn string) (adapter.API, error) {
+			if conn != "github" {
+				return nil, fmt.Errorf("no connection %s", conn)
+			}
+			return api, nil
+		},
 	})
 	return h
 }
@@ -264,15 +280,15 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // pr makes the subject PR #42 by author at head.
-func (h *harness) pr(author string) *core.PR {
-	p := &core.PR{Repo: repo, Number: prNum, NodeID: "PR_42", Author: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
+func (h *harness) pr(author string) *github.PR {
+	p := &github.PR{Origin: "github", Repo: repo, Number: prNum, NodeID: "PR_42", Author: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
 	h.snaps.snap = p
 	return p
 }
 
 // issue makes the subject issue #7 by author.
-func (h *harness) issue(author string, assignees ...string) *core.Issue {
-	is := &core.Issue{Repo: repo, Number: isNum, NodeID: "I_7", Author: author, State: "open", Assignees: assignees}
+func (h *harness) issue(author string, assignees ...string) *github.Issue {
+	is := &github.Issue{Origin: "github", Repo: repo, Number: isNum, NodeID: "I_7", Author: author, State: "open", Assignees: assignees}
 	h.snaps.snap = is
 	return is
 }
@@ -283,7 +299,7 @@ func (h *harness) run(agent string) (string, *core.Run) {
 	s := h.snaps.snap
 	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
 	r := &core.Run{
-		Agent: agent, Kind: s.Kind(), Subject: s.Key(), Trigger: "test", HeadSHA: s.Head(),
+		Agent: agent, Subject: s.Key(), Trigger: "test", Version: s.Version(),
 		Status: core.RunRunning, AgentsConfigMap: "jingles-agents-test", TokenHash: proxy.HashToken(token), CreatedAt: t0,
 	}
 	if err := h.st.CreateRun(context.Background(), r); err != nil {
@@ -313,8 +329,8 @@ func (h *harness) do(token, method, path string, body any) result {
 	} else {
 		rd = bytes.NewReader(nil)
 	}
-	url := core.ProxyGitHubPrefix + path
-	if path == core.ProxyGraphQLPath || path == core.ProxyPushPath {
+	url := "/github" + path
+	if path == "/github/graphql" || path == "/github"+core.PushPath {
 		url = path
 	}
 	req := httptest.NewRequest(method, url, rd)
@@ -326,7 +342,7 @@ func (h *harness) do(token, method, path string, body any) result {
 
 func (h *harness) gql(token, query string, vars map[string]any) result {
 	h.t.Helper()
-	return h.do(token, http.MethodPost, core.ProxyGraphQLPath, map[string]any{"query": query, "variables": vars})
+	return h.do(token, http.MethodPost, "/github/graphql", map[string]any{"query": query, "variables": vars})
 }
 
 // last is the run's newest audit entry.

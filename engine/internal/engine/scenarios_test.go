@@ -17,11 +17,11 @@ import (
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
-var codecovRed = core.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
+var codecovRed = github.CheckRun{Name: "codecov/patch", Status: "completed", Conclusion: "failure"}
 
 func managed(posting string) func(*string, map[string]string) {
 	return func(cfg *string, _ map[string]string) {
-		*cfg = strings.Replace(*cfg, "posting: { my_prs: auto, others_prs: auto }", "posting: "+posting, 1)
+		*cfg = strings.Replace(*cfg, "posting: { default: auto }", "posting: "+posting, 1)
 	}
 }
 
@@ -46,7 +46,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(pending)))
 				h.step()
 				h.wantRuns(1)
-				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaA || st.HoldTrigger != "first_sight" {
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldVersion != shaA || st.HoldTrigger != "first_sight" {
 					t.Errorf("hold = %+v", st)
 				}
 				h.gh.quietly(pr(1, checks(green))) // CI finishing does not move updated_at
@@ -70,8 +70,8 @@ func TestScenarios(t *testing.T) {
 				h.wantRuns(1)
 				h.gh.set(pr(1, head(shaB), checks(pending)))
 				h.at(2 * time.Hour)
-				if st := h.agentSubject("pr-reviewer", 1); !st.HoldSince.Equal(t0.Add(2*time.Hour)) || st.HoldHead != shaB {
-					t.Errorf("hold after a push = %v on %s", st.HoldSince, st.HoldHead)
+				if st := h.agentSubject("pr-reviewer", 1); !st.HoldSince.Equal(t0.Add(2*time.Hour)) || st.HoldVersion != shaB {
+					t.Errorf("hold after a push = %v on %s", st.HoldSince, st.HoldVersion)
 				}
 				h.gh.quietly(pr(1, head(shaB), checks(green)))
 				h.step()
@@ -138,7 +138,7 @@ func TestScenarios(t *testing.T) {
 		{
 			// acknowledge_held is auto mode only
 			name:  "manual mode skips acks",
-			edits: []func(*string, map[string]string){managed("{ my_prs: manual, others_prs: manual }")},
+			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
 				ptal := t0.Add(9 * time.Minute)
 				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &core.Response{Status: 200,
@@ -180,7 +180,7 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
-			// The cutover: an empty database, and the head already has a marked review.
+			// A first deploy or a lost store: an empty database, and the head already has a marked review.
 			name: "first sight of a head with a marked review gives a baseline",
 			run: func(t *testing.T, h *harness) {
 				h.gh.marked[1] = []github.Posted{{Kind: github.PostedReview, ID: 3, State: "COMMENTED", CommitID: shaA,
@@ -188,8 +188,8 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(green)))
 				h.step()
 				h.wantRuns(1)
-				if st := h.agentSubject("pr-reviewer", 1); st.LastHead != shaA {
-					t.Errorf("last_head = %q", st.LastHead)
+				if st := h.agentSubject("pr-reviewer", 1); st.LastVersion != shaA {
+					t.Errorf("last_head = %q", st.LastVersion)
 				}
 				h.gh.set(pr(1, head(shaB), checks(green)))
 				h.step()
@@ -212,7 +212,7 @@ func TestScenarios(t *testing.T) {
 				h.wantRuns(2, "reviewer/first_request/running/a")
 				h.finish(2, "CONTINUE", "")
 				// GitHub dropped me from the pending reviewers; requested_ever stays.
-				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *core.PR) { p.RequestedNow = false }))
+				h.gh.set(pr(2, requested(t0.Add(5*time.Minute)), checks(pending), func(p *github.PR) { p.RequestedNow = false }))
 				h.step()
 				h.wantRuns(2, "reviewer/first_request/succeeded/a")
 				// A re-request does not wait for CI.
@@ -269,7 +269,7 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "CONTINUE", "")
 				h.finish(1, "CONTINUE", "", h.pushed(shaB))
 				held := h.agentSubject("pr-reviewer", 1)
-				if held.HoldHead != shaB || held.HoldTrigger != TriggerNext {
+				if held.HoldVersion != shaB || held.HoldTrigger != TriggerNext {
 					t.Errorf("reviewer hold = %+v", held)
 				}
 				h.gh.set(pr(1, mine, head(shaB), checks(pending)))
@@ -300,7 +300,7 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/ci_failed/running/b")
 				h.finish(1, "DONE", "nothing to do")
-				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaB {
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldVersion != shaB {
 					t.Errorf("the held review is gone: %+v", st)
 				}
 				h.gh.quietly(pr(1, mine, head(shaB), checks(green)))
@@ -387,12 +387,12 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(pending)))
 				h.step()
 				h.at(48*time.Hour + 2*time.Minute)
-				if st := h.agentSubject("pr-reviewer", 1); !st.Dormant || st.HoldHead != shaA {
+				if st := h.agentSubject("pr-reviewer", 1); !st.Dormant || st.HoldVersion != shaA {
 					t.Errorf("not dormant, or the hold is gone: %+v", st)
 				}
 				h.gh.set(pr(1, head(shaB), checks(pending)))
 				h.step()
-				if st := h.agentSubject("pr-reviewer", 1); st.Dormant || st.HoldHead != shaB {
+				if st := h.agentSubject("pr-reviewer", 1); st.Dormant || st.HoldVersion != shaB {
 					t.Errorf("a push did not wake it: %+v", st)
 				}
 				h.gh.quietly(pr(1, head(shaB), checks(green)))
@@ -508,8 +508,8 @@ func TestScenarios(t *testing.T) {
 				h.st.PutSubject(h.ctx, pr(1, mine, checks(green)), t0)
 				h.st.PutSubject(h.ctx, pr(3, checks(green)), t0)
 				mk := func(n int, s core.RunStatus) *core.Run {
-					r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key(n), Trigger: "first_sight",
-						HeadSHA: shaA, Status: s, AgentsConfigMap: "agents-1", CreatedAt: t0, StartedAt: t0}
+					r := &core.Run{Agent: "pr-reviewer", Subject: key(n), Trigger: "first_sight",
+						Version: shaA, Status: s, AgentsConfigMap: "agents-1", CreatedAt: t0, StartedAt: t0}
 					if err := h.st.CreateRun(h.ctx, r); err != nil {
 						t.Fatal(err)
 					}
@@ -551,7 +551,7 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.finish(1, "READY", "")
 				// A draft toggle reviews the same head again: no second ping.
-				h.gh.set(pr(1, mine, checks(green), func(p *core.PR) { p.Draft = true }))
+				h.gh.set(pr(1, mine, checks(green), func(p *github.PR) { p.Draft = true }))
 				h.step()
 				h.finish(1, "READY", "")
 				if got := h.pings.kinds(); !slices.Equal(got, []string{"ready"}) {
@@ -637,7 +637,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, head(shaB), checks(pending)))
 				h.step()
 				pushedAt := h.clock.Now()
-				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaB || !st.HoldSince.Equal(pushedAt) {
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldVersion != shaB || !st.HoldSince.Equal(pushedAt) {
 					t.Errorf("hold during the run = %+v", st)
 				}
 				h.finish(1, "CONTINUE", "")
@@ -680,7 +680,7 @@ func TestScenarios(t *testing.T) {
 						t.Errorf("#%d went dormant: %+v", n, st)
 					}
 				}
-				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaA {
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldVersion != shaA {
 					t.Errorf("#1 lost its hold: %+v", st)
 				}
 			},
@@ -728,14 +728,14 @@ func TestScenarios(t *testing.T) {
 					t.Errorf("message = %q", body["message"])
 				}
 				audit, _ := h.st.RunAudit(h.ctx, r.ID)
-				if len(audit) != 1 || audit[0].Action != DismissAction || audit[0].Outcome != core.AuditOK || audit[0].Marker != m.String() {
+				if len(audit) != 1 || audit[0].Action != "pr.review.dismiss" || audit[0].Outcome != core.AuditOK || audit[0].Marker != m.String() {
 					t.Errorf("audit = %+v", audit)
 				}
 			},
 		},
 		{
 			name:  "manual mode dismisses nothing",
-			edits: []func(*string, map[string]string){managed("{ my_prs: manual, others_prs: manual }")},
+			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.marked[1] = []github.Posted{{ID: 77, State: "APPROVED", CommitID: shaA, Marker: policy.Marker{Agent: "pr-reviewer", Run: 1, SHA: shaA}}}
 				h.gh.set(pr(1, head(shaB), checks(green)))
@@ -772,7 +772,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(2, checks(green)))
 				h.step()
 				h.wantRuns(2, "reviewer/first_sight/running/a")
-				if !slices.Contains(h.gh.rechecks, key(1)) || !slices.Contains(h.alerts.kinds(), "github") {
+				if !slices.Contains(h.gh.rechecks, github.RefOf(key(1))) || !slices.Contains(h.alerts.kinds(), "github") {
 					t.Errorf("rechecks %v, alerts %q", h.gh.rechecks, h.alerts.kinds())
 				}
 				delete(h.gh.snapErr, 1)
@@ -787,7 +787,7 @@ func TestScenarios(t *testing.T) {
 				h.gh.setIssue(issue(5))
 				h.step()
 				h.wantRuns(5)
-				if !slices.Contains(h.gh.rechecks, key(5)) {
+				if !slices.Contains(h.gh.rechecks, github.RefOf(key(5))) {
 					t.Errorf("rechecks = %v", h.gh.rechecks)
 				}
 				h.gh.closedErr = nil
@@ -807,8 +807,8 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "DONE", "")
 				h.gh.set(pr(1, mine, checks(green), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "CONFLICTING" {
-					t.Errorf("mergeable = %q, want the last known value", s.(*core.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "CONFLICTING" {
+					t.Errorf("mergeable = %q, want the last known value", s.(*github.PR).Mergeable)
 				}
 				h.gh.set(pr(1, mine, checks(green), mergeable("CONFLICTING")))
 				h.step()
@@ -816,8 +816,8 @@ func TestScenarios(t *testing.T) {
 				// A new head starts unknown.
 				h.gh.set(pr(1, mine, head(shaB), checks(pending), mergeable("UNKNOWN")))
 				h.step()
-				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*core.PR).Mergeable != "UNKNOWN" {
-					t.Errorf("mergeable on a new head = %q", s.(*core.PR).Mergeable)
+				if s, _ := h.st.GetSubject(h.ctx, key(1)); s.(*github.PR).Mergeable != "UNKNOWN" {
+					t.Errorf("mergeable on a new head = %q", s.(*github.PR).Mergeable)
 				}
 			},
 		},
@@ -878,7 +878,7 @@ func TestScenarios(t *testing.T) {
 					t.Fatal(err)
 				}
 				json.Unmarshal(b, &rc)
-				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.HeadSHA != shaA || rc.Posting != "auto" ||
+				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.Version != shaA || rc.Vars["posting"] != "auto" ||
 					!strings.Contains(rc.Grant, "pr.review (at most 1 per run)") || len(rc.Earlier) != 1 || rc.Earlier[0].RunID != first.ID {
 					t.Errorf("run context = %+v", rc)
 				}
@@ -888,7 +888,7 @@ func TestScenarios(t *testing.T) {
 				b, _ = os.ReadFile(filepath.Join(k8s.RunDir(h.dataDir, h.running(1).ID), core.RunContextFile))
 				rc = core.RunContext{}
 				json.Unmarshal(b, &rc)
-				if rc.LastHead != shaA || len(rc.Earlier) != 0 {
+				if rc.LastVersion != shaA || len(rc.Earlier) != 0 {
 					t.Errorf("third run context = %+v", rc)
 				}
 			},
@@ -918,4 +918,34 @@ func commentsJSON(t *testing.T, cs ...ghComment) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// Two connections of the GitHub adapter are both watched, each on its own repos,
+// and the same PR number on each is two subjects, each seen only by the agents
+// on its connection.
+func TestTwoGitHubConnections(t *testing.T) {
+	const other = "jgchn/jingles"
+	h := newHarness(t, func(cfg *string, files map[string]string) {
+		*cfg = strings.Replace(*cfg, "llm:", `  github-jgchn:
+    adapter: github
+    repos: [`+other+`]
+agents:
+  jgchn-reviewer:
+    github-jgchn: { read: [] }
+llm:`, 1)
+		md := strings.Replace(reviewerMD, "name: pr-reviewer", "name: jgchn-reviewer", 1)
+		files["jgchn-reviewer.md"] = strings.Replace(md, "connection: github\n", "connection: github-jgchn\n", 1)
+	})
+	h.fakes["github-jgchn"] = newFakeGitHub()
+	h.gh.set(pr(1, checks(green)))
+	theirs := pr(1, checks(green), head(shaB))
+	theirs.Origin, theirs.Repo = "github-jgchn", other
+	h.fakes["github-jgchn"].set(theirs)
+	h.step()
+
+	h.wantRuns(1, "reviewer/first_sight/running/a")
+	runs, err := h.st.SubjectRuns(h.ctx, github.Key("github-jgchn", core.KindPR, other, 1), "", 10)
+	if err != nil || len(runs) != 1 || runs[0].Agent != "jgchn-reviewer" || runs[0].Version != shaB {
+		t.Fatalf("runs on the github-jgchn PR = %v, %v", runs, err)
+	}
 }

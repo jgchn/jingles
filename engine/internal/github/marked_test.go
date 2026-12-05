@@ -153,7 +153,7 @@ func TestHeldRuns(t *testing.T) {
 	}}}
 	c := newClient(t, newFake(t, routes))
 	got, err := c.HeldRuns(context.Background(), repo, headSHA)
-	if err != nil || len(got) != 1 || got[0] != (core.HeldRun{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}) {
+	if err != nil || len(got) != 1 || got[0] != (HeldRun{ID: 30, Name: "CI", Path: ".github/workflows/ci.yml"}) {
 		t.Errorf("HeldRuns = %+v, %v", got, err)
 	}
 

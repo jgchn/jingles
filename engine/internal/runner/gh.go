@@ -17,14 +17,15 @@ import (
 )
 
 // jingles-gh: GitHub's REST and GraphQL APIs through api-proxy, which decides per
-// call what the run's grant allows and answers a refusal with its reason.
+// call what the run's grant allows and answers a refusal with its reason. Calls go
+// to the run's own connection unless --connection names another.
 //
-//	jingles-gh api METHOD PATH [--input FILE|-]
-//	jingles-gh graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...
+//	jingles-gh [--connection NAME] api METHOD PATH [--input FILE|-]
+//	jingles-gh [--connection NAME] graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...
 
 // GhUsage is printed on any argument jingles-gh does not accept.
-const GhUsage = `usage: jingles-gh api METHOD /repos/OWNER/REPO/... [--input FILE|-]
-       jingles-gh graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...`
+const GhUsage = `usage: jingles-gh [--connection NAME] api METHOD /repos/OWNER/REPO/... [--input FILE|-]
+       jingles-gh [--connection NAME] graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...`
 
 var (
 	ghMethods  = []string{"GET", "POST", "PATCH", "PUT", "DELETE"}
@@ -33,9 +34,13 @@ var (
 	errGhUsage = errors.New("bad arguments")
 )
 
-// GhRequest is one parsed jingles-gh call: the method and path under api-proxy,
-// and the body.
+// ghGraphQLPath is GraphQL's path under a GitHub connection.
+const ghGraphQLPath = "/graphql"
+
+// GhRequest is one parsed jingles-gh call: the connection ("" for the run's own),
+// the method and path under it, and the body.
 type GhRequest struct {
+	Conn   string
 	Method string
 	Path   string
 	Body   []byte
@@ -43,16 +48,51 @@ type GhRequest struct {
 
 // ParseGhArgs parses jingles-gh's arguments. stdin is read for --input -.
 func ParseGhArgs(args []string, stdin io.Reader) (GhRequest, error) {
+	conn, args, err := connectionFlag(args)
+	if err != nil {
+		return GhRequest{}, err
+	}
 	if len(args) == 0 {
 		return GhRequest{}, errGhUsage
 	}
+	var req GhRequest
 	switch args[0] {
 	case "api":
-		return parseGhAPI(args[1:], stdin)
+		req, err = parseGhAPI(args[1:], stdin)
 	case "graphql":
-		return parseGhGraphQL(args[1:])
+		req, err = parseGhGraphQL(args[1:])
+	default:
+		return GhRequest{}, errGhUsage
 	}
-	return GhRequest{}, errGhUsage
+	req.Conn = conn
+	return req, err
+}
+
+// connectionFlag takes a leading --connection NAME off args.
+func connectionFlag(args []string) (string, []string, error) {
+	if len(args) == 0 || args[0] != "--connection" {
+		return "", args, nil
+	}
+	if len(args) < 2 || !core.ValidOrigin(args[1]) {
+		return "", nil, errors.New("--connection wants a connection name from config.yaml")
+	}
+	return args[1], args[2:], nil
+}
+
+// connection is conn, or the run's own connection when conn is "":
+// $JINGLES_CONNECTION, else the run context's subject's.
+func connection(conn string) (string, error) {
+	if conn != "" {
+		return conn, nil
+	}
+	if c := os.Getenv(core.EnvConnection); c != "" {
+		return c, nil
+	}
+	rc, err := readRunContext()
+	if err != nil || rc.Subject.Origin == "" {
+		return "", fmt.Errorf("no connection: pass --connection or set $%s", core.EnvConnection)
+	}
+	return rc.Subject.Origin, nil
 }
 
 func parseGhAPI(args []string, stdin io.Reader) (GhRequest, error) {
@@ -66,7 +106,7 @@ func parseGhAPI(args []string, stdin io.Reader) (GhRequest, error) {
 	if err := checkGhPath(path); err != nil {
 		return GhRequest{}, err
 	}
-	req := GhRequest{Method: method, Path: core.ProxyGitHubPrefix + "/" + strings.TrimPrefix(path, "/")}
+	req := GhRequest{Method: method, Path: "/" + strings.TrimPrefix(path, "/")}
 	if len(args) == 4 {
 		if args[2] != "--input" {
 			return GhRequest{}, errGhUsage
@@ -148,7 +188,7 @@ func parseGhGraphQL(args []string) (GhRequest, error) {
 	if err != nil {
 		return GhRequest{}, err
 	}
-	return GhRequest{Method: "POST", Path: core.ProxyGraphQLPath, Body: body}, nil
+	return GhRequest{Method: "POST", Path: ghGraphQLPath, Body: body}, nil
 }
 
 // typedValue is gh's -F: true, false, null, and integers become JSON values,
@@ -248,18 +288,23 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintln(stderr, GhUsage)
 		return ExitUsage
 	}
+	conn, err := connection(req.Conn)
+	if err != nil {
+		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
+		return ExitUsage
+	}
 	c, err := NewProxyClientFromEnv()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		return ExitUsage
 	}
-	resp, err := c.Do(ctx, req.Method, req.Path, req.Body)
+	resp, err := c.Do(ctx, req.Method, "/"+conn+req.Path, req.Body)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		return ExitFailed
 	}
 	code := report("jingles-gh", resp, stdout, stderr)
-	if code == 0 && req.Path == core.ProxyGraphQLPath && graphQLErrors(resp.Body) {
+	if code == 0 && req.Path == ghGraphQLPath && graphQLErrors(resp.Body) {
 		fmt.Fprintln(stderr, "jingles-gh: the GraphQL response has errors")
 		return ExitFailed
 	}

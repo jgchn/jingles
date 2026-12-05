@@ -25,17 +25,17 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/mirror"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // MaxBundleBytes caps the bundle a run may hand over.
 const MaxBundleBytes = 100 << 20
 
-// Pusher implements proxy.Pusher.
+// Pusher implements ghapi.Pusher.
 type Pusher struct {
 	Store *store.Store // the run's audit: what it pushed before
 	// GitHub reads the PR and repo with the read token.
@@ -49,13 +49,13 @@ type Pusher struct {
 	BranchPattern func(run *core.Run) *regexp.Regexp
 }
 
-var _ proxy.Pusher = (*Pusher)(nil)
+var _ ghapi.Pusher = (*Pusher)(nil)
 
-// Push checks the run's bundle and pushes it. Refusals are *proxy.RefusalError:
+// Push checks the run's bundle and pushes it. Refusals are *ghapi.RefusalError:
 // 409 when GitHub moved under the run, 403 for everything the run did wrong.
 func (p *Pusher) Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
-	if !core.ValidRepo(run.Subject.Repo) {
-		return nil, deny("repo %q is not owner/name", run.Subject.Repo)
+	if !core.ValidRepo(github.RefOf(run.Subject).Repo) {
+		return nil, deny("repo %q is not owner/name", github.RefOf(run.Subject).Repo)
 	}
 	if req.Create {
 		return p.create(ctx, run, req)
@@ -79,32 +79,32 @@ type pull struct {
 
 // fastForward is pr.push: the PR branch moves forward to req.Commit.
 func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
-	if run.Kind != core.KindPR {
-		return nil, deny("pr.push needs a PR, and %s is a %s", run.Subject, run.Kind)
+	if run.Subject.Kind != core.KindPR {
+		return nil, deny("pr.push needs a PR, and %s is a %s", run.Subject, run.Subject.Kind)
 	}
 	var pr pull
-	if err := p.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", run.Subject.Repo, run.Subject.Number), &pr); err != nil {
+	if err := p.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", github.RefOf(run.Subject).Repo, github.RefOf(run.Subject).Number), &pr); err != nil {
 		return nil, err
 	}
 	if pr.State != "open" {
 		return nil, notNow("the PR is %s", pr.State)
 	}
-	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, run.Subject.Repo) || pr.Head.Ref == "" {
-		return nil, deny("the PR branch is not in %s itself (a fork?), so it cannot be pushed to", run.Subject.Repo)
+	if pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, github.RefOf(run.Subject).Repo) || pr.Head.Ref == "" {
+		return nil, deny("the PR branch is not in %s itself (a fork?), so it cannot be pushed to", github.RefOf(run.Subject).Repo)
 	}
 	last, err := p.lastPushed(ctx, run.ID)
 	if err != nil {
 		return nil, err
 	}
-	if head := pr.Head.SHA; head != run.HeadSHA && (last == "" || head != last) {
-		return nil, notNow("the PR head moved to %s since this run started at %s", short(head), short(run.HeadSHA))
+	if head := pr.Head.SHA; head != run.Version && (last == "" || head != last) {
+		return nil, notNow("the PR head moved to %s since this run started at %s", short(head), short(run.Version))
 	}
 	err = p.verified(ctx, run, req.Commit, pr.Head.SHA, pr.Base.Ref, func(dir, ref string) error {
 		// The lease is the head checked above: a branch force-pushed back to an
 		// ancestor meanwhile would still take the fast-forward, undoing that push.
 		// The commit descends from that head, so the lease forces nothing.
 		lease := "--force-with-lease=refs/heads/" + pr.Head.Ref + ":" + pr.Head.SHA
-		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", lease, p.pushURL(run.Subject.Repo), ref+":refs/heads/"+pr.Head.Ref)
+		_, err := mirror.Git(ctx, dir, p.Token, "push", "-q", lease, p.pushURL(github.RefOf(run.Subject).Repo), ref+":refs/heads/"+pr.Head.Ref)
 		if rejected(err) {
 			return notNow("GitHub refused the fast-forward: %s moved since the check", pr.Head.Ref)
 		}
@@ -134,11 +134,11 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	var info struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := p.GitHub.Get(ctx, core.TokenRead, "/repos/"+run.Subject.Repo, &info); err != nil {
+	if err := p.GitHub.Get(ctx, core.TokenRead, "/repos/"+github.RefOf(run.Subject).Repo, &info); err != nil {
 		return nil, err
 	}
 	def := "refs/heads/" + info.DefaultBranch
-	dir, url := p.Mirrors.Dir(run.Subject.Repo), p.pushURL(run.Subject.Repo)
+	dir, url := p.Mirrors.Dir(github.RefOf(run.Subject).Repo), p.pushURL(github.RefOf(run.Subject).Repo)
 	if _, err := mirror.Git(ctx, dir, p.Token, "fetch", "-q", "origin", "+"+def+":"+def); err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	}
 	// The run checked out the default branch's tip as its head; a run with none
 	// builds on the tip now.
-	from := run.HeadSHA
+	from := run.Version
 	if from == "" {
 		from = tip
 	} else if !ancestor(ctx, dir, from, tip) {
@@ -195,7 +195,7 @@ func (p *Pusher) verified(ctx context.Context, run *core.Run, commit, from, base
 	case st.Size() > MaxBundleBytes:
 		return deny("%s is larger than %d bytes", core.BundleFile, MaxBundleBytes)
 	}
-	dir := p.Mirrors.Dir(run.Subject.Repo)
+	dir := p.Mirrors.Dir(github.RefOf(run.Subject).Repo)
 	ref := fmt.Sprintf("refs/jingles/push/%d", run.ID)
 	defer func() {
 		// The ref only held the bundle for checking; the objects stay for the next push.
@@ -255,7 +255,8 @@ func (p *Pusher) lastPushed(ctx context.Context, runID int64) (string, error) {
 	}
 	last := ""
 	for _, e := range entries {
-		if e.Path == core.ProxyPushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
+		// A push is asked for under the run's own connection.
+		if e.Path == "/"+e.Subject.Origin+core.PushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
 			last = e.ResponseID
 		}
 	}
@@ -300,9 +301,9 @@ func short(sha string) string {
 }
 
 func deny(format string, args ...any) error {
-	return &proxy.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf(format, args...)}
+	return &ghapi.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf(format, args...)}
 }
 
 func notNow(format string, args ...any) error {
-	return &proxy.RefusalError{Status: http.StatusConflict, Reason: fmt.Sprintf(format, args...)}
+	return &ghapi.RefusalError{Status: http.StatusConflict, Reason: fmt.Sprintf(format, args...)}
 }

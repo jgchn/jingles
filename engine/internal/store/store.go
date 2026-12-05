@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"time"
 
@@ -42,6 +43,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// Not fatal: a full volume is what retention frees, and the switch is tried
+	// again at the next start.
+	if err := s.incrementalAutoVacuum(ctx); err != nil {
+		slog.Warn("switching the store to incremental auto_vacuum", "err", err)
 	}
 	return s, nil
 }
@@ -117,30 +123,30 @@ func notFound(err error) error {
 
 // Runs.
 
-const runCols = `id, agent, kind, repo, number, trigger, head_sha, status, end_state, detail,
+const runCols = `id, agent, subject, trigger, version, status, end_state, detail,
 	agents_configmap, token_hash, pushed, cost_usd, error, created_at, started_at, ended_at`
 
 func scanRun(row interface{ Scan(...any) error }) (*core.Run, error) {
 	var r core.Run
-	var kind, status string
+	var status string
 	var created, started, ended int64
-	err := row.Scan(&r.ID, &r.Agent, &kind, &r.Subject.Repo, &r.Subject.Number, &r.Trigger, &r.HeadSHA,
+	err := row.Scan(&r.ID, &r.Agent, &r.Subject, &r.Trigger, &r.Version,
 		&status, &r.EndState, &r.Detail, &r.AgentsConfigMap, &r.TokenHash, &r.Pushed, &r.CostUSD,
 		&r.Error, &created, &started, &ended)
 	if err != nil {
 		return nil, notFound(err)
 	}
-	r.Kind, r.Status = core.SubjectKind(kind), core.RunStatus(status)
+	r.Status = core.RunStatus(status)
 	r.CreatedAt, r.StartedAt, r.EndedAt = fromTS(created), fromTS(started), fromTS(ended)
 	return &r, nil
 }
 
 // CreateRun inserts r and sets its ID.
 func (s *Store) CreateRun(ctx context.Context, r *core.Run) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO runs (agent, kind, repo, number, trigger, head_sha,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO runs (agent, subject, trigger, version,
 		status, end_state, detail, agents_configmap, token_hash, pushed, cost_usd, error, created_at,
-		started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Agent, string(r.Kind), r.Subject.Repo, r.Subject.Number, r.Trigger, r.HeadSHA, string(r.Status),
+		started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Agent, r.Subject, r.Trigger, r.Version, string(r.Status),
 		r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash, r.Pushed, r.CostUSD, r.Error,
 		ts(r.CreatedAt), ts(r.StartedAt), ts(r.EndedAt))
 	if err != nil {
@@ -150,14 +156,14 @@ func (s *Store) CreateRun(ctx context.Context, r *core.Run) error {
 	return err
 }
 
-// UpdateRun writes every field of r but its identity (agent, kind, subject,
+// UpdateRun writes every field of r but its identity (agent, subject,
 // trigger, created_at), which never change, and pushed, which only MarkRunPushed
 // sets: api-proxy may mark it while the controller holds an older copy.
 func (s *Store) UpdateRun(ctx context.Context, r *core.Run) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET head_sha = ?, status = ?, end_state = ?,
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET version = ?, status = ?, end_state = ?,
 		detail = ?, agents_configmap = ?, token_hash = ?, cost_usd = ?, error = ?,
 		started_at = ?, ended_at = ? WHERE id = ?`,
-		r.HeadSHA, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash,
+		r.Version, string(r.Status), r.EndState, r.Detail, r.AgentsConfigMap, r.TokenHash,
 		r.CostUSD, r.Error, ts(r.StartedAt), ts(r.EndedAt), r.ID)
 	if err != nil {
 		return err
@@ -189,8 +195,8 @@ func (s *Store) ActiveRuns(ctx context.Context) ([]*core.Run, error) {
 // SubjectRuns are an agent's runs on a subject, newest first; agent "" means
 // every agent's.
 func (s *Store) SubjectRuns(ctx context.Context, key core.SubjectKey, agent string, limit int) ([]*core.Run, error) {
-	return s.queryRuns(ctx, "SELECT "+runCols+` FROM runs WHERE repo = ? AND number = ?
-		AND (? = '' OR agent = ?) ORDER BY id DESC LIMIT ?`, key.Repo, key.Number, agent, agent, limit)
+	return s.queryRuns(ctx, "SELECT "+runCols+` FROM runs WHERE subject = ?
+		AND (? = '' OR agent = ?) ORDER BY id DESC LIMIT ?`, key, agent, agent, limit)
 }
 
 func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]*core.Run, error) {
@@ -210,47 +216,12 @@ func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]*co
 	return out, rows.Err()
 }
 
-// Snapshots are stored as JSON with their kind, so they come back typed.
+// Snapshots are stored as core.EncodeSnapshot writes them, so they come back
+// typed; their generic fields are columns too, so retention and listings never
+// read the JSON.
+func encodeSnapshot(snap core.Snapshot) (string, error) { return core.EncodeSnapshot(snap) }
 
-type snapshotJSON struct {
-	Kind  core.SubjectKind `json:"kind"`
-	PR    *core.PR         `json:"pr,omitempty"`
-	Issue *core.Issue      `json:"issue,omitempty"`
-}
-
-func encodeSnapshot(snap core.Snapshot) (string, error) {
-	if snap == nil {
-		return "", nil
-	}
-	env := snapshotJSON{Kind: snap.Kind()}
-	switch v := snap.(type) {
-	case *core.PR:
-		env.PR = v
-	case *core.Issue:
-		env.Issue = v
-	default:
-		return "", fmt.Errorf("cannot store a %T snapshot", snap)
-	}
-	b, err := json.Marshal(env)
-	return string(b), err
-}
-
-func decodeSnapshot(s string) (core.Snapshot, error) {
-	if s == "" {
-		return nil, nil
-	}
-	var env snapshotJSON
-	if err := json.Unmarshal([]byte(s), &env); err != nil {
-		return nil, err
-	}
-	switch {
-	case env.Kind == core.KindPR && env.PR != nil:
-		return env.PR, nil
-	case env.Kind == core.KindIssue && env.Issue != nil:
-		return env.Issue, nil
-	}
-	return nil, fmt.Errorf("stored snapshot of kind %q is empty", env.Kind)
-}
+func decodeSnapshot(s string) (core.Snapshot, error) { return core.DecodeSnapshot(s) }
 
 // PutSubject stores a subject's newest snapshot.
 func (s *Store) PutSubject(ctx context.Context, snap core.Snapshot, at time.Time) error {
@@ -259,18 +230,20 @@ func (s *Store) PutSubject(ctx context.Context, snap core.Snapshot, at time.Time
 		return err
 	}
 	k := snap.Key()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO subjects (repo, number, kind, snapshot, updated_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (repo, number) DO UPDATE SET kind = excluded.kind,
-		snapshot = excluded.snapshot, updated_at = excluded.updated_at`,
-		k.Repo, k.Number, string(snap.Kind()), js, ts(at))
+	_, err = s.db.ExecContext(ctx, `INSERT INTO subjects (subject, origin, kind, snapshot, open, closed_at,
+		updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (subject) DO UPDATE SET
+		snapshot = excluded.snapshot, open = excluded.open, closed_at = excluded.closed_at,
+		updated_at = excluded.updated_at`,
+		k, k.Origin, string(k.Kind), js, snap.Open(), ts(snap.ClosedTime()), ts(at))
 	return err
 }
 
-// GetSubject returns a subject's newest snapshot, or ErrNotFound.
+// GetSubject returns a subject's newest snapshot, or ErrNotFound, also once
+// retention dropped it.
 func (s *Store) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapshot, error) {
 	var js string
-	err := s.db.QueryRowContext(ctx, "SELECT snapshot FROM subjects WHERE repo = ? AND number = ?",
-		key.Repo, key.Number).Scan(&js)
+	err := s.db.QueryRowContext(ctx, "SELECT snapshot FROM subjects WHERE subject = ? AND snapshot != ''",
+		key).Scan(&js)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -287,12 +260,12 @@ type AgentSubject struct {
 	FirstSeen time.Time
 	Rounds    int  // runs since a person last woke the subject
 	Dormant   bool // no human activity for review.stale_after
-	// HoldSince is when the current hold began (zero when not held), on HoldHead,
-	// for HoldTrigger.
+	// HoldSince is when the current hold began (zero when not held), on
+	// HoldVersion, for HoldTrigger.
 	HoldSince   time.Time
-	HoldHead    string
+	HoldVersion string
 	HoldTrigger string
-	LastHead    string // head of the agent's last successful run
+	LastVersion string // the subject's version at the agent's last successful run
 	UpdatedAt   time.Time
 }
 
@@ -303,9 +276,9 @@ func (s *Store) GetAgentSubject(ctx context.Context, agent string, key core.Subj
 	var js string
 	var first, holdSince, updated int64
 	err := s.db.QueryRowContext(ctx, `SELECT snapshot, first_seen, rounds, dormant, hold_since,
-		hold_head, hold_trigger, last_head, updated_at FROM agent_subjects
-		WHERE agent = ? AND repo = ? AND number = ?`, agent, key.Repo, key.Number).
-		Scan(&js, &first, &a.Rounds, &a.Dormant, &holdSince, &a.HoldHead, &a.HoldTrigger, &a.LastHead, &updated)
+		hold_version, hold_trigger, last_version, updated_at FROM agent_subjects
+		WHERE agent = ? AND subject = ?`, agent, key).
+		Scan(&js, &first, &a.Rounds, &a.Dormant, &holdSince, &a.HoldVersion, &a.HoldTrigger, &a.LastVersion, &updated)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -322,22 +295,22 @@ func (s *Store) PutAgentSubject(ctx context.Context, a *AgentSubject) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO agent_subjects (agent, repo, number, snapshot,
-		first_seen, rounds, dormant, hold_since, hold_head, hold_trigger, last_head, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number) DO UPDATE SET
+	_, err = s.db.ExecContext(ctx, `INSERT INTO agent_subjects (agent, subject, snapshot,
+		first_seen, rounds, dormant, hold_since, hold_version, hold_trigger, last_version, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, subject) DO UPDATE SET
 		snapshot = excluded.snapshot, first_seen = excluded.first_seen, rounds = excluded.rounds,
-		dormant = excluded.dormant, hold_since = excluded.hold_since, hold_head = excluded.hold_head,
-		hold_trigger = excluded.hold_trigger, last_head = excluded.last_head, updated_at = excluded.updated_at`,
-		a.Agent, a.Subject.Repo, a.Subject.Number, js, ts(a.FirstSeen), a.Rounds, a.Dormant,
-		ts(a.HoldSince), a.HoldHead, a.HoldTrigger, a.LastHead, ts(a.UpdatedAt))
+		dormant = excluded.dormant, hold_since = excluded.hold_since, hold_version = excluded.hold_version,
+		hold_trigger = excluded.hold_trigger, last_version = excluded.last_version, updated_at = excluded.updated_at`,
+		a.Agent, a.Subject, js, ts(a.FirstSeen), a.Rounds, a.Dormant,
+		ts(a.HoldSince), a.HoldVersion, a.HoldTrigger, a.LastVersion, ts(a.UpdatedAt))
 	return err
 }
 
 // HeldSubjects are the subjects an agent holds a run for, which the watch
 // re-snapshots every cycle.
 func (s *Store) HeldSubjects(ctx context.Context, agent string) ([]core.SubjectKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT repo, number FROM agent_subjects
-		WHERE agent = ? AND hold_since != 0 ORDER BY repo, number`, agent)
+	rows, err := s.db.QueryContext(ctx, `SELECT subject FROM agent_subjects
+		WHERE agent = ? AND hold_since != 0 ORDER BY subject`, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +318,7 @@ func (s *Store) HeldSubjects(ctx context.Context, agent string) ([]core.SubjectK
 	var out []core.SubjectKey
 	for rows.Next() {
 		var k core.SubjectKey
-		if err := rows.Scan(&k.Repo, &k.Number); err != nil {
+		if err := rows.Scan(&k); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -355,8 +328,8 @@ func (s *Store) HeldSubjects(ctx context.Context, agent string) ([]core.SubjectK
 
 // Audit.
 
-const auditCols = `run_id, seq, at, agent, repo, number, action, method, path, summary, body,
-	outcome, reason, marker, status, response_id, response_url`
+const auditCols = `run_id, seq, at, agent, subject, action, method, path, summary, body,
+	outcome, reason, marker, status, response_id, response_url, version`
 
 // AppendAudit records a call as the run's next seq and sets e.Seq. The seq is
 // assigned in the insert itself, so concurrent calls of one run never collide.
@@ -364,17 +337,17 @@ func (s *Store) AppendAudit(ctx context.Context, e *core.AuditEntry) error {
 	return s.db.QueryRowContext(ctx, `INSERT INTO audit (`+auditCols+`)
 		SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		FROM audit WHERE run_id = ? RETURNING seq`,
-		e.RunID, ts(e.At), e.Agent, e.Subject.Repo, e.Subject.Number, e.Action, e.Method, e.Path,
+		e.RunID, ts(e.At), e.Agent, e.Subject, e.Action, e.Method, e.Path,
 		e.Summary, e.Body, string(e.Outcome), e.Reason, e.Marker, e.Status, e.ResponseID,
-		e.ResponseURL, e.RunID).Scan(&e.Seq)
+		e.ResponseURL, e.Version, e.RunID).Scan(&e.Seq)
 }
 
 // SettleAudit records what became of a call: its outcome, reason, and GitHub's
 // answer. The marker can be set here too, since it carries the seq.
 func (s *Store) SettleAudit(ctx context.Context, e *core.AuditEntry) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE audit SET body = ?, outcome = ?, reason = ?, marker = ?,
-		status = ?, response_id = ?, response_url = ? WHERE run_id = ? AND seq = ?`,
-		e.Body, string(e.Outcome), e.Reason, e.Marker, e.Status, e.ResponseID, e.ResponseURL, e.RunID, e.Seq)
+		status = ?, response_id = ?, response_url = ?, version = ? WHERE run_id = ? AND seq = ?`,
+		e.Body, string(e.Outcome), e.Reason, e.Marker, e.Status, e.ResponseID, e.ResponseURL, e.Version, e.RunID, e.Seq)
 	if err != nil {
 		return err
 	}
@@ -393,9 +366,9 @@ func (s *Store) RunAudit(ctx context.Context, runID int64) ([]*core.AuditEntry, 
 // action "" means every action. Scopes' audit fetches and the idempotency check
 // read it.
 func (s *Store) SubjectAudit(ctx context.Context, key core.SubjectKey, agent, action string) ([]*core.AuditEntry, error) {
-	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE repo = ? AND number = ?
+	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE subject = ?
 		AND agent = ? AND (? = '' OR action = ?) ORDER BY at DESC, run_id DESC, seq DESC`,
-		key.Repo, key.Number, agent, action, action)
+		key, agent, action, action)
 }
 
 // UnsettledAudit are calls still pending or unknown, which startup settles by
@@ -416,9 +389,9 @@ func (s *Store) queryAudit(ctx context.Context, query string, args ...any) ([]*c
 		var e core.AuditEntry
 		var at int64
 		var outcome string
-		if err := rows.Scan(&e.RunID, &e.Seq, &at, &e.Agent, &e.Subject.Repo, &e.Subject.Number,
+		if err := rows.Scan(&e.RunID, &e.Seq, &at, &e.Agent, &e.Subject,
 			&e.Action, &e.Method, &e.Path, &e.Summary, &e.Body, &outcome, &e.Reason, &e.Marker,
-			&e.Status, &e.ResponseID, &e.ResponseURL); err != nil {
+			&e.Status, &e.ResponseID, &e.ResponseURL, &e.Version); err != nil {
 			return nil, err
 		}
 		e.At, e.Outcome = fromTS(at), core.AuditOutcome(outcome)
@@ -427,11 +400,11 @@ func (s *Store) queryAudit(ctx context.Context, query string, args ...any) ([]*c
 	return out, rows.Err()
 }
 
-// RecordPing notes a ping of kind on a subject's head. It returns false when one
-// was already sent, so each kind goes out once per head.
-func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey, head string, at time.Time) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO pings (kind, repo, number, head, sent_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, kind, key.Repo, key.Number, head, ts(at))
+// RecordPing notes a ping of kind on a subject's version. It returns false when
+// one was already sent, so each kind goes out once per version.
+func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey, version string, at time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO pings (kind, subject, version, sent_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, kind, key, version, ts(at))
 	if err != nil {
 		return false, err
 	}
@@ -439,27 +412,27 @@ func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey
 	return n == 1, err
 }
 
-// GetScriptState returns a script agent's stored decision for a subject's head,
-// as the JSON it wrote, or ErrNotFound.
-func (s *Store) GetScriptState(ctx context.Context, agent string, key core.SubjectKey, head string) (json.RawMessage, error) {
+// GetScriptState returns a script agent's stored decision for a subject's
+// version, as the JSON it wrote, or ErrNotFound.
+func (s *Store) GetScriptState(ctx context.Context, agent string, key core.SubjectKey, version string) (json.RawMessage, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM script_state WHERE agent = ? AND repo = ?
-		AND number = ? AND head = ?`, agent, key.Repo, key.Number, head).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM script_state WHERE agent = ? AND subject = ?
+		AND version = ?`, agent, key, version).Scan(&v)
 	if err != nil {
 		return nil, notFound(err)
 	}
 	return json.RawMessage(v), nil
 }
 
-// PutScriptState stores a script agent's decision for a subject's head.
-func (s *Store) PutScriptState(ctx context.Context, agent string, key core.SubjectKey, head string, value json.RawMessage, at time.Time) error {
+// PutScriptState stores a script agent's decision for a subject's version.
+func (s *Store) PutScriptState(ctx context.Context, agent string, key core.SubjectKey, version string, value json.RawMessage, at time.Time) error {
 	if !json.Valid(value) {
 		return errors.New("script state must be JSON")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO script_state (agent, repo, number, head, value, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number, head) DO UPDATE SET
+	_, err := s.db.ExecContext(ctx, `INSERT INTO script_state (agent, subject, version, value, updated_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (agent, subject, version) DO UPDATE SET
 		value = excluded.value, updated_at = excluded.updated_at`,
-		agent, key.Repo, key.Number, head, string(value), ts(at))
+		agent, key, version, string(value), ts(at))
 	return err
 }
 

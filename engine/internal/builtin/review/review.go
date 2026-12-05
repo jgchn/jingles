@@ -28,11 +28,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jgchn/jingles/engine/internal/config"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -44,7 +44,7 @@ const AlertRefused = "review_refused"
 // delivery still in flight in api-proxy is never settled under it.
 const SettleAfter = 5 * time.Minute
 
-// Delivery implements proxy.ReviewDelivery. api-proxy calls Deliver; the engine
+// Delivery implements ghapi.ReviewDelivery. api-proxy calls Deliver; the engine
 // calls Tick each cycle and Reconcile at startup. Both may run at once in two
 // processes: every change to a draft is conditional on the status it was read in.
 type Delivery struct {
@@ -57,23 +57,30 @@ type Delivery struct {
 	Log   *slog.Logger
 }
 
-var _ proxy.ReviewDelivery = (*Delivery)(nil)
+var _ ghapi.ReviewDelivery = (*Delivery)(nil)
+
+// ownDraft reports whether a draft is on the client's connection: each github
+// connection runs its own delivery, and only that connection's token may post
+// its drafts (a second connection, such as the alerts one, must not).
+func (d *Delivery) ownDraft(dr *store.ReviewDraft) bool {
+	return d.GitHub == nil || dr.Subject.Origin == d.GitHub.Origin()
+}
 
 // Deliver puts one review on GitHub. A review that waits behind my own pending
 // review answers 202 with a body saying so.
-func (d *Delivery) Deliver(ctx context.Context, del proxy.Delivery) (*core.Response, error) {
+func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Response, error) {
 	req := del.Request
 	if !isCreate(req) {
 		// Submitting an existing review as an approval: the scope checked it, and
 		// GitHub binds it to the commit, so it goes as sent.
-		if del.Mode == config.ModeManual {
-			return nil, &proxy.RefusalError{Status: http.StatusForbidden, Reason: "manual posting mode: only a new review goes up, as my pending review"}
+		if del.Mode == ghadapter.ModeManual {
+			return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: "manual posting mode: only a new review goes up, as my pending review"}
 		}
 		return d.forward(ctx, req)
 	}
 	dr, err := d.newDraft(del)
 	if err != nil {
-		return nil, &proxy.RefusalError{Status: http.StatusForbidden, Reason: err.Error()}
+		return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: err.Error()}
 	}
 	if err := d.Store.CreateReviewDraft(ctx, dr); err != nil {
 		return nil, fmt.Errorf("cannot record the review: %w", err)
@@ -84,7 +91,7 @@ func (d *Delivery) Deliver(ctx context.Context, del proxy.Delivery) (*core.Respo
 // send puts dr up in its mode: a submitted review in auto, my pending review in
 // manual. dr is sending.
 func (d *Delivery) send(ctx context.Context, dr *store.ReviewDraft) (*core.Response, error) {
-	if dr.Mode == string(config.ModeManual) {
+	if dr.Mode == string(ghadapter.ModeManual) {
 		return d.publish(ctx, dr)
 	}
 	return d.post(ctx, dr)
@@ -100,6 +107,9 @@ func (d *Delivery) Tick(ctx context.Context) error {
 	}
 	var errs []error
 	for _, dr := range drafts {
+		if !d.ownDraft(dr) {
+			continue
+		}
 		if err := d.tick(ctx, dr); err != nil {
 			errs = append(errs, fmt.Errorf("review draft %d on %s: %w", dr.ID, dr.Subject, err))
 		}
@@ -119,7 +129,7 @@ func (d *Delivery) Reconcile(ctx context.Context) error {
 	}
 	var errs []error
 	for _, dr := range drafts {
-		if d.now().Sub(dr.Updated) < SettleAfter {
+		if !d.ownDraft(dr) || d.now().Sub(dr.Updated) < SettleAfter {
 			continue
 		}
 		if err := d.reconcile(ctx, dr); err != nil {
@@ -185,7 +195,7 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 		return nil // api-proxy or another tick has it
 	}
 	_, err = d.send(ctx, dr)
-	var re *proxy.RefusalError
+	var re *ghapi.RefusalError
 	if errors.As(err, &re) {
 		return nil // rejected, and alerted already
 	}
@@ -196,7 +206,7 @@ func (d *Delivery) tick(ctx context.Context, dr *store.ReviewDraft) error {
 // the watch interval; GitHub is asked only when the watch has none.
 func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, error) {
 	snap, err := d.Store.GetSubject(ctx, k)
-	if pr, ok := snap.(*core.PR); err == nil && ok {
+	if pr, ok := snap.(*github.PR); err == nil && ok {
 		return pr.State, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -205,19 +215,19 @@ func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, erro
 	var pr struct {
 		State string `json:"state"`
 	}
-	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", k.Repo, k.Number), &pr)
+	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", github.RefOf(k).Repo, github.RefOf(k).Number), &pr)
 	return pr.State, err
 }
 
 // newDraft is the draft for a new review: its body and comments are as api-proxy
 // marked them.
-func (d *Delivery) newDraft(del proxy.Delivery) (*store.ReviewDraft, error) {
+func (d *Delivery) newDraft(del ghapi.Delivery) (*store.ReviewDraft, error) {
 	b := del.Request.Body
 	body, _ := b["body"].(string)
 	commit := del.Request.CommitID()
 	if commit == "" {
 		// Inline comments refer to the diff at the head the agent reviewed.
-		commit = del.Run.HeadSHA
+		commit = del.Run.Version
 	}
 	comments := b["comments"]
 	if comments == nil {
@@ -231,7 +241,7 @@ func (d *Delivery) newDraft(del proxy.Delivery) (*store.ReviewDraft, error) {
 		return nil, err
 	}
 	event := del.Request.Event()
-	if del.Mode == config.ModeManual {
+	if del.Mode == ghadapter.ModeManual {
 		event = "" // my pending review: only I submit it
 	}
 	now := d.now()
@@ -327,7 +337,7 @@ func (d *Delivery) answered(ctx context.Context, dr *store.ReviewDraft, resp *co
 		msg := githubMessage(resp.Body)
 		d.move(ctx, dr, store.DraftRejected, msg)
 		d.alert(AlertRefused, fmt.Sprintf("%s: GitHub refused %s's review (HTTP %d): %s", dr.Subject, dr.Agent, resp.Status, msg))
-		return nil, &proxy.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf("GitHub refused the review (HTTP %d): %s", resp.Status, msg)}
+		return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: fmt.Sprintf("GitHub refused the review (HTTP %d): %s", resp.Status, msg)}
 	default:
 		d.move(ctx, dr, store.DraftFailed, fmt.Sprintf("GitHub answered HTTP %d: %s", resp.Status, githubMessage(resp.Body)))
 		return resp, nil
@@ -373,7 +383,7 @@ func (d *Delivery) adopt(ctx context.Context, dr *store.ReviewDraft, r *ghReview
 // follow checks a pending review: did I submit it, delete it, or neither?
 func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	var r ghReview
-	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", dr.Subject.Repo, dr.Subject.Number, dr.ReviewID), &r)
+	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID), &r)
 	switch {
 	case github.IsNotFound(err):
 		d.move(ctx, dr, store.DraftDiscarded, "my pending review was deleted")
@@ -383,7 +393,7 @@ func (d *Delivery) follow(ctx context.Context, dr *store.ReviewDraft) error {
 	case r.State == "PENDING":
 		return nil
 	}
-	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", dr.Subject.Repo, dr.Subject.Number, dr.ReviewID)
+	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", github.RefOf(dr.Subject).Repo, github.RefOf(dr.Subject).Number, dr.ReviewID)
 	got, err := github.GetAll[inline](ctx, d.GitHub, core.TokenWrite, path, "")
 	if err != nil {
 		return err
@@ -437,15 +447,15 @@ func (d *Delivery) create(ctx context.Context, dr *store.ReviewDraft) (*core.Res
 		return nil, err
 	}
 	return d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(dr.Subject), Body: body,
+		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(github.RefOf(dr.Subject)), Body: body,
 	})
 }
 
 // forward sends a request as the agent made it, with the write token.
-func (d *Delivery) forward(ctx context.Context, req *proxy.Request) (*core.Response, error) {
+func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*core.Response, error) {
 	if req.GraphQL {
 		if req.Field == "" {
-			return nil, &proxy.RefusalError{Status: http.StatusForbidden, Reason: "a GraphQL review names its mutation"}
+			return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: "a GraphQL review names its mutation"}
 		}
 		// GitHub names every mutation's input type after it.
 		r := []rune(req.Field)
@@ -465,12 +475,12 @@ func (d *Delivery) forward(ctx context.Context, req *proxy.Request) (*core.Respo
 }
 
 // isCreate reports whether req makes a new review, as opposed to submitting one.
-func isCreate(req *proxy.Request) bool {
+func isCreate(req *ghapi.Request) bool {
 	return !req.GraphQL && req.Method == http.MethodPost &&
-		req.Path == reviewsPath(core.SubjectKey{Repo: req.Repo, Number: req.Number})
+		req.Path == reviewsPath(github.Ref{Repo: req.Repo, Number: req.Number})
 }
 
-func reviewsPath(k core.SubjectKey) string {
+func reviewsPath(k github.Ref) string {
 	return fmt.Sprintf("/repos/%s/pulls/%d/reviews", k.Repo, k.Number)
 }
 

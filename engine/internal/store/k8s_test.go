@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 func TestPinnedConfigMaps(t *testing.T) {
@@ -21,7 +22,7 @@ func TestPinnedConfigMaps(t *testing.T) {
 		{core.RunFailed, "agents-d"},
 		{core.RunQueued, ""},
 	} {
-		run := &core.Run{Agent: "x", Kind: core.KindPR, Subject: core.SubjectKey{Repo: "o/r", Number: i + 1},
+		run := &core.Run{Agent: "x", Subject: github.Key("github", core.KindPR, "o/r", i+1),
 			Status: r.status, AgentsConfigMap: r.cm, CreatedAt: t0}
 		if err := s.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)

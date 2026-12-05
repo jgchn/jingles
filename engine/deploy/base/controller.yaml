@@ -1,7 +1,6 @@
 # The Go controller: one process running the engine loop, api-proxy (8082, agent pods'
 # only way to GitHub), the sandbox API (8081), and /healthz (8080, no data) for the
-# kubelet. It alone holds the GitHub tokens. Same name and selector as the Python
-# Deployment it replaces at cutover.
+# kubelet. It alone holds the GitHub tokens.
 # One replica with Recreate: SQLite on the PVC and one active run per subject assume a
 # single writer, and an old pod stops before a new one starts.
 apiVersion: apps/v1
@@ -50,14 +49,6 @@ spec:
             - name: LITELLM_KEY  # gates and judges; run pods' LLM sidecar reads jingles-litellm itself
               valueFrom:
                 secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
-            # jingles-alerts holds only what alerts.sink uses: the Slack workflow webhook
-            # (alerts.slack_webhook_env) or the token that comments on alerts.github_issue.
-            - name: SLACK_WEBHOOK_URL
-              valueFrom:
-                secretKeyRef: { name: jingles-alerts, key: SLACK_WEBHOOK_URL, optional: true }
-            - name: GITHUB_ALERTS_TOKEN
-              valueFrom:
-                secretKeyRef: { name: jingles-alerts, key: GITHUB_ALERTS_TOKEN, optional: true }
           ports:
             - name: health
               containerPort: 8080
@@ -81,9 +72,11 @@ spec:
             httpGet: { path: /healthz, port: health }
             periodSeconds: 10
             timeoutSeconds: 5
+          # The peak is git on a large mirror, which runs here capped (pack.threads=1,
+          # core.packedGitLimit, ulimit -v) rather than given a higher limit.
           resources:
-            requests: { cpu: 250m, memory: 512Mi }
-            limits: { cpu: "1", memory: 2Gi }  # mirror fetches and pushes run git here
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { cpu: "1", memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

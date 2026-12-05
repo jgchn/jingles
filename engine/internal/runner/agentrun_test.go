@@ -14,6 +14,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // fakeClaude records its env, argv, cwd, and token file in $FAKE_LOG, then prints
@@ -77,8 +78,9 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 	return &agentRunFixture{m: m, log: log, agent: a, run: &AgentRun{
 		Config: testConfig(t, m.data),
 		Context: core.RunContext{
-			RunID: 5, Agent: "pr-test", Subject: core.SubjectKey{Repo: testRepo, Number: 7},
-			Kind: core.KindPR, Trigger: "new_code", HeadSHA: m.head, Posting: "manual",
+			RunID: 5, Agent: "pr-test", Subject: github.Key("github", core.KindPR, testRepo, 7),
+			Kind: core.KindPR, Trigger: "new_code", Version: m.head, Vars: map[string]string{"posting": "manual"},
+			URL:   "https://github.com/" + testRepo + "/pull/7",
 			Grant: "read: pr.read\nact: pr.review (max 1)",
 		},
 		ContextFile: filepath.Join(runDir, core.RunContextFile),
@@ -86,6 +88,7 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 		AgentsDir:   agents,
 		WorktreeDir: WorktreeDir(m.data, testRepo, 7),
 		Mirror:      m.mirror,
+		CheckoutRef: "refs/pull/7/head",
 		Home:        filepath.Join(root, "home"),
 		TokenFile:   token,
 		ProxyURL:    "http://proxy.test",
@@ -287,7 +290,7 @@ func TestAgentRunSetupFailures(t *testing.T) {
 		t.Errorf("unknown agent: %+v", res)
 	}
 	f = newAgentRun(t, "Bash, Read", "read")
-	f.run.Context.HeadSHA = ""
+	f.run.Context.Version = ""
 	os.RemoveAll(f.m.mirror)
 	if res := f.run.Run(context.Background()); !strings.Contains(res.Error, "preparing the worktree") {
 		t.Errorf("no mirror: %+v", res)

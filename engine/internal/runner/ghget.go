@@ -23,7 +23,7 @@ import (
 // search, on any repo (api-proxy decides which public reads it allows).
 
 // GhGetUsage is printed with every rejection.
-const GhGetUsage = "usage: jingles-gh-get repos/OWNER/REPO/(pulls|issues|commits|check-runs|contents)/...[?page=N]"
+const GhGetUsage = "usage: jingles-gh-get [--connection NAME] repos/OWNER/REPO/(pulls|issues|commits|check-runs|contents)/...[?page=N]"
 
 const (
 	reName   = `[A-Za-z0-9_.-]+`
@@ -189,7 +189,8 @@ func readRunContext() (core.RunContext, error) {
 
 // GhGetMain is jingles-gh-get; it returns the exit code.
 func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 {
+	flag, args, err := connectionFlag(args)
+	if err != nil || len(args) != 1 {
 		fmt.Fprintln(stderr, GhGetUsage)
 		return ExitUsage
 	}
@@ -203,7 +204,12 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return ExitUsage
 	}
-	if reason, _ := GhGetCheck(args[0], cfg.Repos, rc.Kind == core.KindIssue); reason != "" {
+	conn, err := connection(flag)
+	if err != nil {
+		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
+		return ExitUsage
+	}
+	if reason, _ := GhGetCheck(args[0], cfg.Repos(conn), rc.Kind == core.KindIssue); reason != "" {
 		fmt.Fprintf(stderr, "jingles-gh-get: rejected (%s). %s\n", reason, GhGetUsage)
 		return ExitUsage
 	}
@@ -212,7 +218,7 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return ExitUsage
 	}
-	resp, err := c.Do(ctx, http.MethodGet, core.ProxyGitHubPrefix+"/"+strings.TrimPrefix(args[0], "/"), nil)
+	resp, err := c.Do(ctx, http.MethodGet, "/"+conn+"/"+strings.TrimPrefix(args[0], "/"), nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return ExitFailed

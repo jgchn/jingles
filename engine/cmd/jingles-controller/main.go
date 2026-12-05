@@ -7,17 +7,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,6 +30,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/builtin/push"
@@ -93,15 +103,12 @@ func serve(ctx context.Context, o options) error {
 	}
 	defer st.Close()
 
-	// Alerts: pings go straight to the sink; engine problems at most hourly per kind.
-	sink := &alert.Sink{Config: cfg, Log: log}
-	if tok := os.Getenv(alert.EnvGitHubToken); tok != "" {
-		ac, err := github.New(github.Options{Owner: first.Owner, Tokens: github.Tokens{Write: tok}, BaseURL: o.githubURL})
-		if err != nil {
-			return err
-		}
-		sink.GitHub = ac
-	}
+	// Alerts: pings go straight to the sink, through alerts.connection's
+	// Notifier; engine problems at most hourly per kind. conns is set below.
+	var conns *adapter.Connections
+	sink := &alert.Sink{Config: cfg, Log: log, Notifier: func(ctx context.Context, conn string) (adapter.Notifier, error) {
+		return conns.Notifier(ctx, conn)
+	}}
 	alerts := &alert.Limited{Sink: sink, Store: st, Clock: clock}
 	sendAlert := func(kind, text string) {
 		if err := alerts.Send(context.WithoutCancel(ctx), core.Alert{Kind: kind, Text: text}); err != nil {
@@ -109,15 +116,29 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 
-	tokens := github.TokensFromEnv()
-	gh, err := github.New(github.Options{
-		Owner: first.Owner, Tokens: tokens, BaseURL: o.githubURL,
-		// Team lookups need Organization members read, which only the write token has.
-		TeamsToken:   core.TokenWrite,
-		OnTeamsError: func(err error) { sendAlert("github", err.Error()) },
-	})
-	if err != nil {
-		return err
+	mirrors := &mirror.Mirrors{DataDir: first.Cluster.DataDir}
+	// Each connection is opened once, with one client; the GitHub adapter gets
+	// what it uses from the controller through its Host.
+	ghHost := ghadapter.Host{
+		Store: st, Mirrors: mirrors, Clock: clock,
+		Reviews: func(api ghadapter.API) adapter.Upkeep { return reviewDelivery(api, st, sendAlert, clock, log) },
+	}
+	conns = &adapter.Connections{
+		Connection: func(name string) (string, adapter.Connection, error) {
+			adp, c, ok := cfg().AdapterConnection(name)
+			if !ok {
+				return "", c, fmt.Errorf("no connection %q in config.yaml", name)
+			}
+			var err error
+			if c.Secrets, err = connectionSecrets(config.ConnectionSecretsDir, cfg(), name); err != nil {
+				return "", c, err
+			}
+			if o.githubURL != "" && adp == ghadapter.Name {
+				c.Settings["api_url"] = o.githubURL
+			}
+			return adp, c, nil
+		},
+		Hosted: map[string]any{jingles.Name: jingles.New(st, clock)},
 	}
 
 	kube := o.kube
@@ -138,21 +159,42 @@ func serve(ctx context.Context, o options) error {
 		return err
 	}
 	launcher := &k8s.Launcher{Client: kube, Namespace: ns, Config: cfg}
-	mirrors := &mirror.Mirrors{DataDir: first.Cluster.DataDir}
 	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
-	reviews := &review.Delivery{Store: st, GitHub: gh, Alert: sendAlert, Clock: clock, Log: log}
-	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: tokens.Write, BranchPattern: issueBranch}
-	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: cfg},
-		Reviews: reviews, Pusher: pusher, Judge: llm.Judge{Client: llmClient},
+	// A github connection opens with its API (the GitHub half of api-proxy) over
+	// the same client as its Source.
+	apiDeps := ghapi.Deps{
+		Store: st, Judge: llm.Judge{Client: llmClient},
 		Verifier: &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+	}
+	// The push built-in answers the GitHub API's /<connection>/push. It is made
+	// here because it builds on ghapi's refusals; TODO: fold both into the adapter.
+	pusher := func(client *github.Client, token string) ghapi.Pusher {
+		return &push.Pusher{Store: st, GitHub: client, Mirrors: mirrors, Token: token, BranchPattern: issueBranch}
+	}
+	conns.Open = func(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+		if adp == ghadapter.Name {
+			return ghapi.Open(ctx, c, ghHost, apiDeps, pusher)
+		}
+		return adapter.Open(ctx, adp, c)
+	}
+	px := proxy.New(proxy.Deps{
+		Store: st, Config: cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			h, err := conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			api, ok := h.(adapter.API)
+			if !ok {
+				return nil, fmt.Errorf("connection %s takes no calls", conn)
+			}
+			return api, nil
+		},
 	})
 	eng := engine.New(engine.Deps{
-		Store: st, GitHub: gh, Launcher: launcher, Agents: sets, Config: cfg,
-		SyncMirror:     func(ctx context.Context, repo string) error { return mirrors.Sync(ctx, repo, tokens.Write) },
+		Store: st, Sources: conns, Launcher: launcher, Agents: sets, Config: cfg,
 		Gate:           llmClient,
-		Reviews:        reviews,
 		ReconcileProxy: px.Reconcile,
 		Alerts:         alerts, Pings: sink, Clock: clock, Log: log,
 	})
@@ -208,7 +250,7 @@ func serve(ctx context.Context, o options) error {
 		}
 		died <- loopEnded(ctx, "engine loop")
 	}()
-	log.Info("controller started", "namespace", ns, "repos", first.Repos)
+	log.Info("controller started", "namespace", ns, "repos", first.Repos(config.ConnGitHub))
 
 	var failure error
 	select {
@@ -261,8 +303,67 @@ func pinnedSet(sets *k8s.AgentSets) func(string) (*agentfile.Set, error) {
 // issueBranch is the branch a create-ref push may make: jingles/issue-<n> for an
 // issue, as today's issue implementer; none for anything else.
 func issueBranch(run *core.Run) *regexp.Regexp {
-	if run.Kind != core.KindIssue {
+	if run.Subject.Kind != core.KindIssue {
 		return nil
 	}
-	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(run.Subject.Number) + `$`)
+	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(github.RefOf(run.Subject).Number) + `$`)
+}
+
+// connectionSecrets reads connection name's Secrets from their mounts under dir,
+// one directory per role holding the Secret's one key. The github connection
+// falls back to the environment for a role not mounted, as deploys before
+// connections set it, and takes its optional public token from there.
+func connectionSecrets(dir string, cfg *config.Config, name string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	var roles []string
+	if cn := cfg.Connections[name]; cn != nil {
+		roles = slices.Sorted(maps.Keys(cn.Secrets))
+	}
+	for _, role := range roles {
+		v, err := readSecret(filepath.Join(dir, name, role))
+		if err != nil {
+			return nil, fmt.Errorf("connection %s, secret %s: %w", name, role, err)
+		}
+		if v != nil {
+			out[role] = v
+		}
+	}
+	if name == config.ConnGitHub {
+		for role, env := range map[string]string{"write": config.EnvGitHubToken, "read": config.EnvGitHubRead, "public": config.EnvGitHubPublic} {
+			if v := os.Getenv(env); out[role] == nil && v != "" {
+				out[role] = []byte(v)
+			}
+		}
+	}
+	return out, nil
+}
+
+// readSecret is the one key of a mounted Secret, nil when it is not mounted.
+// Kubernetes adds dot entries (..data) beside the keys, which are skipped.
+func readSecret(dir string) ([]byte, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			keys = append(keys, e.Name())
+		}
+	}
+	if len(keys) != 1 {
+		return nil, fmt.Errorf("want one key in %s, found %d", dir, len(keys))
+	}
+	v, err := os.ReadFile(filepath.Join(dir, keys[0]))
+	return bytes.TrimSpace(v), err
+}
+
+// reviewDelivery is review delivery over a github connection's client: the
+// GitHub adapter's Upkeep, and its API's built-in for posting reviews.
+func reviewDelivery(api ghadapter.API, st *store.Store, alert func(kind, text string), clock core.Clock, log *slog.Logger) *review.Delivery {
+	client, _ := api.(*github.Client)
+	return &review.Delivery{Store: st, GitHub: client, Alert: alert, Clock: clock, Log: log}
 }

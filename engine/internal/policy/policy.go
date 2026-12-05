@@ -21,27 +21,29 @@ import (
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Variables the engine provides. Fetch results and let bindings of a scope are
 // added by name on top of RequestVars.
 const (
-	VarOld      = "old"       // the subject's previous snapshot (null at first sight)
-	VarNew      = "new"       // its current snapshot
-	VarSubject  = "subject"   // the snapshot the decision is about
-	VarRequest  = "request"   // the normalized api-proxy request
-	VarRun      = "run"       // id, agent, head_sha, pushed
-	VarMe       = "me"        // the owner's login
-	VarConfig   = "config"    // values from config.yaml
-	VarLastHead = "last_head" // head of this agent's last successful run on the subject
-	VarHeldFor  = "held_for"  // how long the current hold has lasted
-	VarLastEnd  = "last_end"  // end state of this agent's last successful run on the subject, or ""
-	VarNow      = "now"       // when the expression is evaluated, for ages such as an ask's
+	VarOld         = "old"          // the subject's previous snapshot (null at first sight)
+	VarNew         = "new"          // its current snapshot
+	VarSubject     = "subject"      // the snapshot the decision is about
+	VarRequest     = "request"      // the normalized api-proxy request
+	VarRun         = "run"          // id, agent, head_sha, pushed
+	VarMe          = "me"           // the owner's login
+	VarConfig      = "config"       // values from config.yaml
+	VarLastVersion = "last_version" // the subject's version at this agent's last successful run on it
+	VarHeldFor     = "held_for"     // how long the current hold has lasted
+	VarLastEnd     = "last_end"     // end state of this agent's last successful run on the subject, or ""
+	VarNow         = "now"          // when the expression is evaluated, for ages such as an ask's
 	// VarWatchedSince is when this agent first watched the subject's repo, so a
 	// first sight can tell a subject new since then from the backlog it found.
 	VarWatchedSince = "watched_since"
 	// VarEnds is every agent's last successful run on the subject, by agent name:
-	// {end, head}, so one agent can act on another's verdict (pr-handoff on the
+	// {end, version}, so one agent can act on another's verdict (pr-handoff on the
 	// reviewer's READY).
 	VarEnds = "ends"
 )
@@ -51,7 +53,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -66,12 +68,12 @@ const costLimit = 10_000_000
 const markedFn = "@marked" // '@' keeps it out of reach of expression authors
 
 var builtinTypes = map[string]*cel.Type{
-	VarMe:       cel.StringType,
-	VarLastHead: cel.StringType,
-	VarHeldFor:  cel.DurationType,
-	VarLastEnd:  cel.StringType,
-	VarNow:      cel.TimestampType,
-	VarEnds:     cel.MapType(cel.StringType, cel.DynType),
+	VarMe:          cel.StringType,
+	VarLastVersion: cel.StringType,
+	VarHeldFor:     cel.DurationType,
+	VarLastEnd:     cel.StringType,
+	VarNow:         cel.TimestampType,
+	VarEnds:        cel.MapType(cel.StringType, cel.DynType),
 
 	VarWatchedSince: cel.TimestampType,
 }
@@ -80,7 +82,7 @@ var builtinTypes = map[string]*cel.Type{
 // scope's fetches and lets may not shadow.
 func IsBuiltinVar(name string) bool {
 	switch name {
-	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastHead, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
+	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
 		return true
 	}
 	return false
@@ -171,19 +173,22 @@ type Program struct {
 func (p *Program) String() string { return p.src }
 
 // Compile compiles src to a program returning any type.
-func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false) }
+func (e *Env) Compile(src string) (*Program, error) { return e.compile(src, false, nil) }
 
 // CompileBool compiles src and requires it to return a bool (or dyn, checked when
 // it runs).
-func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true) }
+func (e *Env) CompileBool(src string) (*Program, error) { return e.compile(src, true, nil) }
 
-func (e *Env) compile(src string, wantBool bool) (*Program, error) {
+func (e *Env) compile(src string, wantBool bool, fields map[string]adapter.Type) (*Program, error) {
 	if strings.TrimSpace(src) == "" {
 		return nil, &CompileError{Expr: src, Detail: "empty expression"}
 	}
 	checked, iss := e.env.Compile(src)
 	if iss.Err() != nil {
 		return nil, &CompileError{Expr: src, Detail: iss.Err().Error()}
+	}
+	if err := checkFields(checked, fields); err != nil {
+		return nil, &CompileError{Expr: src, Detail: err.Error()}
 	}
 	if wantBool {
 		t := checked.OutputType()
@@ -282,7 +287,18 @@ func (e *Expr) IsZero() bool { return e == nil || e.Source == "" }
 
 // Compile compiles the expression in env; wantBool requires a predicate.
 func (e *Expr) Compile(env *Env, wantBool bool) error {
-	p, err := env.compile(e.Source, wantBool)
+	p, err := env.compile(e.Source, wantBool, nil)
+	if err != nil {
+		return err
+	}
+	e.prog = p
+	return nil
+}
+
+// CompileFields is Compile, also requiring every field the expression selects on
+// a variable of fields (old, new, subject) to be in that variable's schema.
+func (e *Expr) CompileFields(env *Env, wantBool bool, fields map[string]adapter.Type) error {
+	p, err := env.compile(e.Source, wantBool, fields)
 	if err != nil {
 		return err
 	}

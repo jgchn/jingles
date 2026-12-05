@@ -14,7 +14,10 @@ import (
 // scriptCluster is the least of config.yaml besides the shipped grants files.
 const scriptCluster = `
 owner: jgchn
-repos: [inference-sim/inference-sim, inference-sim/accuracy-dashboard]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim, inference-sim/accuracy-dashboard]
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
 `
@@ -78,14 +81,18 @@ func replaceMerge(dst, src *yaml.Node) {
 
 func TestScriptAgentGrantsLoad(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	if g := cfg.Agents["pr-assigner"]; g == nil || g.Act[0] != (GrantEntry{Action: "pr.review.request", Scope: "me-once", Max: 1}) {
+	if g := cfg.Grant("pr-assigner", "github"); g == nil || g.Act[0] != (GrantEntry{Action: "pr.review.request", Scope: "me-once", Max: 1}) {
 		t.Errorf("pr-assigner grant = %+v", g)
 	}
-	if g := cfg.Agents["pr-ci-approver"]; g == nil || g.Act[0] != (GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
+	if g := cfg.Grant("pr-ci-approver", "github"); g == nil || g.Act[0] != (GrantEntry{Action: "actions.runs.approve", Scope: "held-at-head"}) {
 		t.Errorf("pr-ci-approver grant = %+v", g)
 	}
+	// The digest's schedule subject has no connection, so every grant is off it.
+	if err := cfg.CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
+		t.Errorf("daily-digest: %v", err)
+	}
 	for _, a := range []string{"issue.timeline.read", "commits.read", "discussion.read", "search.read", "user.teams.read", "user.read", "actions.runs.read"} {
-		if !cfg.Actions[a].IsRead() {
+		if !cfg.Actions("github")[a].IsRead() {
 			t.Errorf("%s should be a read", a)
 		}
 	}
@@ -94,7 +101,7 @@ func TestScriptAgentGrantsLoad(t *testing.T) {
 // eval runs a scope's allow over vars, with config and me filled in.
 func eval(t *testing.T, cfg *Config, e *policy.Expr, vars map[string]any) bool {
 	t.Helper()
-	vars[policy.VarMe], vars[policy.VarConfig] = cfg.Owner, cfg.Values()
+	vars[policy.VarMe], vars[policy.VarConfig] = cfg.Owner, cfg.Values("github")
 	ok, err := e.Bool(context.Background(), vars)
 	if err != nil {
 		t.Logf("%s: %v", e.Source, err)
@@ -104,7 +111,7 @@ func eval(t *testing.T, cfg *Config, e *policy.Expr, vars map[string]any) bool {
 
 func TestMeOnce(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	allow := &cfg.Scopes["me-once"].Allow
+	allow := &cfg.Scopes("github")["me-once"].Allow
 	user := func(l string) map[string]any { return map[string]any{"login": l} }
 	vars := func(body map[string]any, prMut func(map[string]any), timeline []any) map[string]any {
 		pr := map[string]any{"state": "open", "user": user("alice"), "requested_reviewers": []any{user("bob")}}
@@ -155,12 +162,12 @@ func TestHeldAtHead(t *testing.T) {
 		}
 	}
 	auto := scriptGrants(t, "ci_approver: { mode: auto }\n")
-	allow := &auto.Scopes["held-at-head"].Allow
+	allow := &auto.Scopes("github")["held-at-head"].Allow
 	if !eval(t, auto, allow, vars(nil, nil)) {
 		t.Error("a held run at the head should be allowed in auto mode")
 	}
 	suggest := scriptGrants(t, "")
-	if eval(t, suggest, &suggest.Scopes["held-at-head"].Allow, vars(nil, nil)) {
+	if eval(t, suggest, &suggest.Scopes("github")["held-at-head"].Allow, vars(nil, nil)) {
 		t.Error("suggest mode approves nothing")
 	}
 	for name, v := range map[string]map[string]any{
@@ -179,7 +186,7 @@ func TestHeldAtHead(t *testing.T) {
 
 func TestDiscussionReadOnlyInWatchedRepos(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	when := &cfg.Actions["discussion.read"].GraphQL[0].When
+	when := &cfg.Actions("github")["discussion.read"].GraphQL[0].When
 	req := func(owner, name string) map[string]any {
 		return map[string]any{"request": map[string]any{"body": map[string]any{"owner": owner, "name": name}}}
 	}

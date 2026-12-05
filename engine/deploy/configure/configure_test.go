@@ -86,16 +86,16 @@ func TestRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
-	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos) != 2 ||
-		cfg.Posting.MyPRs != config.ModeManual || cfg.Alerts.Sink != config.SinkSlack ||
+	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
+		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
 	if cfg.Issues.Backfill {
 		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
-	if cfg.Agents["pr-fixer"] == nil || cfg.Agents["pr-assigner"] != nil || cfg.Actions["pr.review.request"] == nil {
-		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions)
+	if cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || cfg.Actions("github")["pr.review.request"] == nil {
+		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions("github"))
 	}
 	for _, f := range []string{"agents/assigner.py", "agents/pr-fixer.md", "agents/CLAUDE.md"} {
 		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
@@ -108,6 +108,29 @@ func TestRender(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(out, "secrets", "jingles-github", "GITHUB_TOKEN"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("secret file: %v %v", fi, err)
+	}
+}
+
+// ALERT_SINK=github makes the github-alerts connection, with the alerts token
+// as its only Secret.
+func TestRenderGitHubAlerts(t *testing.T) {
+	out, log, err := run(t, env(t, map[string]string{"ALERT_SINK": "github", "ALERT_ISSUE": "jgchn/jingles#7",
+		"GITHUB_ALERTS_TOKEN": "alerts-token"}), "testdata/agents")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cn := cfg.Connections[alertsGitHubConn]
+	if cfg.Alerts.Connection != alertsGitHubConn || cfg.Alerts.Issue != "jgchn/jingles#7" || cn == nil ||
+		cn.Secrets["write"] != alertsGitHubSecret || len(cn.Secrets) != 1 || cfg.Connections[alertsSlackConn] != nil {
+		t.Errorf("alerts = %+v, connection %+v", cfg.Alerts, cn)
 	}
 }
 
@@ -152,13 +175,15 @@ func TestDuplicateGrantKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := "actions:\n  pr.read:\n    rest: [{ method: GET, path: \"/repos/{repo}/pulls/{number}\" }]\n"
+	a := "connections:\n  github:\n    actions:\n      pr.read:\n        rest: [{ method: GET, path: \"/repos/{repo}/pulls/{number}\" }]\n"
+	g := "agents:\n  pr-fixer:\n    github: { read: [pr.read] }\n"
 	for name, c := range map[string]struct {
 		grants map[string][]byte
 		want   string
 	}{
-		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
-		"setting":          {map[string][]byte{"a.yaml": []byte("review:\n  approve: false\n")}, "review.approve is set in both settings.yaml and grants/a.yaml"},
+		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "connections.github.actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
+		"grant twice":      {map[string][]byte{"a.yaml": []byte(g), "b.yaml": []byte(g)}, "agents.pr-fixer.github is set in both grants/a.yaml and grants/b.yaml"},
+		"setting":          {map[string][]byte{"a.yaml": []byte("fixer:\n  rerun_flaky_once: false\n")}, "fixer.rerun_flaky_once is set in both settings.yaml and grants/a.yaml"},
 		"env value":        {map[string][]byte{"a.yaml": []byte("owner: someone\n")}, "owner is set in both jingles.env and grants/a.yaml"},
 		"image from grant": {map[string][]byte{"a.yaml": []byte("images:\n  agent: x\n")}, "images.agent is set in both jingles.env"},
 	} {
@@ -332,16 +357,24 @@ func TestKustomize(t *testing.T) {
 	if get(c, "image") != "ghcr.io/example/jingles:"+sha {
 		t.Errorf("image = %v", get(c, "image"))
 	}
+	var mounts []string
 	for _, m := range get(c, "volumeMounts").([]any) {
 		if get(m, "mountPath") == "/etc/jingles" && get(m, "subPath") != nil {
 			t.Error("jingles-config is mounted with a subPath, so it never reloads")
+		}
+		mounts = append(mounts, get(m, "mountPath").(string))
+	}
+	// The github and alerts connections' Secrets, by role, where their adapters look.
+	for _, dir := range []string{"github/write", "github/read", alertsSlackConn + "/" + alertsWebhook} {
+		if !slices.Contains(mounts, config.ConnectionSecretsDir+"/"+dir) {
+			t.Errorf("the controller does not mount connection Secret %s: %v", dir, mounts)
 		}
 	}
 	var envNames []string
 	for _, e := range get(c, "env").([]any) {
 		envNames = append(envNames, get(e, "name").(string))
 	}
-	for _, n := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "LITELLM_KEY", "SLACK_WEBHOOK_URL", "GITHUB_ALERTS_TOKEN"} {
+	for _, n := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "LITELLM_KEY"} {
 		if !slices.Contains(envNames, n) {
 			t.Errorf("the controller has no %s", n)
 		}
@@ -349,22 +382,13 @@ func TestKustomize(t *testing.T) {
 	if get(find(t, objs, "PersistentVolumeClaim", "jingles-engine-data"), "spec", "storageClassName") != "rwx" {
 		t.Error("the PVC has no StorageClass")
 	}
-	for _, s := range []string{"jingles-github", "jingles-github-read", "jingles-litellm", "jingles-alerts"} {
+	for _, s := range []string{"jingles-github", "jingles-github-read", "jingles-litellm", alertsSlackSecret} {
 		find(t, objs, "Secret", s)
 	}
 
 	verify := find(t, kustomize(t, filepath.Join(out, "verify")), "Job", "jingles-verify-agent")
 	if get(verify, "spec", "template", "spec", "containers", 0, "env", 0, "value") != "https://litellm.example.internal" {
 		t.Errorf("verify env: %v", get(verify, "spec", "template", "spec", "containers", 0, "env"))
-	}
-	plan := find(t, kustomize(t, filepath.Join(out, "cutover", "plan")), "Job", "jingles-import-plan")
-	cmd := get(plan, "spec", "template", "spec", "containers", 0, "command").([]any)
-	if cmd[len(cmd)-1] != "--dry-run" || get(plan, "spec", "template", "spec", "volumes", 1, "persistentVolumeClaim", "claimName") != "jingles-data" {
-		t.Errorf("plan Job: %v", get(plan, "spec", "template", "spec"))
-	}
-	imp := find(t, kustomize(t, filepath.Join(out, "cutover", "run")), "Job", "jingles-import")
-	if c := get(imp, "spec", "template", "spec", "containers", 0, "command").([]any); slices.Contains(c, any("--dry-run")) {
-		t.Error("the import Job is a dry run")
 	}
 }
 
@@ -412,6 +436,37 @@ func TestRenderValues(t *testing.T) {
 	} {
 		if _, _, err := run(t, e, "testdata/agents"); err == nil {
 			t.Errorf("%s: rendered", name)
+		}
+	}
+}
+
+// daily-digest is on only with SLACK_DIGEST_WEBHOOK_URL: configure adds its
+// connection and Secret, and without them drops its grant.
+func TestDigestConnection(t *testing.T) {
+	agents := "../../../config/agents"
+	for _, url := range []string{"", "https://hooks.slack.com/services/digest-secret"} {
+		out, log, err := run(t, env(t, map[string]string{"SLACK_DIGEST_WEBHOOK_URL": url}), agents)
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", url, err, log)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on := url != ""
+		if (cfg.Connections["slack-digest"] != nil) != on || (cfg.Grant("daily-digest", "slack-digest") != nil) != on ||
+			(cfg.Grant("daily-digest", "jingles") != nil) != on {
+			t.Errorf("%q: connection %v, grants %v", url, cfg.Connections["slack-digest"], cfg.Agents["daily-digest"])
+		}
+		if strings.Contains(string(b), "digest-secret") {
+			t.Errorf("config.yaml carries the webhook URL")
+		}
+		if !on && !strings.Contains(log, "SLACK_DIGEST_WEBHOOK_URL") {
+			t.Errorf("no hint to turn it on:\n%s", log)
 		}
 	}
 }

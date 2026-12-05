@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/sandbox"
 )
 

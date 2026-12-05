@@ -52,7 +52,7 @@ func TestPushBundlesTheNewCommits(t *testing.T) {
 	}
 	sent := p.sent()
 	var req core.PushRequest
-	if len(sent) != 1 || sent[0].RawPath != core.ProxyPushPath || sent[0].Method != "POST" ||
+	if len(sent) != 1 || sent[0].RawPath != "/github"+core.PushPath || sent[0].Method != "POST" ||
 		sent[0].Auth != "Bearer run-token-value" || json.Unmarshal(sent[0].Body, &req) != nil ||
 		req != (core.PushRequest{Commit: head}) {
 		t.Fatalf("sent %+v", sent)

@@ -51,15 +51,6 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-func TestTokensFromEnv(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "w")
-	t.Setenv("GITHUB_READ_TOKEN", "r")
-	t.Setenv("GITHUB_PUBLIC_TOKEN", "")
-	if got := TokensFromEnv(); got != (Tokens{Write: "w", Read: "r"}) {
-		t.Errorf("TokensFromEnv = %+v", got)
-	}
-}
-
 func TestConditionalGet(t *testing.T) {
 	tag := `"v1"`
 	f := newFake(t, map[string]any{

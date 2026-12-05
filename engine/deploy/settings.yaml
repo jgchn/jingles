@@ -1,14 +1,35 @@
 # The settings half of config.yaml (engine/internal/config). engine/deploy/configure
 # fills in the values jingles.env holds, merges every config/agents/grants/*.yaml (the
-# grants, actions, and scopes), and validates the result into generated/config.yaml.
+# grants, and each connection's actions and scopes), and validates the result into
+# generated/config.yaml.
 # Edit this file only to change a default jingles.env does not cover; nothing here is
 # specific to one install. Never put secrets here: they come from the jingles-* Secrets.
 # Quote every HH:MM value: unquoted, YAML reads 08:00 as the number 480.
 #
-# Set by configure from jingles.env: owner, namespace, timezone, repos, llm.base_url,
-# llm.litellm_aliases (LITELLM_MODEL_ALIAS), posting (POSTING), ci_approver.mode
-# (CI_APPROVER_MODE), issues.backfill (ISSUES_BACKFILL), alerts.sink and alerts.github_issue (ALERT_SINK, ALERT_ISSUE),
-# and images (IMAGE).
+# Set by configure from jingles.env: owner, namespace, timezone, connections.github.repos
+# (REPOS), connections.github.settings.posting.default (POSTING), llm.base_url,
+# llm.litellm_aliases (LITELLM_MODEL_ALIAS), ci_approver.mode (CI_APPROVER_MODE),
+# issues.backfill (ISSUES_BACKFILL), images (IMAGE), and from ALERT_SINK the alerts
+# connection (slack-alerts or github-alerts) with alerts.connection and alerts.webhook
+# or alerts.issue (ALERT_ISSUE).
+
+# A connection is one use of an adapter: its Secrets, repos, settings, and (from the
+# grants files) actions and scopes. Its name is its subjects' origin, and is the
+# adapter's name alone or with a -suffix. A second GitHub organization is a second
+# connection, for example github-jgchn with its own write Secret, which you create
+# yourself (engine/deploy/README.md); agents' grants name the connections they use.
+connections:
+  github:
+    adapter: github
+    secrets: { write: jingles-github, read: jingles-github-read }   # configure renders both
+    settings:
+      posting:
+        default: manual            # manual: every action but a review waits for me; auto: they go out
+        auto_authors: []           # logins whose PRs are always auto, e.g. [jgchn]
+      review:
+        include_team_requests: true
+        ignore_checks: []          # check names that hold back neither a review nor an approval
+        approve: true              # a READY review of others' PRs approves them (scope when-green)
 
 models:
   defaults:
@@ -19,11 +40,6 @@ models:
 llm:
   litellm_aliases: {}              # e.g. { claude-opus-5-5: <proxy model name> }
 
-review:
-  include_team_requests: true
-  stale_after: 48h                 # no human activity this long: the subject goes dormant
-  ignore_checks: []                # check names that hold back neither a review nor an approval
-  approve: true                    # a READY review of others' PRs approves them (scope when-green)
 fixer:
   handle_ci_failures: true
   handle_merge_conflicts: true     # merge base into branch, never rebase
@@ -77,10 +93,21 @@ limits:
   agent_timeout: 60m
   test_timeout: 15m
   calls_per_run: 20                # successful calls of one action per run, when its grant has no max
+  stale_after: 48h                 # no human activity this long: the subject goes dormant
 
+# Alerts and pings go through a connection's adapter: a Slack connection's webhook
+# (alerts.webhook, one of its secret roles) or a GitHub connection's issue comment
+# (alerts.issue, owner/repo#number). configure sets the connection from jingles.env.
 alerts:
-  slack_webhook_env: SLACK_WEBHOOK_URL   # must match the controller's env (base/controller.yaml)
   quiet_hours: "20:00-08:00"
+
+# The daily retention pass (0 keeps forever). Runs rows always stay, and a closed
+# subject's snapshot goes once it closed longer than the longest closed_within of
+# the agents; nothing of a queued or running run is deleted.
+retention:
+  run_dirs: 30d                    # runs/<id>/ with its transcript, after the run ended
+  audit: 90d                       # entries still pending or unknown always stay
+  closed_state: 90d                # pings and agents' state on a subject, after it closed
 
 # Deployment wiring: the names and ports here must match base/, which configure checks.
 cluster:
@@ -96,3 +123,4 @@ cluster:
   agents_label: jingles.io/agents
   agents_kept: 5                   # newest agents ConfigMaps kept, besides those runs pin
   sandbox_worktree_size: 10Gi
+  run_cache_size: 5Gi              # a run's dependency cache; past it, the deps Job keeps none

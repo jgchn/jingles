@@ -30,7 +30,7 @@ type user struct {
 // reviews lists the PR's reviews with the write token, which alone sees my
 // pending one.
 func (d *Delivery) reviews(ctx context.Context, k core.SubjectKey) ([]ghReview, error) {
-	return github.GetAll[ghReview](ctx, d.GitHub, core.TokenWrite, reviewsPath(k)+"?per_page=100", "")
+	return github.GetAll[ghReview](ctx, d.GitHub, core.TokenWrite, reviewsPath(github.RefOf(k))+"?per_page=100", "")
 }
 
 func (d *Delivery) mine(r *ghReview) bool {
@@ -66,7 +66,7 @@ func (d *Delivery) agents(ctx context.Context, r *ghReview) bool {
 
 func (d *Delivery) deletePending(ctx context.Context, k core.SubjectKey, id int64) error {
 	resp, err := d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(k), id),
+		Token: core.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(github.RefOf(k)), id),
 	})
 	switch {
 	case err != nil:

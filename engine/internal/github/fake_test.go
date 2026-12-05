@@ -24,7 +24,7 @@ const (
 var (
 	headSHA = strings.Repeat("a", 40)
 	t0      = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	prKey   = core.SubjectKey{Repo: repo, Number: 7}
+	prKey   = Ref{Repo: repo, Number: 7}
 )
 
 // at is t0 plus h hours, as GitHub writes times.

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // tests/test_jobs_launcher.py's cases about starting and finishing runs that the
@@ -75,23 +75,20 @@ func TestRunLifecycle(t *testing.T) {
 	t.Run("the mirror syncs before a checkout run, and a failed sync keeps it queued", func(t *testing.T) {
 		// test_mirror_synced_before_start_and_failure_keeps_queued
 		h := newHarness(t)
-		var synced []string
 		fail := true
-		h.deps.SyncMirror = func(_ context.Context, r string) error {
-			synced = append(synced, r)
+		h.mirrors.sync = func(string) error {
 			if fail {
 				return errors.New("fetch failed")
 			}
 			return nil
 		}
-		h.e = New(h.deps)
 		h.gh.set(pr(1, checks(green)))
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/queued/a")
 		fail = false
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/running/a")
-		if !slices.Equal(synced, []string{repo, repo}) || !slices.Contains(h.alerts.kinds(), "github") {
+		if synced := h.mirrors.synced; !slices.Equal(synced, []string{repo, repo}) || !slices.Contains(h.alerts.kinds(), "github") {
 			t.Errorf("synced %q, alerts %q", synced, h.alerts.kinds())
 		}
 	})
@@ -135,7 +132,7 @@ func TestRunLifecycle(t *testing.T) {
 		h.step()
 		var started []string
 		for _, spec := range h.l.launched {
-			started = append(started, fmt.Sprintf("#%d/%s", spec.Run.Subject.Number, spec.Run.Trigger))
+			started = append(started, fmt.Sprintf("#%d/%s", github.RefOf(spec.Run.Subject).Number, spec.Run.Trigger))
 		}
 		if want := []string{"#5/new_code", "#104/reopened", "#101/first_sight", "#102/first_sight"}; !slices.Equal(started, want) {
 			t.Errorf("started %q, want %q", started, want)
@@ -151,8 +148,7 @@ func TestRunLifecycle(t *testing.T) {
 	t.Run("review delivery ticks once per watch interval", func(t *testing.T) {
 		h := newHarness(t)
 		reviews := &countingBuiltin{}
-		h.deps.Reviews = reviews
-		h.e = New(h.deps)
+		h.reviews = reviews
 		for range 24 { // two minutes of Ticks
 			h.e.Step(h.ctx)
 			h.clock.Advance(Tick)

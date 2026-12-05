@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // snapshot records every path and mtime under root.
@@ -89,7 +87,7 @@ func TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith(t *testing.T) {
 	pushed := gitT(t, "", "--git-dir", m.mirror, "commit-tree", "-p", m.head, "-m", "fix", tree)
 	other := gitT(t, "", "--git-dir", m.mirror, "commit-tree", "-m", "unrelated", tree)
 	prepare := func(requested string) string {
-		w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Kind: core.KindPR, Number: 7, Requested: requested}
+		w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Ref: "refs/pull/7/head", Requested: requested}
 		sha, err := w.Prepare("", "")
 		if err != nil {
 			t.Fatal(err)
@@ -134,7 +132,7 @@ func TestIssueRunsCheckOutTheDefaultBranchTip(t *testing.T) {
 	gitT(t, m.src, "commit", "-qm", "main moves on")
 	gitT(t, "", "--git-dir", m.mirror, "fetch", "-q", m.src, "+refs/heads/*:refs/heads/*")
 	tip := gitT(t, m.src, "rev-parse", "HEAD")
-	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 2819), Kind: core.KindIssue, Number: 2819}
+	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 2819), Ref: "HEAD"}
 	sha, err := w.Prepare("", "")
 	if err != nil || sha != tip || gitT(t, w.Dir, "rev-parse", "HEAD") != tip {
 		t.Fatalf("issue checkout = %s, %v; want the default branch tip %s", sha, err, tip)

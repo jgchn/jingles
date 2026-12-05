@@ -80,9 +80,20 @@ type LaunchSpec struct {
 	Sandbox  bool
 	// Token is the per-run token, handed to the pod through a Secret; it is not
 	// stored anywhere else.
-	Token   string
+	Token string
+	// Env and Mounts are what the subject's Workspace adds; the contract's env
+	// wins over Env.
 	Env     map[string]string
+	Mounts  []Mount
 	Timeout time.Duration
+}
+
+// Mount is a directory of the controller's volume a run's pod sees. A writable
+// one is created before the launch.
+type Mount struct {
+	Source   string // a path on the controller's volume
+	Path     string // where the pod sees it; "" means Source
+	ReadOnly bool
 }
 
 // JobPhase is what the launcher can tell about a run's pod.

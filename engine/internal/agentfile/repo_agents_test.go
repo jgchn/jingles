@@ -11,17 +11,16 @@ import (
 // The real config/agents/ directory, as deploy builds the agents ConfigMap from it.
 const repoAgentsDir = "../../../config/agents"
 
-// TestRepoAgentsLoad keeps the script agents valid as the engine reads them, and makes
-// sure no other agent file in the repo is disabled.
+// TestRepoAgentsLoad keeps every agent file in the repo valid as the engine reads
+// it, its CEL checked against its source kind's schema, and the script agents as
+// they run.
 func TestRepoAgentsLoad(t *testing.T) {
 	s, err := LoadDir(repoAgentsDir)
 	if err != nil {
 		t.Fatalf("LoadDir: %v", err)
 	}
 	for _, p := range s.Problems {
-		if p.Agent == "pr-assigner" || p.Agent == "pr-ci-approver" {
-			t.Errorf("%v", p)
-		}
+		t.Errorf("%v", p)
 	}
 	for _, want := range []struct {
 		name, run string
@@ -41,8 +40,8 @@ func TestRepoAgentsLoad(t *testing.T) {
 		if a.Runtime != core.RuntimeScript || a.Run != want.run || a.Checkout != core.CheckoutRead {
 			t.Errorf("%s: runtime %s, run %s, checkout %s", want.name, a.Runtime, a.Run, a.Checkout)
 		}
-		if a.Watch == nil || a.Watch.Subject != core.KindPR || a.FirstSight.IsZero() || len(a.Triggers) == 0 {
-			t.Errorf("%s: watch %+v, triggers %d", want.name, a.Watch, len(a.Triggers))
+		if a.Source == nil || a.Source.Kind != core.KindPR || a.FirstSight.IsZero() || len(a.Triggers) == 0 {
+			t.Errorf("%s: source %+v, triggers %d", want.name, a.Source, len(a.Triggers))
 		}
 		if got := a.EndStates(); !slices.Equal(got, want.ends) {
 			t.Errorf("%s: ends %v, want %v", want.name, got, want.ends)
@@ -59,5 +58,10 @@ func TestRepoAgentsLoad(t *testing.T) {
 		if !strings.HasPrefix(s.Files[a.Run], "#!/usr/bin/env python3\n") {
 			t.Errorf("%s: %s has no python3 #! line", want.name, a.Run)
 		}
+	}
+	// The digest: a script on the built-in schedule, the first agent with no GitHub subject.
+	if a := s.Agents["daily-digest"]; a == nil || a.Runtime != core.RuntimeScript || a.Run != "digest.py" ||
+		a.Source == nil || a.Source.Adapter != "schedule" || !slices.Equal(a.EndStates(), []string{"DONE"}) {
+		t.Errorf("daily-digest: %+v", a)
 	}
 }

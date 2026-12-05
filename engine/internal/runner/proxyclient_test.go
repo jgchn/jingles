@@ -48,6 +48,7 @@ func newFakeProxy(t *testing.T) *fakeProxy {
 	writeFile(t, token, "run-token-value\n")
 	t.Setenv(core.EnvProxyURL, srv.URL+"/")
 	t.Setenv(core.EnvTokenFile, token)
+	t.Setenv(core.EnvConnection, "github")
 	// Tokens in the env must never be used.
 	t.Setenv("JINGLES_RUN_TOKEN", "env-token")
 	t.Setenv("GITHUB_TOKEN", "rw-token")
@@ -120,7 +121,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
-	os.WriteFile(cfg, []byte("owner: jgchn\nrepos: ["+testRepo+"]\nllm: { base_url: \"https://litellm.test\" }\n"+
+	os.WriteFile(cfg, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+testRepo+"] } }\nllm: { base_url: \"https://litellm.test\" }\n"+
 		"images: { agent: img, sandbox: img }\n"), 0o644)
 	os.Setenv("JINGLES_CONFIG", cfg)
 	code := m.Run()

@@ -6,13 +6,13 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Scenarios for what the shipped script agents' files declare.
 func TestShippedScriptAgents(t *testing.T) {
 	t.Run("the assigner waits for auto posting", func(t *testing.T) {
-		h := newHarness(t, withScripts, managed("{ my_prs: manual, others_prs: manual }"))
+		h := newHarness(t, withScripts, managed("{ default: manual }"))
 		h.gh.set(pr(1, notRequested, checks(green)))
 		h.step()
 		h.step()
@@ -35,8 +35,8 @@ func TestShippedScriptAgents(t *testing.T) {
 	// the undraft that follows is no new review.
 	t.Run("a READY of the implementer's draft hands it off", func(t *testing.T) {
 		h := newHarness(t)
-		draft := func(opts ...prOpt) *core.PR {
-			return pr(5, append([]prOpt{mine, checks(green), func(p *core.PR) {
+		draft := func(opts ...prOpt) *github.PR {
+			return pr(5, append([]prOpt{mine, checks(green), func(p *github.PR) {
 				p.Draft, p.HeadRef, p.HeadRepo = true, "jingles/issue-4", repo
 			}}, opts...)...)
 		}
@@ -46,7 +46,7 @@ func TestShippedScriptAgents(t *testing.T) {
 		h.step() // the ready ping of a draft goes; pr-handoff starts
 		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/running/a")
 		h.finish(5, "READY_FOR_REVIEW", "Marked the draft PR ready for review and requested @erin.")
-		h.gh.set(draft(func(p *core.PR) { p.Draft = false }))
+		h.gh.set(draft(func(p *github.PR) { p.Draft = false }))
 		h.step()
 		h.step()
 		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/succeeded/a")
@@ -55,7 +55,7 @@ func TestShippedScriptAgents(t *testing.T) {
 		}
 
 		// Not my other PRs, drafts included: a READY of one pings as ever.
-		h.gh.set(pr(6, mine, checks(green), func(p *core.PR) { p.Draft = true }))
+		h.gh.set(pr(6, mine, checks(green), func(p *github.PR) { p.Draft = true }))
 		h.step()
 		h.finish(6, "READY", "")
 		h.step()

@@ -3,11 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
@@ -47,26 +49,8 @@ func (c *Config) validate() error {
 	loc, err := time.LoadLocation(c.Timezone)
 	e.wrap("timezone", err)
 	c.loc = loc
-	if len(c.Repos) == 0 {
-		e.add("repos", "list at least one owner/name")
-	}
-	for i, r := range c.Repos {
-		if !core.ValidRepo(r) {
-			e.add(fmt.Sprintf("repos[%d]", i), "want owner/name, got %q", r)
-		} else if slices.Index(c.Repos, r) != i {
-			e.add(fmt.Sprintf("repos[%d]", i), "%s listed twice", r)
-		}
-	}
 	if c.LLM.BaseURL == "" {
 		e.add("llm.base_url", "required")
-	}
-	for _, m := range []struct {
-		path string
-		v    Mode
-	}{{"posting.my_prs", c.Posting.MyPRs}, {"posting.others_prs", c.Posting.OthersPRs}} {
-		if m.v != ModeManual && m.v != ModeAuto {
-			e.add(m.path, "must be manual or auto, got %q", m.v)
-		}
 	}
 	if c.CIApprover.Mode != "suggest" && c.CIApprover.Mode != "auto" {
 		e.add("ci_approver.mode", "must be suggest or auto")
@@ -89,12 +73,20 @@ func (c *Config) validate() error {
 			e.add(name, "must be at least 1")
 		}
 	}
+	for name, d := range map[string]Duration{
+		"retention.run_dirs": c.Retention.RunDirs, "retention.audit": c.Retention.Audit,
+		"retention.closed_state": c.Retention.ClosedState,
+	} {
+		if d < 0 {
+			e.add(name, "must not be negative")
+		}
+	}
 	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
 		e.add("issues.reviewers", "must be between 0 and 10")
 	}
 	for repo := range c.Issues.Repos {
-		if !slices.Contains(c.Repos, repo) {
-			e.add("issues.repos."+repo, "not a watched repo")
+		if !slices.ContainsFunc(sortedKeys(c.Connections), func(n string) bool { return slices.Contains(c.Repos(n), repo) }) {
+			e.add("issues.repos."+repo, "not a repo of any connection")
 		}
 	}
 	c.validateAlerts(&e)
@@ -105,32 +97,196 @@ func (c *Config) validate() error {
 	}
 
 	c.values = c.celValues()
-	for _, name := range sortedKeys(c.Actions) {
-		c.validateAction("actions."+name, name, c.Actions[name], &e)
+	c.connValues = map[string]map[string]any{}
+	if len(c.Connections) == 0 {
+		e.add("connections", "configure at least one")
 	}
-	for _, name := range sortedKeys(c.Scopes) {
-		c.validateScope("scopes."+name, name, c.Scopes[name], &e)
+	for _, name := range sortedKeys(c.Connections) {
+		c.validateConnection("connections."+name, name, &e)
 	}
 	for _, name := range sortedKeys(c.Agents) {
-		c.validateGrant("agents."+name, name, c.Agents[name], &e)
+		path := "agents." + name
+		if !agentNameRE.MatchString(name) {
+			e.add(path, "agent names are lowercase words joined by -")
+		}
+		if len(c.Agents[name]) == 0 {
+			e.add(path, "empty grant")
+		}
+		for _, conn := range sortedKeys(c.Agents[name]) {
+			if c.Connections[conn] == nil && builtinActions(conn) == nil {
+				e.add(path+"."+conn, "no connection %s in connections:", conn)
+				continue
+			}
+			c.validateGrant(path+"."+conn, conn, c.Agents[name][conn], &e)
+		}
 	}
 	return errors.Join(e...)
 }
 
+var (
+	secretNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	secretRoleRE = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+)
+
+// SecretVolume is the controller's volume for one connection Secret, a DNS label
+// as connection and role names are.
+func SecretVolume(conn, role string) string { return "conn-" + conn + "-" + role }
+
+func (c *Config) validateConnection(path, name string, e *errs) {
+	cn := c.Connections[name]
+	if cn == nil {
+		e.add(path, "empty connection")
+		return
+	}
+	if !core.ValidOrigin(name) {
+		e.add(path, "connection names are lowercase words joined by -, as they name subjects' origin")
+	}
+	info, ok := adapter.Lookup(cn.Adapter)
+	switch {
+	case cn.Adapter == "":
+		e.add(path+".adapter", "required (%s)", strings.Join(adapter.Names(), ", "))
+	case !ok:
+		e.add(path+".adapter", "unknown adapter %q (%s)", cn.Adapter, strings.Join(adapter.Names(), ", "))
+	case info.Builtin:
+		e.add(path+".adapter", "%s is built in: agent files use it with no connection", cn.Adapter)
+	case adapter.ForConnection(name) != cn.Adapter:
+		// Agent files load without config.yaml, and find a source's adapter by its
+		// connection's name alone.
+		e.add(path, "a connection of adapter %s is named %s or %s-<suffix>", cn.Adapter, cn.Adapter, cn.Adapter)
+	}
+	for role, secret := range cn.Secrets {
+		if !secretRoleRE.MatchString(role) || !secretNameRE.MatchString(secret) || len(secret) > 63 {
+			e.add(path+".secrets."+role, "want a lowercase role naming a Secret, got %s: %q", role, secret)
+		} else if len(SecretVolume(name, role)) > 63 {
+			e.add(path+".secrets."+role, "connection and role names too long for a volume name")
+		}
+	}
+	if ok && info.Settings != nil {
+		raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
+		raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+		set, err := info.Settings(raw)
+		if err != nil {
+			e.add(path, "%v", err)
+		} else {
+			delete(set, "repos") // stays in Repos, which grants check against
+			cn.Settings = set
+		}
+	}
+	c.connValues[name] = c.valuesOn(cn)
+	if ok && info.Actions != nil {
+		c.adapterActions(path, cn, info, e)
+	} else {
+		for _, an := range sortedKeys(cn.Actions) {
+			c.validateAction(path+".actions."+an, an, cn.Actions[an], e)
+		}
+	}
+	for _, sn := range sortedKeys(cn.Scopes) {
+		c.validateScope(path+".scopes."+sn, name, sn, cn.Scopes[sn], e)
+	}
+}
+
+// subjectFields are the schemas a connection's subjects may have: one per kind
+// of its adapter.
+func (c *Config) subjectFields(conn string) []map[string]adapter.Type {
+	info, ok := adapter.Lookup(c.Connections[conn].Adapter)
+	if !ok {
+		return nil
+	}
+	var out []map[string]adapter.Type
+	for _, k := range info.Kinds {
+		out = append(out, map[string]adapter.Type{policy.VarSubject: k.Type()})
+	}
+	return out
+}
+
+// CheckAgent checks agent's grants against its source, the join of an agent file
+// and config.yaml: source names connection conn (adapter adp, subjects of kind),
+// or conn is "" for an agent without a source. Its subjects: is checked against
+// the kind's schema, and every grant on another connection must say what it may
+// reach, as nothing there is bound to the subject.
+func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) error {
+	var e errs
+	grants := c.Agents[agent]
+	if conn != "" {
+		cn := c.Connections[conn]
+		switch {
+		case cn == nil:
+			e.add(agent, "source.connection %s is not in config.yaml's connections:", conn)
+		case cn.Adapter != adp:
+			e.add(agent, "source.connection %s is a %s connection, not %s", conn, cn.Adapter, adp)
+		default:
+			info, _ := adapter.Lookup(adp)
+			if g := grants[conn]; g != nil && !g.Subjects.IsZero() && info != nil {
+				if schema, ok := info.Kind(kind); ok {
+					// A copy, so the shared, compiled program stays the one load made.
+					x := g.Subjects
+					e.wrap(fmt.Sprintf("agents.%s.%s.subjects", agent, conn),
+						x.CompileFields(policy.MustEnv(policy.SubjectVars...), true, map[string]adapter.Type{policy.VarSubject: schema.Type()}))
+				}
+			}
+		}
+	}
+	for _, other := range sortedKeys(grants) {
+		g := grants[other]
+		if other == conn || g == nil {
+			continue
+		}
+		path := fmt.Sprintf("agents.%s.%s", agent, other)
+		if !g.Subjects.IsZero() {
+			e.add(path+".subjects", "only the source's connection (%s) has subjects", orNone(conn))
+		}
+		for i, en := range g.Read {
+			if en.Target != TargetRepo && !ownTarget(c.Actions(other)[en.Action]) {
+				e.add(fmt.Sprintf("%s.read[%d]", path, i), "%s is off the subject's connection (%s), so it needs target: repo (the connection's repos)", en.Action, orNone(conn))
+			}
+		}
+		for i, en := range g.Act {
+			if ownTarget(c.Actions(other)[en.Action]) {
+				continue
+			}
+			if s := c.Scopes(other)[en.Scope]; s == nil || s.Target == "" {
+				e.add(fmt.Sprintf("%s.act[%d]", path, i), "%s is off the subject's connection (%s), so it needs a scope that names its target", en.Action, orNone(conn))
+			}
+		}
+	}
+	return errors.Join(e...)
+}
+
+// ownTarget reports whether an action names what it reaches itself, so a grant
+// of it off the subject's connection needs no target: or scope: a Slack post
+// (its webhooks), or a jingles API read (the engine's own data, which has no
+// repo to bind to and is read whole, bounded by the API's window).
+func ownTarget(a *Action) bool { return a != nil && a.Spec != nil && a.Spec.Target != "" }
+
+func orNone(conn string) string {
+	if conn == "" {
+		return "none"
+	}
+	return conn
+}
+
 func (c *Config) validateAlerts(e *errs) {
 	a := c.Alerts
-	switch a.Sink {
-	case SinkNone:
-	case SinkSlack:
-		if a.SlackWebhookEnv == "" {
-			e.add("alerts.slack_webhook_env", "required for the slack sink")
+	cn := c.Connections[a.Connection]
+	// The destination's form is the adapter's; these are the two with a Notifier.
+	switch {
+	case a.Connection == "":
+		if a.To() != "" {
+			e.add("alerts.connection", "required with webhook or issue")
 		}
-	case SinkGitHub:
-		if !issueRefRE.MatchString(a.GitHubIssue) {
-			e.add("alerts.github_issue", "want owner/repo#number for the github sink, got %q", a.GitHubIssue)
+	case cn == nil:
+		e.add("alerts.connection", "no connection %s in connections:", a.Connection)
+	case cn.Adapter == "slack":
+		if a.Issue != "" || cn.Secrets[a.Webhook] == "" {
+			e.add("alerts.webhook", "want one of connection %s's webhooks (%s), got %q",
+				a.Connection, strings.Join(sortedKeys(cn.Secrets), ", "), a.Webhook)
+		}
+	case cn.Adapter == "github":
+		if a.Webhook != "" || !issueRefRE.MatchString(a.Issue) {
+			e.add("alerts.issue", "want owner/repo#number on connection %s, got %q", a.Connection, a.Issue)
 		}
 	default:
-		e.add("alerts.sink", "must be none, slack, or github, got %q", a.Sink)
+		e.add("alerts.connection", "a %s connection cannot take alerts", cn.Adapter)
 	}
 	if a.QuietHours != "" {
 		r, err := parseTimeRange(a.QuietHours)
@@ -139,25 +295,46 @@ func (c *Config) validateAlerts(e *errs) {
 	}
 }
 
-func (c *Config) validateGrant(path, agent string, g *Grant, e *errs) {
-	if !agentNameRE.MatchString(agent) {
-		e.add(path, "agent names are lowercase words joined by -")
-	}
+func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	if g == nil {
 		e.add(path, "empty grant")
 		return
 	}
 	if !g.Subjects.IsZero() {
-		e.wrap(path+".subjects", g.Subjects.Compile(policy.MustEnv(policy.SubjectVars...), true))
+		// The agent's kind is known only with its file (CheckAgent), so here the
+		// predicate must fit at least one kind of the connection's adapter.
+		env := policy.MustEnv(policy.SubjectVars...)
+		err := g.Subjects.Compile(env, true)
+		if fields := c.subjectFields(conn); err == nil && len(fields) > 0 {
+			for _, f := range fields {
+				x := g.Subjects
+				if err = x.CompileFields(env, true, f); err == nil {
+					break
+				}
+			}
+		}
+		e.wrap(path+".subjects", err)
 	}
 	for i, r := range g.Repos {
-		if !slices.Contains(c.Repos, r) {
-			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%q is not a watched repo", r)
+		if !slices.Contains(c.Repos(conn), r) {
+			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%q is not a repo of connection %s", r, conn)
 		}
 	}
+	if g.Target != "" && g.Target != TargetSubject && g.Target != TargetRepo {
+		e.add(path+".target", "must be subject or repo, got %q", g.Target)
+	}
+	// The grant's target is the default of its entries.
+	for _, es := range [][]GrantEntry{g.Read, g.Act} {
+		for i := range es {
+			if es[i].Target == "" {
+				es[i].Target = g.Target
+			}
+		}
+	}
+	actions, scopes := c.Actions(conn), c.Scopes(conn)
 	for i, en := range g.Read {
 		p := fmt.Sprintf("%s.read[%d]", path, i)
-		a := c.Actions[en.Action]
+		a := actions[en.Action]
 		switch {
 		case a == nil:
 			e.add(p, "unknown action %q", en.Action)
@@ -173,14 +350,14 @@ func (c *Config) validateGrant(path, agent string, g *Grant, e *errs) {
 	}
 	for i, en := range g.Act {
 		p := fmt.Sprintf("%s.act[%d]", path, i)
-		a := c.Actions[en.Action]
+		a := actions[en.Action]
 		switch {
 		case a == nil:
 			e.add(p, "unknown action %q", en.Action)
 		case a.IsRead():
 			e.add(p, "%s is a read action; grant it under read:", en.Action)
 		}
-		if en.Scope != "" && c.Scopes[en.Scope] == nil {
+		if en.Scope != "" && scopes[en.Scope] == nil {
 			e.add(p, "unknown scope %q", en.Scope)
 		}
 		if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
@@ -193,9 +370,43 @@ func (c *Config) validateGrant(path, agent string, g *Grant, e *errs) {
 	}
 }
 
+// adapterActions has the adapter check the actions of a connection whose adapter
+// declares its own (Info.Actions), and records each one's spec.
+func (c *Config) adapterActions(path string, cn *Connection, info *adapter.Info, e *errs) {
+	raw := map[string]map[string]any{}
+	for an, a := range cn.Actions {
+		if a != nil && (len(a.REST) > 0 || len(a.GraphQL) > 0 || a.Builtin != "" || len(a.BodyFields) > 0 ||
+			len(a.RedirectHosts) > 0 || a.Token != "") {
+			e.add(path+".actions."+an, "a %s action is the adapter's: it takes only the adapter's settings", cn.Adapter)
+			continue
+		}
+		raw[an] = map[string]any{}
+		if a != nil {
+			raw[an] = toCEL(reflect.ValueOf(a.Settings)).(map[string]any)
+		}
+	}
+	specs, err := info.Actions(raw, sortedKeys(cn.Secrets))
+	if err != nil {
+		e.add(path+".actions", "%v", err)
+		return
+	}
+	for an, spec := range specs {
+		if cn.Actions == nil {
+			cn.Actions = map[string]*Action{}
+		}
+		if cn.Actions[an] == nil {
+			cn.Actions[an] = &Action{}
+		}
+		cn.Actions[an].Spec = &spec
+	}
+}
+
 func (c *Config) validateAction(path, name string, a *Action, e *errs) {
 	if !actionNameRE.MatchString(name) {
 		e.add(path, "action names are resource.action, for example pr.review")
+	}
+	if a != nil && len(a.Settings) > 0 {
+		e.add(path, "unknown field %s", strings.Join(sortedKeys(a.Settings), ", "))
 	}
 	if a == nil || (len(a.REST) == 0 && len(a.GraphQL) == 0 && a.Builtin == "") {
 		e.add(path, "needs rest, graphql, or builtin")
@@ -270,7 +481,7 @@ func (c *Config) validateAction(path, name string, a *Action, e *errs) {
 	}
 }
 
-func (c *Config) validateScope(path, name string, s *Scope, e *errs) {
+func (c *Config) validateScope(path, conn, name string, s *Scope, e *errs) {
 	if !scopeNameRE.MatchString(name) {
 		e.add(path, "scope names are lowercase words joined by -")
 	}
@@ -290,7 +501,7 @@ func (c *Config) validateScope(path, name string, s *Scope, e *errs) {
 	for i := range s.Fetch {
 		it := &s.Fetch[i]
 		p := path + ".fetch." + it.Name
-		c.validateFetch(p, it.Name, &it.Value, vars, e)
+		c.validateFetch(p, conn, it.Name, &it.Value, vars, e)
 		declare(p, it.Name)
 	}
 	for i := range s.Let {
@@ -327,6 +538,9 @@ func (c *Config) validateScope(path, name string, s *Scope, e *errs) {
 			e.add(path+".inputs."+in, "shape must be sha, int, or login, got %q", shape)
 		}
 	}
+	if s.Target != "" && s.Target != TargetRepo {
+		e.add(path+".target", "must be repo, got %q", s.Target)
+	}
 	if v := s.Verify; v != nil {
 		if c.Images[v.Image] == "" {
 			e.add(path+".verify.image", "%q is not a key of images", v.Image)
@@ -337,7 +551,7 @@ func (c *Config) validateScope(path, name string, s *Scope, e *errs) {
 	}
 }
 
-func (c *Config) validateFetch(path, name string, f *Fetch, vars []string, e *errs) {
+func (c *Config) validateFetch(path, conn, name string, f *Fetch, vars []string, e *errs) {
 	kinds := 0
 	for _, set := range []bool{f.GraphQL != "", f.REST != "", f.Audit != nil, f.Snapshot != ""} {
 		if set {
@@ -381,7 +595,7 @@ func (c *Config) validateFetch(path, name string, f *Fetch, vars []string, e *er
 		} else {
 			e.wrap(path+".audit.agent", a.Agent.Compile(env, false))
 		}
-		if c.Actions[a.Action] == nil {
+		if c.Actions(conn)[a.Action] == nil {
 			e.add(path+".audit.action", "unknown action %q", a.Action)
 		}
 		if !a.Mentions.IsZero() {
@@ -395,7 +609,7 @@ func (c *Config) validateFetch(path, name string, f *Fetch, vars []string, e *er
 	if f.IgnoreChecks != "" {
 		if f.Snapshot != SnapshotCI {
 			e.add(path+".ignore_checks", "only a ci snapshot ignores checks")
-		} else if _, err := c.StringList(f.IgnoreChecks); err != nil {
+		} else if _, err := c.StringList(conn, f.IgnoreChecks); err != nil {
 			e.wrap(path+".ignore_checks", err)
 		}
 	}

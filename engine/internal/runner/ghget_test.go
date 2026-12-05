@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 const sha40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -17,7 +18,7 @@ var repoPath = "repos/" + testRepo
 func setRunKind(t *testing.T, kind core.SubjectKind) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), core.RunContextFile)
-	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Repo: testRepo, Number: 7}})
+	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: github.Key("github", core.KindPR, testRepo, 7)})
 	writeFile(t, path, string(b))
 	t.Setenv(core.EnvRunContext, path)
 }
@@ -46,7 +47,7 @@ func TestGhGetSendsAGetWithTheRunToken(t *testing.T) {
 			}
 			sent := p.sent()
 			if len(sent) != 1 || sent[0].Method != "GET" || len(sent[0].Body) != 0 ||
-				sent[0].RawPath != core.ProxyGitHubPrefix+"/"+strings.TrimPrefix(path, "/") ||
+				sent[0].RawPath != "/github"+"/"+strings.TrimPrefix(path, "/") ||
 				sent[0].Auth != "Bearer run-token-value" {
 				t.Errorf("sent %+v", sent)
 			}

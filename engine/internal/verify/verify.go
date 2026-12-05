@@ -20,11 +20,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/mirror"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 
 const (
@@ -37,7 +38,7 @@ const (
 	scratch   = "/tmp"
 )
 
-// Verifier implements proxy.Verifier with one Job per call.
+// Verifier implements ghapi.Verifier with one Job per call.
 type Verifier struct {
 	Client    kubernetes.Interface
 	Namespace string
@@ -47,7 +48,7 @@ type Verifier struct {
 	seq atomic.Int64
 }
 
-var _ proxy.Verifier = (*Verifier)(nil)
+var _ ghapi.Verifier = (*Verifier)(nil)
 
 // Verify runs v's script for run with env (already shape-checked) and reports
 // whether it exited 0. A Job that hit its deadline or could not run is an error,
@@ -111,7 +112,7 @@ func BuildJob(cfg *config.Config, run *core.Run, spec config.Verify, env map[str
 	if err != nil {
 		return nil, fmt.Errorf("cluster.sandbox_resources: %w", err)
 	}
-	m, err := k8s.PVCMount(c.DataDir, mirror.Dir(c.DataDir, run.Subject.Repo), MirrorPath, true)
+	m, err := k8s.PVCMount(c.DataDir, mirror.Dir(c.DataDir, github.RefOf(run.Subject).Repo), MirrorPath, true)
 	if err != nil {
 		return nil, err
 	}

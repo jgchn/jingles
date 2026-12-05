@@ -10,6 +10,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
@@ -124,11 +125,11 @@ func TestScopeWhenGreen(t *testing.T) {
 		refused   string
 	}{
 		{name: "green and clean"},
-		{name: "no checks", ci: core.CINone},
+		{name: "no checks", ci: github.CINone},
 		{name: "an open nit", threads: []any{thread(false, "**Nit (optional)** z"), thread(true, "**Blocking** x")}},
 		{name: "an open finding", threads: []any{thread(false, "**Should fix** y")}, refused: "scope when-green"},
-		{name: "runs awaiting approval", ci: core.CIAwaitingApproval, refused: "scope when-green"},
-		{name: "red CI", ci: core.CIFailure, refused: "scope when-green"},
+		{name: "runs awaiting approval", ci: github.CIAwaitingApproval, refused: "scope when-green"},
+		{name: "red CI", ci: github.CIFailure, refused: "scope when-green"},
 		{name: "a conflict", mergeable: "CONFLICTING", refused: "scope when-green"},
 		{name: "my own PR", author: owner, refused: "scope when-green"},
 		{name: "already approved", approved: []any{map[string]any{"author": map[string]any{"login": owner},
@@ -144,7 +145,7 @@ func TestScopeWhenGreen(t *testing.T) {
 			author := or(tc.author, "alice")
 			h.pr(author)
 			if tc.ci != "" {
-				h.snaps.ci = core.CI{State: tc.ci}
+				h.snaps.ci = github.CI{State: tc.ci}
 			}
 			h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
 				"headRefOid": head, "mergeable": or(tc.mergeable, "MERGEABLE"), "author": map[string]any{"login": author},
@@ -164,7 +165,7 @@ func TestScopeWhenGreen(t *testing.T) {
 
 	// The same review as a comment needs no scope.
 	h := newHarness(t)
-	h.snaps.ci = core.CI{State: core.CIFailure}
+	h.snaps.ci = github.CI{State: github.CIFailure}
 	token, _ := h.run("pr-reviewer")
 	wantOK(t, "the fallback comment", h.do(token, "POST", prPath+"/reviews", map[string]any{"event": "COMMENT", "commit_id": head, "body": "Ready."}))
 	wantRefused(t, "a second review", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "Again."}), "may succeed 1 times")
@@ -313,9 +314,9 @@ func TestScriptAgentsReads(t *testing.T) {
 		{"pr-assigner", "user.teams.read", "/user/teams"},
 		{"pr-ci-approver", "user.read", "/users/alice"},
 	} {
-		h.snaps.snap.(*core.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
+		h.snaps.snap.(*github.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
 		token, _ := h.run(tc.agent)
-		if e := h.cfg.Agents[tc.agent].ReadEntry(tc.action); e.Target != config.TargetRepo {
+		if e := h.cfg.Grant(tc.agent, "github").ReadEntry(tc.action); e.Target != config.TargetRepo {
 			// Until assigner-ci-approver.yaml gives the entry target: repo, the
 			// read is refused, as a read naming no repo must be.
 			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
@@ -342,7 +343,7 @@ func TestGrantsBindAgents(t *testing.T) {
 	h = newHarness(t)
 	token, _ = h.run("pr-reviewer")
 	wantRefused(t, "the reviewer commenting", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "not granted")
-	wantRefused(t, "the reviewer pushing", h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2}), "not granted")
+	wantRefused(t, "the reviewer pushing", h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2}), "not granted")
 
 	h = newHarness(t)
 	h.issue("frank")
@@ -591,7 +592,7 @@ func TestScopeIssueBranch(t *testing.T) {
 		h := newHarness(t)
 		h.issue("frank", owner)
 		token, _ := h.run("issue-implementer")
-		res := h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2, "create": true, "branch": tc.branch})
+		res := h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2, "create": true, "branch": tc.branch})
 		if tc.refused == "" {
 			wantOK(t, tc.branch, res)
 		} else {
@@ -602,7 +603,7 @@ func TestScopeIssueBranch(t *testing.T) {
 	h := newHarness(t)
 	h.issue("frank", owner)
 	token, _ := h.run("issue-implementer")
-	wantRefused(t, "pr.push", h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2}), "not granted")
+	wantRefused(t, "pr.push", h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2}), "not granted")
 }
 
 func TestScopeIssueDraft(t *testing.T) {
@@ -713,7 +714,7 @@ func TestScopeHandOff(t *testing.T) {
 // first. Posting modes are about PRs, so the issue agents still act.
 func TestManualModeRefusesActs(t *testing.T) {
 	manual := func(s string) string {
-		return strings.Replace(s, "{ my_prs: auto, others_prs: auto }", "{ my_prs: manual, others_prs: manual }", 1)
+		return strings.Replace(s, "posting: { default: auto }", "posting: { default: manual }", 1)
 	}
 	h := newHarness(t, manual)
 	h.pr(owner)
