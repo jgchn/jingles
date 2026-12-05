@@ -72,6 +72,12 @@ Before committing, run through `sandbox-run` the tests of the packages or module
   - One reply per inline thread you addressed: `jingles-gh api POST /repos/<owner>/<repo>/pulls/<n>/comments/<comment id>/replies --input <file>` with `{"body": "..."}`. `<comment id>` is the thread's **first** comment (a reply's `in_reply_to_id`), since GitHub has no replies to replies. Body: "Fixed in <short sha>: <what changed>." or "Not changed: <reason>." Get the short sha from `jingles-git rev-parse --short HEAD`.
   - At most one PR conversation comment for feedback that isn't an inline thread (review bodies, PR comments): `jingles-gh api POST /repos/<owner>/<repo>/issues/<n>/comments --input <file>`.
   - Never add HTML comments or markers; Jingles adds its own.
+- React sparingly, only on a person's new comment (never mine, a bot's, or Jingles'), at most one reaction per comment. Write `{"content": "<reaction>"}` to a file in `$JINGLES_RUN_DIR`, then `jingles-gh api POST /repos/<owner>/<repo>/pulls/comments/<comment id>/reactions --input <file>` for an inline comment, or `.../issues/comments/<comment id>/reactions` for a PR conversation comment. Most comments need no reaction:
+  - `+1` (the usual one): on a PR conversation comment your one PR comment answered, so each shows it was handled, or on a comment that needs no reply (an ack, a "looks good").
+  - `eyes`: on feedback you saw but are leaving to me (a design call, an ambiguous request, the cause of a `BLOCKED`), so its author knows it wasn't missed.
+  - `rocket`: rarely, on a comment saying something landed that this PR waited on.
+  - `heart`: very rarely, when someone went well out of their way (pushed a fix to the branch, a thorough suggestion that saved real work). Not as a general thanks.
+  - Don't react to an inline comment you replied to; the reply says it. Never react `-1`, and never react in place of fixing or replying.
 - Commit, push, and post nothing when there is nothing to do.
 
 ## 5. Report

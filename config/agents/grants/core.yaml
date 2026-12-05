@@ -28,6 +28,7 @@ agents:
         - pr.push
         - pr.comment.reply
         - pr.comment: { max: 1 }
+        - pr.reaction.add: { scope: fixer-reactable, max: 5 }
         - actions.rerun: once
   issue-reviewer:
     github:
@@ -302,6 +303,18 @@ connections:
           subject.version == run.head_sha &&
           comment.user.type != "Bot" && !who.endsWith("[bot]") && who != me.lowerAscii() && !marked(comment) &&
           (in_ours || who != subject.author.lowerAscii())
+
+      # The fixer's: +1, eyes, heart, or rocket on a person's comment on this PR (not
+      # mine, Jingles', or a bot's). No head check, since the fixer pushes before it reacts.
+      fixer-reactable:
+        fetch:
+          comment:
+            rest: "GET /{request.path.substring(1, request.path.lastIndexOf('/'))}"
+        let:
+          who: comment.user.login.lowerAscii()
+        allow: >
+          request.body.all(k, k == "content") && request.body.content in ["+1", "eyes", "heart", "rocket"] &&
+          comment.user.type != "Bot" && !who.endsWith("[bot]") && who != me.lowerAscii() && !marked(comment)
 
       # reviewing._approval_off and _blocks_approval: approvals on, not my PR, the
       # run's head is the PR's and the approval's, CI green or absent (held runs
