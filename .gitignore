@@ -9,3 +9,6 @@ __pycache__/
 .env
 engine/deploy/jingles.env
 engine/deploy/generated/
+# go build output of the engine's cmds and deploy/configure, run from engine/
+/engine/configure
+/engine/jingles-*
