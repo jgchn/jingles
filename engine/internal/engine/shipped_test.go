@@ -204,6 +204,26 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
+			// Found on the cluster: an issue opened outside the grant (here with a
+			// skipped label) got a baseline then, so when the label came off nothing
+			// ran: a label is no trigger, and first sight was spent.
+			name: "a subject that enters the grant later gets its first sight then",
+			edits: []func(*string, map[string]string){withConfig("limits: {",
+				"issues: { backfill: false, repos: { "+repo+": { skip_labels: [wontfix] } } }\nlimits: {")},
+			run: func(t *testing.T, h *harness) {
+				h.gh.setIssue(issue(120))
+				h.step()
+				h.at(time.Hour)
+				h.gh.setIssue(issue(124, func(is *core.Issue) { is.CreatedAt, is.Labels = h.clock.Now(), []string{"wontfix"} }))
+				h.step()
+				h.wantRuns(124)
+				created := h.clock.Now()
+				h.gh.setIssue(issue(124, func(is *core.Issue) { is.CreatedAt, is.UpdatedAt = created, h.clock.Now() }))
+				h.step()
+				h.wantRuns(124, "issue-reviewer/first_sight/running/-")
+			},
+		},
+		{
 			// The cutover: Python's open asks are not imported, so the first sight of
 			// an issue with an ask holds it as the asked trigger would have.
 			name:  "an ask open at first sight is held until it is answered",

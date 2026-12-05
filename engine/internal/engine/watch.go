@@ -270,6 +270,18 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 				fired = append(fired, t.Name)
 			}
 		}
+		// A subject that just entered the grant (an issue losing a skipped label, a
+		// PR that comes into scope) gets the first sight it never had inside it,
+		// unless a transition trigger already says why it entered.
+		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
+			if snap.Kind() == core.KindPR && st.LastHead == "" {
+				st.LastHead = e.lastMarkedHead(ctx, a.Name, key)
+				vars = e.watchVars(ctx, cfg, old, cur, st)
+			}
+			if e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
+				fired = append(fired, agentfile.FirstSight)
+			}
+		}
 		woke, err := e.woke(ctx, key, old, cur)
 		if err != nil {
 			return err
