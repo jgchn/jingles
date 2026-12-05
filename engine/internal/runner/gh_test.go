@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 func TestGhAPI(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv(core.EnvRunDir, dir)
 	review := filepath.Join(dir, "review.json")
 	writeFile(t, review, `{"event":"COMMENT","body":"Looks good"}`)
 	for _, tc := range []struct {
@@ -42,7 +44,8 @@ func TestGhAPI(t *testing.T) {
 }
 
 func TestGhGraphQL(t *testing.T) {
-	query := filepath.Join(t.TempDir(), "q.graphql")
+	t.Setenv(core.EnvWorktree, t.TempDir())
+	query := filepath.Join(os.Getenv(core.EnvWorktree), "q.graphql")
 	writeFile(t, query, "mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread { id } } }")
 	p := newFakeProxy(t)
 	r := runMain(ghMain, "graphql", "--query", "@"+query, "-f", "id=PRRT_1", "-F", "n=7", "-F", "draft=false", "-F", "x=null", "-F", "s=word")
@@ -131,10 +134,60 @@ func TestGhRejectsBadArguments(t *testing.T) {
 }
 
 func TestGhInputMustBeJSON(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "body.txt")
+	t.Setenv(core.EnvRunDir, t.TempDir())
+	path := filepath.Join(os.Getenv(core.EnvRunDir), "body.txt")
 	writeFile(t, path, "not json")
 	newFakeProxy(t)
 	if r := runMain(ghMain, "api", "POST", "/repos/o/r/issues/1/comments", "--input", path); r.code != ExitUsage {
 		t.Errorf("%+v", r)
+	}
+}
+
+// jingles-gh reads only files under the run dir and the worktree, symlinks
+// resolved, and never the run token, which api-proxy would echo or audit.
+func TestGhReadsOnlyRunFiles(t *testing.T) {
+	newFakeProxy(t)
+	token := os.Getenv(core.EnvTokenFile)
+	writeFile(t, token, `{"token":"run-token-value"}`) // JSON, so only the path check can refuse it
+	run, work, other := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv(core.EnvRunDir, run)
+	t.Setenv(core.EnvWorktree, work)
+	body := `{"body":"hi"}`
+	writeFile(t, filepath.Join(run, "ok.json"), body)
+	writeFile(t, filepath.Join(work, "q.graphql"), "{ x }")
+	writeFile(t, filepath.Join(other, "elsewhere.json"), body)
+	link := filepath.Join(run, "link.json")
+	if err := os.Symlink(token, link); err != nil {
+		t.Fatal(err)
+	}
+	post := func(file string) []string {
+		return []string{"api", "POST", "/repos/o/r/issues/1/comments", "--input", file}
+	}
+	for _, args := range [][]string{
+		post(token),
+		post(link),
+		post(filepath.Join(other, "elsewhere.json")),
+		post(filepath.Join(run, "..", filepath.Base(other), "elsewhere.json")),
+		{"graphql", "--query", "@" + token},
+		{"graphql", "--query", "{ x }", "-F", "v=@" + token},
+		{"graphql", "--query", "{ x }", "-F", "v=@" + link},
+	} {
+		if _, err := ParseGhArgs(args, strings.NewReader("")); err == nil {
+			t.Errorf("%q: read", args)
+		}
+	}
+	// The token's own dir is refused even under the run dir.
+	t.Setenv(core.EnvRunDir, filepath.Dir(token))
+	if _, err := ParseGhArgs(post(token), strings.NewReader("")); err == nil {
+		t.Error("the token file under the run dir: read")
+	}
+	t.Setenv(core.EnvRunDir, run)
+	for _, args := range [][]string{
+		post(filepath.Join(run, "ok.json")),
+		{"graphql", "--query", "@" + filepath.Join(work, "q.graphql")},
+	} {
+		if _, err := ParseGhArgs(args, strings.NewReader("")); err != nil {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
 }

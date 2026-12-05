@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -170,7 +171,7 @@ func typedValue(v string) (any, error) {
 // readArg is v, or the contents of the file v names with a leading @.
 func readArg(v string) (string, error) {
 	if path, ok := strings.CutPrefix(v, "@"); ok {
-		b, err := os.ReadFile(path)
+		b, err := readRunFile(path)
 		return string(b), err
 	}
 	return v, nil
@@ -180,7 +181,61 @@ func readInput(name string, stdin io.Reader) ([]byte, error) {
 	if name == "-" {
 		return io.ReadAll(stdin)
 	}
-	return os.ReadFile(name)
+	return readRunFile(name)
+}
+
+// readRunFile reads a file an agent named: only under the run dir or the
+// worktree, with symlinks resolved, and never in the run token's dir, so the token
+// cannot ride a request to api-proxy, which audits and may quote what it gets.
+func readRunFile(name string) ([]byte, error) {
+	path, err := resolved(name)
+	if err != nil {
+		return nil, err
+	}
+	if tok := os.Getenv(core.EnvTokenFile); tok != "" {
+		if dir, err := resolved(filepath.Dir(tok)); err == nil && within(path, dir) {
+			return nil, fmt.Errorf("%s is in the run token's directory", name)
+		}
+	}
+	ok := false
+	for _, env := range []string{core.EnvRunDir, core.EnvWorktree} {
+		if root := os.Getenv(env); root != "" {
+			if dir, err := resolved(root); err == nil && within(path, dir) {
+				ok = true
+			}
+		}
+	}
+	if !ok {
+		return nil, fmt.Errorf("%s is not under $%s or $%s", name, core.EnvRunDir, core.EnvWorktree)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// A link swapped in after the check still cannot open the token itself.
+	if tok := os.Getenv(core.EnvTokenFile); tok != "" {
+		fi, err1 := f.Stat()
+		ti, err2 := os.Stat(tok)
+		if err1 != nil || (err2 == nil && os.SameFile(fi, ti)) {
+			return nil, fmt.Errorf("%s is the run token", name)
+		}
+	}
+	return io.ReadAll(f)
+}
+
+func resolved(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// within reports whether path is dir or inside it; both are resolved and clean.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // GhMain is jingles-gh; it returns the exit code.
