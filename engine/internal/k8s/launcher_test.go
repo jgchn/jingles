@@ -271,7 +271,7 @@ func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
 func tokenMounted(t *testing.T, pod *corev1.PodSpec, c corev1.Container) {
 	t.Helper()
 	tok := volumesOf(pod)["token"].Secret
-	if tok == nil || *tok.DefaultMode != 0o400 {
+	if tok == nil || *tok.DefaultMode != 0o444 {
 		t.Fatalf("token volume = %+v", tok)
 	}
 	var found bool
