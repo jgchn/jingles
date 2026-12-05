@@ -2,16 +2,39 @@ package cutover
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"slices"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/store"
 )
+
+// GoSubjects counts the agent subjects in the Go store at path, without opening it
+// for writing: none when it does not exist yet. Any is a sign a Go controller (or
+// an import) ran, whose state the import would keep over Python's newer state.
+func GoSubjects(ctx context.Context, path string) (int, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	tables, err := tableNames(ctx, db)
+	if err != nil || !tables["agent_subjects"] {
+		return 0, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM agent_subjects").Scan(&n)
+	return n, err
+}
 
 // Result counts what Apply did.
 type Result struct {

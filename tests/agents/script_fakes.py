@@ -64,6 +64,7 @@ class FakeProxy:
     discussions: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
     reviewed: list[int] = field(default_factory=list)
     teams: list[str] = field(default_factory=list)  # org/slug
+    teams_error: tuple[int, dict[str, Any]] | None = None
     accounts: dict[str, str] = field(default_factory=dict)  # login -> created_at
     runs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # head -> runs
     state: dict[str, dict[str, Any]] = field(default_factory=dict)  # head -> value
@@ -72,6 +73,7 @@ class FakeProxy:
     request_errors: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)  # by login
     issues: dict[int, dict[str, Any]] = field(default_factory=dict)
     marked_ready: list[dict[str, Any]] = field(default_factory=list)
+    ready_reply: dict[str, Any] | None = None  # the mutation's answer, if not a success
     approve_error: tuple[int, dict[str, Any]] | None = None
     heads: list[str] = field(default_factory=list)  # PR heads to answer in turn, if set
     calls: list[str] = field(default_factory=list)
@@ -110,6 +112,8 @@ class FakeProxy:
             assert query["q"] == f"repo:{REPO} is:pr reviewed-by:{OWNER}", query
             items = [{"number": n} for n in self.reviewed]
             return self._page(path, query, items, "items")
+        if method == "GET" and gh == "/user/teams" and self.teams_error:
+            return self.teams_error[0], self.teams_error[1], {}
         if method == "GET" and gh == "/user/teams":
             teams = [
                 {"organization": {"login": t.split("/")[0]}, "slug": t.split("/")[1]}
@@ -122,6 +126,9 @@ class FakeProxy:
                 {"login": m[1], "created_at": self.accounts.get(m[1], "2020-01-01T00:00:00Z")},
                 {},
             )
+        if method == "GET" and (m := re.match(rf"^/repos/{repo}/actions/runs/(\d+)$", gh)):
+            found = [r for rs in self.runs.values() for r in rs if r["id"] == int(m[1])]
+            return (200, found[0], {}) if found else (404, {"message": "Not Found"}, {})
         if method == "GET" and gh == f"/repos/{REPO}/actions/runs":
             return self._page(path, query, self.runs.get(query["head_sha"], []), "workflow_runs")
         if method == "POST" and (
@@ -168,7 +175,12 @@ class FakeProxy:
         v = body["variables"]
         self.graphql_vars.append(v)
         if "markPullRequestReadyForReview" in body["query"]:
+            if self.ready_reply is not None:
+                return 200, self.ready_reply, {}
             self.marked_ready.append(v)
+            for pr in self.prs.values():
+                if pr.get("node_id") == v["id"]:
+                    pr["draft"] = False
             return (
                 200,
                 {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}},

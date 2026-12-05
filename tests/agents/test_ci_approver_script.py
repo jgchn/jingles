@@ -44,6 +44,7 @@ def publish(run, files=None, sha=None, runs=None, **fields) -> str:
     sha = sha or run.mirror.pull(7, files)
     run.proxy.prs[7] = pr_json(7, sha, **fields)
     run.proxy.runs[sha] = [held(41, "CI"), held(42, "gofmt")] if runs is None else runs
+    run.head_sha = sha  # the head the engine started the run for
     return sha
 
 
@@ -336,6 +337,53 @@ def test_runs_approved_on_github_count_as_someone_elses_approval(run):
     assert rec["evidence"]["author"]["ci_approved_before"] is True
 
 
+def test_a_reopen_that_holds_new_runs_is_no_approval(run):
+    run.config(AUTO)
+    first = publish(run, {"route.go": ROUTER.replace("return n", "return n - 1")})
+    decide(run, LOOK)
+    # A close and reopen holds new runs at the same head; the recorded ones never ran.
+    run.proxy.runs[first] += [held(61, "CI", workflow_id=41), held(62, "gofmt", workflow_id=42)]
+
+    line, rec = decide(run)
+
+    assert line.startswith("CI_APPROVER: NEEDS_LOOK") and rec["approved_by"] is None
+    assert "ci_approved:alice" not in run.proxy.keys
+    # A rebase onto main is no follow-up of an approval either.
+    run.mirror.commit({"other.go": "package sim\n"}, "Main moves on")
+    run.mirror.git("checkout", "-q", "pr-7")
+    run.mirror.git("merge", "-q", "--no-edit", "main")
+    head = run.mirror.git("rev-parse", "HEAD")
+    run.mirror.git("checkout", "-q", "main")
+    publish(run, sha=head, runs=[held(71, "CI")])
+
+    _, rec = decide(run, LOOK)
+
+    assert run.proxy.state[first]["approved_by"] is None and run.proxy.approved_runs == []
+    assert rec["evidence"]["follow_up"] is None
+
+
+def test_recorded_runs_that_are_gone_are_no_approval(run):
+    first = publish(run, {"route.go": ROUTER.replace("return n", "return n - 1")})
+    decide(run, LOOK)
+    run.proxy.runs[first] = [held(61, "CI", workflow_id=41)]  # 41 and 42 were deleted
+
+    line, rec = decide(run)
+
+    assert line.startswith("CI_APPROVER: NEEDS_LOOK") and rec["approved_by"] is None
+
+
+def test_runs_approved_on_github_at_the_head_are_recorded(run):
+    head = publish(run, {"route.go": ROUTER.replace("return n", "return n - 1")})
+    decide(run, LOOK)
+    for r in run.proxy.runs[head]:
+        r.update(status="in_progress", conclusion=None)
+
+    line, rec = decide(run)
+
+    assert line == "CI_APPROVER: NOT_CANDIDATE (Its CI was approved on GitHub.)"
+    assert rec["approved_by"] == "other" and run.proxy.keys["ci_approved:alice"]["by"] == "other"
+
+
 def test_runs_still_held_on_an_earlier_head_are_no_approval(run):
     first = publish(run, {"route.go": ROUTER.replace("return n", "return n - 1")})
     decide(run, LOOK)
@@ -380,6 +428,16 @@ def test_a_decided_head_says_the_same_again(run):
     assert decide(run)[0] == first and len(run.llm.requests) == 1
 
 
+def test_a_head_newer_than_the_runs_is_left_for_its_own_run(run):
+    publish(run, {"route.go": ROUTER.replace("return n", "return n + 1")})
+    run.head_sha = "e" * 40  # the engine started this run for an older head
+
+    line, _ = decide(run)
+
+    assert line == "CI_APPROVER: NOT_CANDIDATE (The head moved since this run started.)"
+    assert run.proxy.wrote() == []
+
+
 def test_a_head_the_mirror_lacks_waits_for_a_later_run(run):
     publish(run, sha="f" * 40)
     with pytest.raises(cia.ScriptError, match="not in the mirror yet"):
@@ -407,8 +465,8 @@ def test_a_push_before_the_approval_leaves_the_runs_held(run):
             "GitHub refused it (the token needs Actions write)",
         ),
         (
-            (403, {"refused": "pr-7 is in manual posting mode"}),
-            "api-proxy refused it (pr-7 is in manual posting mode)",
+            (403, {"refused": "pr-7 is in its grant's no-go list"}),
+            "api-proxy refused it (pr-7 is in its grant's no-go list)",
         ),
         ((500, {"message": "oops"}), "GitHub returned an error (500)"),
     ],
@@ -425,6 +483,29 @@ def test_a_refused_approval_tells_me(run, error, problem):
         == f"CI_APPROVER: APPROVE_FAILED (Couldn't approve CI: {problem}. Approve it on GitHub.)"
     )
     assert rec["approved_by"] is None
+
+
+def test_manual_posting_mode_leaves_the_head_undecided(run):
+    run.config(AUTO)
+    run.proxy.approve_error = (
+        403,
+        {"refused": "o/r#7 is in manual posting mode: only a review goes up"},
+    )
+    head = publish(run, {"README.md": "# docs\n"})
+
+    with pytest.raises(cia.ScriptError, match="manual posting mode"):
+        decide(run)
+    assert head not in run.proxy.state and "" not in run.proxy.state
+
+
+def test_a_failed_read_exits_with_one_line(run):
+    publish(run, {"README.md": "# docs\n"})
+    del run.proxy.prs[7]
+
+    out = run.subprocess("ci_approver.py")
+
+    assert out.returncode == 1 and out.stdout == ""
+    assert out.stderr.strip().splitlines() == ["pr-ci-approver: no decision: HTTP 404: Not Found"]
 
 
 def test_the_script_runs_on_the_standard_library_alone(run):

@@ -55,17 +55,20 @@ type Seed struct {
 }
 
 // Plan is everything an import writes. Notes are things to tell the operator.
+// Paused says the Python controller was paused, which the Go one would not be.
 type Plan struct {
 	Records []Record
 	Seeds   []Seed
 	Notes   []string
+	Paused  bool
 }
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // ReadPython reads the Python controller's database at path, read-only, into a
-// Plan. Its schema is src/jingles/db.py's.
-func ReadPython(ctx context.Context, path string) (*Plan, error) {
+// Plan. Its schema is src/jingles/db.py's. ciAuto says the CI approver ran in auto
+// mode, so an approve verdict Python never approved was a failed approval.
+func ReadPython(ctx context.Context, path string, ciAuto bool) (*Plan, error) {
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(10000)")
@@ -87,7 +90,7 @@ func ReadPython(ctx context.Context, path string) (*Plan, error) {
 	if err := p.readAssignments(ctx, db, tables["commit_emails"]); err != nil {
 		return nil, fmt.Errorf("assignments: %w", err)
 	}
-	if err := p.readCIApprovals(ctx, db); err != nil {
+	if err := p.readCIApprovals(ctx, db, ciAuto); err != nil {
 		return nil, fmt.Errorf("ci_approvals: %w", err)
 	}
 	var paused string
@@ -96,9 +99,32 @@ func ReadPython(ctx context.Context, path string) (*Plan, error) {
 		return nil, err
 	}
 	if paused == "1" {
+		p.Paused = true
 		p.Notes = append(p.Notes, "the Python controller was paused; the Go controller starts unpaused")
 	}
+	if err := p.noteLeftBehind(ctx, db, tables["drafts"]); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// noteLeftBehind tells the operator what of Python's own state is not carried:
+// the fixer's rounds per PR, which the engine counts anew, and review drafts
+// Python never posted, which are dropped.
+func (p *Plan) noteLeftBehind(ctx context.Context, db *sql.DB, hasDrafts bool) error {
+	var rounds, drafts int
+	err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM prs WHERE gh_state = 'open' AND round_count > 0").Scan(&rounds)
+	if err != nil {
+		return fmt.Errorf("prs: %w", err)
+	}
+	if hasDrafts {
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM drafts WHERE posted_at IS NULL").Scan(&drafts); err != nil {
+			return fmt.Errorf("drafts: %w", err)
+		}
+	}
+	p.Notes = append(p.Notes, fmt.Sprintf("not carried: the fixer's round counts (%d open PRs had rounds) "+
+		"and review drafts Python never posted (%d)", rounds, drafts))
+	return nil
 }
 
 func tableNames(ctx context.Context, db *sql.DB) (map[string]bool, error) {
@@ -239,7 +265,7 @@ func commitEmails(ctx context.Context, db *sql.DB) (map[string]any, error) {
 // first, which the script reads to find an earlier approved head, and gives each
 // author whose CI was approved the keyed record of their first approval, which
 // Python's ci_approved_for_author read across PRs.
-func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
+func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB, ciAuto bool) error {
 	rows, err := db.QueryContext(ctx, `SELECT repo, number, head_sha, author, run_ids_json, decision,
 		decided_by, reason, concerns_json, evidence_json, decided_at, approved_by
 		FROM ci_approvals ORDER BY id`)
@@ -286,7 +312,7 @@ func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
 				"repo": key.Repo, "number": key.Number, "head": head, "by": approvedBy.String,
 			}})
 		}
-		end, detail := ciOutcome(decision, reason, concerns, approved == "auto")
+		end, detail := ciOutcome(decision, reason, concerns, approved, ciAuto)
 		d.add(key, head, map[string]any{
 			"decision": decision, "decided_by": by, "reason": reason, "concerns": nonNil(concerns),
 			"author": author, "run_ids": nonNil(ids), "approved_by": approved,
@@ -310,12 +336,18 @@ func (p *Plan) readCIApprovals(ctx context.Context, db *sql.DB) error {
 }
 
 // ciOutcome is config/agents/ci_approver.py's outcome() for a decision Python
-// made: the end state and ping text the script would have recorded. Python's
-// error decisions escalated, as the script's do.
-func ciOutcome(decision, reason string, concerns []string, autoApproved bool) (string, string) {
+// made: the end state and ping text the script would have recorded. Runs Python
+// approved, automatically or by my /approveci, are APPROVED; an approve verdict
+// in auto mode that Python never approved failed to. One approved on GitHub
+// ("other") keeps its verdict's end, as the script leaves it. Python's error
+// decisions escalated, as the script's do.
+func ciOutcome(decision, reason string, concerns []string, approvedBy any, ciAuto bool) (string, string) {
+	if approvedBy == "auto" || approvedBy == "me" {
+		return "APPROVED", reason
+	}
 	if decision == "approve" {
-		if autoApproved {
-			return "APPROVED", reason
+		if ciAuto && approvedBy == nil {
+			return "APPROVE_FAILED", "Couldn't approve CI: the Python controller's approval failed. Approve it on GitHub."
 		}
 		return "LOOKS_SAFE", "Looks safe: " + reason + " Approve it on GitHub."
 	}

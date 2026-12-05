@@ -23,8 +23,9 @@ states that need me, with the text in parentheses as the message:
     CI_APPROVER: NOT_CANDIDATE (<reason>)               nothing is held; nothing recorded
 
 When no decision can be made yet (the model is down, the mirror lacks the head, a read
-failed) it exits 1 with the reason on stderr, as today's CI approver left the PR for the
-next poll. Standard library only: the image's Python runs it with nothing installed.
+failed, manual posting mode refused an approval) it exits 1 with the reason on stderr, as
+today's CI approver left the PR for the next poll. Standard library only: the image's
+Python runs it with nothing installed.
 """
 
 import json
@@ -106,6 +107,7 @@ class RunEnv:
     mirror: Path
     agents_dir: Path
     config: dict[str, Any]  # config.yaml's settings as the engine loaded them
+    head_sha: str  # the head the engine started this run for
 
 
 def run_env(environ: dict[str, str]) -> RunEnv:
@@ -131,6 +133,7 @@ def run_env(environ: dict[str, str]) -> RunEnv:
         mirror=Path(_require(environ, "JINGLES_MIRROR")),
         agents_dir=Path(environ.get("JINGLES_AGENTS_DIR") or "/etc/jingles-agents"),
         config=config,
+        head_sha=str(ctx.get("head_sha") or ""),
     )
 
 
@@ -488,6 +491,22 @@ class GitHub:
             if r.get("event") == "pull_request" and r.get("conclusion") == "action_required"
         ]
 
+    def ran(self, run_ids: list[int]) -> bool:
+        """Whether every recorded run left the hold, which only an approval does. A close
+        and reopen holds new runs instead, and a run that is gone proves nothing."""
+        if not run_ids:
+            return False
+        for run_id in run_ids:
+            try:
+                r = self.proxy.get(f"/github/repos/{self.repo}/actions/runs/{run_id}")
+            except GitHubError as e:
+                if e.status == 404:
+                    return False
+                raise
+            if not isinstance(r, dict) or r.get("conclusion") == "action_required":
+                return False
+        return True
+
     def account_age_days(self, login: str, now: datetime) -> int:
         user = self.proxy.get(f"/github/users/{login}")
         created = datetime.fromisoformat(str(user["created_at"]).replace("Z", "+00:00"))
@@ -511,14 +530,13 @@ def approved_head(
     proxy: Proxy, github: GitHub, heads: list[str], current: str
 ) -> dict[str, Any] | None:
     """The PR's newest earlier head whose CI was approved: by this agent, or by someone on
-    GitHub (its recorded runs are no longer held), which is then recorded as `other`."""
+    GitHub (its recorded runs ran), which is then recorded as `other`."""
     for head in [h for h in reversed(heads) if h != current][:MAX_EARLIER_HEADS]:
         rec = proxy.state_get(head)
         if rec is None:
             continue
         if not rec.get("approved_by"):
-            held = {r.id for r in github.held_runs(head)}
-            if not rec.get("run_ids") or held.intersection(rec["run_ids"]):
+            if not github.ran(rec.get("run_ids") or []):
                 continue
             rec["approved_by"] = "other"
             proxy.state_put(head, rec)
@@ -963,6 +981,9 @@ def approve(github: GitHub, pr: PR) -> str | None:
         for r in held:
             github.approve_run(r.id)
     except GitHubError as e:
+        if e.refused and "manual posting mode" in str(e):
+            # Not a failure: the hold on posting mode runs it again once it is auto.
+            raise ScriptError(f"api-proxy refused it: {e}") from e
         if e.refused:
             return f"api-proxy refused it ({e})"
         if e.status in (401, 403):
@@ -1000,14 +1021,15 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     proxy = Proxy.from_environ(environ)
     github = GitHub(proxy, env.repo, env.number)
     pr = github.pr()
+    if pr.head_sha != env.head_sha:
+        # A push since the engine started this run: the new head gets its own run.
+        return result_line("NOT_CANDIDATE", "The head moved since this run started.")
     done = proxy.state_get(pr.head_sha)
-    if done is not None and not done.get("approved_by") and done.get("run_ids"):
-        # Its runs left the hold without this agent: someone approved them on GitHub.
-        held = {r.id for r in github.held_runs(pr.head_sha)}
-        if not held.intersection(done["run_ids"]):
-            proxy.state_put(pr.head_sha, {**done, "approved_by": "other"})
-            mark_author(proxy, pr.author, pr.repo, pr.number, pr.head_sha, "other")
-            return result_line("NOT_CANDIDATE", "Its CI was approved on GitHub.")
+    # Its runs ran without this agent: someone approved them on GitHub.
+    if done is not None and not done.get("approved_by") and github.ran(done.get("run_ids") or []):
+        proxy.state_put(pr.head_sha, {**done, "approved_by": "other"})
+        mark_author(proxy, pr.author, pr.repo, pr.number, pr.head_sha, "other")
+        return result_line("NOT_CANDIDATE", "Its CI was approved on GitHub.")
     if done is not None:  # a rerun on a decided head says the same again
         return result_line(str(done.get("end")), str(done.get("detail", "")))
     held = github.held_runs(pr.head_sha) if pr.state == "open" and eligible(pr, s) else []
@@ -1068,7 +1090,7 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
 def main() -> int:
     try:
         line = run(dict(os.environ))
-    except ScriptError as e:
+    except (ScriptError, GitHubError) as e:
         log(f"no decision: {e}")
         return 1
     print(line)

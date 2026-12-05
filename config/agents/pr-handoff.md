@@ -16,6 +16,11 @@ triggers:
     "pr-reviewer" in ends && ends["pr-reviewer"].end == "READY" && ends["pr-reviewer"].head == new.head &&
     new.ci.state in ["success", "none"] && new.mergeable == "MERGEABLE"
 first_sight: *ready
+# In manual posting mode api-proxy refuses marking it ready, so a READY draft waits for
+# auto (these are my PRs).
+hold:
+  for: [ready, first_sight]
+  until: config.posting.my_prs == "auto"
 result_line: HANDOFF
 ends:
   READY_FOR_REVIEW: { ping: handed_off }

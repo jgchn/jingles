@@ -70,8 +70,13 @@ func TestRun(t *testing.T) {
 	if !strings.Contains(out.String(), "imported: 1 records written, 0 merged, 0 kept; 1 last heads seeded") {
 		t.Errorf("import:\n%s", out.String())
 	}
+	// Again: the Go store tracks subjects now, so only --force imports.
 	out.Reset()
-	if err := run(ctx, []string{"--config", cfg, "--python-db", python, "--github=false"}, &out, ""); err != nil {
+	err := run(ctx, []string{"--config", cfg, "--python-db", python, "--github=false"}, &out, "")
+	if err == nil || !strings.Contains(err.Error(), "already tracks 1 agent subjects") {
+		t.Fatalf("second import without --force: %v", err)
+	}
+	if err := run(ctx, []string{"--config", cfg, "--python-db", python, "--github=false", "--force"}, &out, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "0 records written, 0 merged, 1 kept; 0 last heads seeded, 1 kept") {
@@ -97,5 +102,30 @@ func TestRunRefuses(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gone.db")); !os.IsNotExist(err) {
 		t.Error("a missing Python database was created")
+	}
+}
+
+// A paused Python controller is refused unless --force, and a dry run only notes it.
+func TestRunRefusesAPausedController(t *testing.T) {
+	_, cfg, python := setup(t)
+	db, err := sql.Open("sqlite", "file:"+python)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO kv (key, value) VALUES ('paused', '1')"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	ctx := context.Background()
+	args := []string{"--config", cfg, "--python-db", python, "--github=false"}
+	if err := run(ctx, args, &bytes.Buffer{}, ""); err == nil || !strings.Contains(err.Error(), "was paused") {
+		t.Errorf("err = %v, want the pause refused", err)
+	}
+	var out bytes.Buffer
+	if err := run(ctx, append(args, "--dry-run"), &out, ""); err != nil || !strings.Contains(out.String(), "note: the Python controller was paused") {
+		t.Errorf("dry run: %v\n%s", err, out.String())
+	}
+	if err := run(ctx, append(args, "--force"), &bytes.Buffer{}, ""); err != nil {
+		t.Errorf("with --force: %v", err)
 	}
 }

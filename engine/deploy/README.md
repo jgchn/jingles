@@ -37,11 +37,11 @@ Agent pods hold no GitHub token and have no route to GitHub: they reach GitHub t
 All fine-grained PATs, resource owner of the watched repos, only those repos selected:
 
 - `GITHUB_TOKEN` (write): Metadata read; Contents, Pull requests, Issues, and Actions read and write; Organization members read (team review requests); Workflows read and write only if a fix may touch `.github/workflows`. This covers every action the grants can name; the grants and api-proxy decide which are used. Blast radius: see `generic-agents.md`, Part 3.
-- `GITHUB_READ_TOKEN`: Metadata, Contents, Pull requests, and Issues read. api-proxy makes agent reads and scope fetches with it.
+- `GITHUB_READ_TOKEN`: Metadata, Contents, Pull requests, Issues, and Actions read, and Organization members read. api-proxy makes agent reads and scope fetches with it. A private watched repo needs both of the last two: without Actions read its CI runs, jobs, and logs can't be read, and without Organization members read `/user/teams` answers 403, so the assigner runs as if I were on no team (with a warning) and fails a PR that requested a team's review.
 - `GITHUB_PUBLIC_TOKEN` (optional): Public repositories, read-only, for reads beyond the watched repos.
 - `GITHUB_ALERTS_TOKEN` (only with `ALERT_SINK=github`): Issues write on the repo of `ALERT_ISSUE`.
 
-The Python deploy's `GITHUB_TOKEN` and `GITHUB_READ_TOKEN` can be reused; widen the write token first if it lacks a permission above.
+The Python deploy's `GITHUB_TOKEN` and `GITHUB_READ_TOKEN` can be reused; widen either first if it lacks a permission above (the Python read token had no Actions or Organization members read).
 
 ## 3. Render, review, apply
 
@@ -70,13 +70,21 @@ A config change needs no restart. A new image, a Secret change, or a manifest ch
 
 A straight replace: the two never run at once. The Go controller keeps its state on its own volume, so the Python controller's volume and database stay as they were for a rollback.
 
+0. **Before the Go rewrite merges to `main`**, pin the Python controller's agent config to the last commit before the merge. It syncs `config/agents/` from `main` every 5 minutes, and would reject the Go agent files and alert; pinned, it stays quiet, and a rollback gets the files it ran with.
+   ```bash
+   git tag python-last <the main commit before the merge> && git push origin python-last
+   # in deploy/jingles.env: CLAUDE_CONFIG_REF=python-last
+   make deploy-config && oc apply -k deploy/generated
+   oc rollout restart deployment/jingles-controller
+   ```
 1. **Render** with `POSTING=manual` (the default) and `ISSUES_BACKFILL=false`, and review the overlay (section 3):
-   - In manual mode the assigner's candidates wait (its `hold:` opens once `posting.others_prs` is `auto`), and a request api-proxy refuses for the mode records no decision, so nothing is lost by leaving the assigner on.
-   - The issue reviewer's first sight is `issues.backfill`: on an empty store, every open issue gets a run. The Python controller already triaged them, and in manual mode those runs could post nothing, so turn it off. With it on, expect that burst, at most half of `limits.agent_jobs` at once, behind PR work and issue changes.
-2. **Stop the Python controller** and wait for its pod to go:
+   - In manual mode the assigner's candidates wait (its `hold:` opens once `posting.others_prs` is `auto`), and so do the CI approver's approvals in `CI_APPROVER_MODE=auto` and the hand-off of my drafts (until `posting.my_prs` is `auto`). A request api-proxy refuses for the mode, or one GitHub fails with a 401, 409, or 5xx, records no decision: the run fails and a later one tries again. Nothing is lost by leaving them on.
+   - With `ISSUES_BACKFILL=false` the issue reviewer's first sight runs only for an issue opened after the Go controller first watched its repo, and for an open issue with an ask Python made, which waits for a reaction or `issues.ask_timeout` like any other ask. With it on, every open issue gets a run on an empty store (at most half of `limits.agent_jobs` at once, behind PR work and issue changes), but the Python controller already triaged them, and in manual mode those runs could post nothing, so leave it off.
+2. **Stop the Python controller**, wait for its pod to go, then delete the Jobs it left running (agent runs, and their sandbox and deps Jobs), which would otherwise finish with no controller to read them:
    ```bash
    oc scale deployment/jingles-controller --replicas=0
    oc wait --for=delete pod -l app.kubernetes.io/name=jingles,jingles.io/role=controller --timeout=5m
+   oc delete job -l 'app.kubernetes.io/name=jingles,jingles.io/role in (agent,sandbox,deps)'
    ```
 3. **Apply everything but the Deployment**: the Go `jingles-config`, the agents ConfigMap, Secrets, Role, Service, NetworkPolicies, and the new PVC. Nothing starts yet.
    ```bash
@@ -89,7 +97,7 @@ A straight replace: the two never run at once. The Go controller keeps its state
    oc wait --for=condition=complete --timeout=10m job/jingles-import-plan
    oc logs job/jingles-import-plan
    ```
-5. **Import**: the assigner's and CI approver's decisions from the Python `assignments` and `ci_approvals`, the commit email cache, and those agents' last heads, into the Go store on `jingles-engine-data`. It only adds what is absent, so running it again is harmless.
+5. **Import**: the assigner's and CI approver's decisions from the Python `assignments` and `ci_approvals`, the commit email cache, and those agents' last heads, into the Go store on `jingles-engine-data`. Not carried: the fixer's round counts (the engine counts anew), review drafts Python never posted, and Python's open issue asks (the issue reviewer finds them on GitHub at first sight). It refuses a Go store that already tracks subjects, since it never replaces what is there, and a paused Python controller, since the Go one starts unpaused: resume it before step 2, or add `--force` to the Job's command in `engine/deploy/cutover/import.yaml` and render again.
    ```bash
    oc apply -k engine/deploy/generated/cutover/run
    oc wait --for=condition=complete --timeout=10m job/jingles-import
@@ -103,10 +111,29 @@ A straight replace: the two never run at once. The Go controller keeps its state
    ```
    On its first cycles it clones the mirrors into the new volume and gives every subject a first-sight baseline from markers on GitHub, so only what changed since its last review runs. Reviews stay your pending reviews; every other write is refused.
 7. **Verify** (section 5), and spot-check that run pods carry no GitHub token.
-8. **The next day**, if the pending reviews look right: set `POSTING=auto` (leave `ISSUES_BACKFILL=false`: the issue reviewer has seen every issue by now, and backfill only acts at first sight), then `make engine-deploy-config` and `oc apply -k engine/deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
+8. **The next day**, if the pending reviews look right: set `POSTING=auto` (leave `ISSUES_BACKFILL=false`: new issues are triaged without it, and backfill only acts at first sight), then `make engine-deploy-config` and `oc apply -k engine/deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
 9. **Clean up** once nothing needs the logs: `oc delete job jingles-import jingles-import-plan`.
 
-**Rollback** (any time before the Python controller is deleted): `oc scale deployment/jingles-controller --replicas=0`, wait for the pod to go, then `oc apply -k deploy/generated` (the Python overlay: its Deployment, `jingles-config`, Role, Service, and NetworkPolicies come back) and `oc rollout status deployment/jingles-controller`. Its database on `jingles-data` is as it was at step 2. Run pods the Go controller started are Jobs labeled `jingles.io/role=agent`; delete any still running with `oc delete job -l app.kubernetes.io/name=jingles,jingles.io/role=agent`.
+**Rollback** (any time before the Python controller is deleted):
+
+1. Stop the Go controller and delete the Jobs it left running:
+   ```bash
+   oc scale deployment/jingles-controller --replicas=0
+   oc wait --for=delete pod -l app.kubernetes.io/name=jingles,jingles.io/role=controller --timeout=5m
+   oc delete job -l 'app.kubernetes.io/name=jingles,jingles.io/role in (agent,sandbox,deps)'
+   ```
+2. Discard the Go controller's pending reviews. Python's marker is `<!-- pr-reviewer sha=... draft=N -->` and Go's is `<!-- pr-reviewer run=N call=K sha=... -->`, so Python would not know them as its own. Only I see my pending reviews, so run this logged in to `gh` as `GITHUB_USER`, for each watched repo:
+   ```bash
+   repo=inference-sim/inference-sim
+   for n in $(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq '.[].number'); do
+     gh api "repos/$repo/pulls/$n/reviews?per_page=100" --paginate        --jq '.[] | select(.state == "PENDING" and (.body | test("<!-- pr-reviewer run=[0-9]+ call=[0-9]+ "))) | .id' |
+     while read -r id; do gh api -X DELETE "repos/$repo/pulls/$n/reviews/$id" --silent && echo "deleted $repo#$n review $id"; done
+   done
+   ```
+   Reviews the Go controller submitted (in `auto` mode) stay. Python does not recognize them or their threads as its own: it reviews those PRs as if it had never reviewed them, and leaves their threads alone.
+3. Start the Python controller: `oc apply -k deploy/generated` (the Python overlay: its Deployment, `jingles-config`, Role, Service, and NetworkPolicies come back) and `oc rollout status deployment/jingles-controller`. Its database on `jingles-data` is as it was at step 2.
+
+A second cutover after a rollback starts from an empty `jingles-engine-data` (`oc delete pvc jingles-engine-data` once the Go controller is stopped; step 3 makes a new one), since the Go store's state from the first one is older than what Python decided since. `jingles-import --force` imports over it instead, keeping the Go state wherever both have a head; use it only knowing that.
 
 ## 5. Verify
 

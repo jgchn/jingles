@@ -112,6 +112,51 @@ def test_a_moved_head_is_left_alone(run):
     )
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"data": None, "errors": [{"message": "Pull request is not a draft"}]},
+        {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": True}}}},
+    ],
+)
+def test_a_draft_github_did_not_mark_ready_is_not_handed_off(run, reply):
+    head = publish(run)
+    run.proxy.ready_reply = reply
+
+    with pytest.raises(hof.ScriptError, match="marking it ready for review failed"):
+        hof.run(run.environ())
+    assert head not in run.proxy.state and run.proxy.review_requests == []
+
+
+def test_a_rerun_after_marking_it_ready_requests_the_reviewers(run, monkeypatch):
+    head = publish(run)
+    post = hof.asg.Proxy.post
+
+    def cut_short(self, path, body):
+        raise hof.ScriptError("api-proxy POST: connection reset")
+
+    monkeypatch.setattr(hof.asg.Proxy, "post", cut_short)
+    with pytest.raises(hof.ScriptError, match="connection reset"):
+        hof.run(run.environ())
+    assert run.proxy.state[head]["marked_ready"] is True
+    monkeypatch.setattr(hof.asg.Proxy, "post", post)
+
+    line = hof.run(run.environ())  # the PR is no draft any more
+
+    assert line.startswith("HANDOFF: READY_FOR_REVIEW (") and len(run.proxy.marked_ready) == 1
+    assert [r["reviewers"] for r in run.proxy.review_requests] == [["carol"], ["alice"]]
+
+
+def test_a_failed_read_exits_with_one_line(run):
+    publish(run)
+    del run.proxy.prs[7]
+
+    out = run.subprocess("handoff.py")
+
+    assert out.returncode == 1 and out.stdout == ""
+    assert out.stderr.strip().splitlines() == ["pr-handoff: no hand-off yet: HTTP 404: Not Found"]
+
+
 def test_hand_off_can_be_turned_off(run):
     publish(run)
     run.config(config(issues={"hand_off": False}))

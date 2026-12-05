@@ -15,9 +15,10 @@ the last line on stdout is the result line pr-assigner.md declares:
     ASSIGNER: NOT_CANDIDATE (<reason>)   the PR no longer qualifies; nothing recorded
 
 When no decision can be made yet (the model is down, a read failed, authorship may be
-undercounted, or my review would be requested in manual posting mode) it exits 1 with the
-reason on stderr, records nothing, and the engine runs it again later, as today's assigner
-left the PR for the next poll. Standard library only: the image's Python runs it with
+undercounted, my review would be requested in manual posting mode, or the request failed
+in a way a later run may get past: 401, 409, 5xx) it exits 1 with the reason on stderr,
+records nothing, and the engine runs it again later, as today's assigner left the PR for
+the next poll. Standard library only: the image's Python runs it with
 nothing installed.
 """
 
@@ -552,11 +553,14 @@ class GitHub:
             review_state=state,
         )
 
-    def teams(self) -> list[str]:
-        """My teams as org/slug. Unreadable teams fail the run: they decide candidacy."""
+    def teams(self) -> list[str] | None:
+        """My teams as org/slug, or None when GitHub won't show them (a token without
+        Organization members read). Any other failure fails the run."""
         try:
             teams = self._list("/github/user/teams")
         except GitHubError as e:
+            if e.status == 403 and not e.refused:
+                return None
             raise ScriptError(f"cannot read my teams: {e}") from e
         return [f"{(t.get('organization') or {}).get('login')}/{t.get('slug')}" for t in teams]
 
@@ -1407,6 +1411,13 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     if done is not None:  # a rerun on a decided head says the same again
         return result_line(str(done.get("end")), str(done.get("reason", "")))
     teams = github.teams()
+    if teams is None:
+        # As Python's poller kept going without them: they only weaken signals, unless
+        # a team request may be mine, which decides candidacy.
+        if s.include_team_requests and pr.requested_teams:
+            raise ScriptError("cannot read my teams (403), and a team's review was requested")
+        log("warning: can't read my teams, so I have none (needs Organization members read)")
+        teams = []
     if not is_candidate(pr, s, teams):
         return result_line("NOT_CANDIDATE", "It is closed, a draft, mine, or asked for me already.")
     criteria = read_criteria(env.agents_dir)
@@ -1437,6 +1448,8 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
             github.request_me()
             requested = True
         except GitHubError as e:
+            if transient(e):
+                raise ScriptError(f"requesting my review failed, for now: {e}") from e
             who = "api-proxy" if e.refused else "GitHub"
             verdict = Verdict("error", verdict.decided_by, f"{who} refused the review request: {e}")
     record = {
@@ -1453,10 +1466,18 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     return result_line(ENDS[verdict.decision], verdict.reason)
 
 
+def transient(e: GitHubError) -> bool:
+    """A failed request a later run may get through: a conflict, GitHub's own failure, a
+    token being rotated, or manual posting mode. The rest are GitHub's or api-proxy's no."""
+    if e.refused:
+        return "manual posting mode" in str(e)
+    return e.status in (401, 409) or e.status >= 500
+
+
 def main() -> int:
     try:
         line = run(dict(os.environ))
-    except ScriptError as e:
+    except (ScriptError, GitHubError) as e:
         log(f"no decision: {e}")
         return 1
     print(line)

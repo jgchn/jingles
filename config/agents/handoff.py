@@ -7,7 +7,8 @@ absent) and GitHub reports no conflict, it marks the draft ready for review and 
 to issues.reviewers people, chosen from evidence rather than by a model: CODEOWNERS users of
 the changed paths, then the authors of the lines it changes, then the issue's author; never
 me or a bot. A person GitHub won't request (not a collaborator) is skipped. Each head is
-handed off once (a state record at the head). The evidence comes from assigner.py, which
+handed off once (a state record at the head, written once the draft is marked ready, so
+a rerun cut short after that finishes the requests). The evidence comes from assigner.py, which
 sits beside this file in the agents ConfigMap. The last line on stdout is the result line:
 
     HANDOFF: READY_FOR_REVIEW (<who was requested>)
@@ -117,14 +118,31 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     ctx = json.loads(Path(environ["JINGLES_RUN_CONTEXT"]).read_text())
     proxy = asg.Proxy.from_environ(environ)
     raw = proxy.get(f"/github/repos/{env.repo}/pulls/{env.number}")
-    if reason := why_not(raw, s.owner, env.repo):
-        return result_line("NOT_CANDIDATE", reason)
     head = (raw.get("head") or {}).get("sha") or ""
-    if head != ctx.get("head_sha"):
-        return result_line("NOT_CANDIDATE", "The head moved since the READY review.")
-    done = proxy.state_get(head)
-    if done is not None:  # a rerun on a head handed off says the same again
+    done = proxy.state_get(head) if head == ctx.get("head_sha") else None
+    if done is not None and done.get("end"):  # a rerun on a head handed off says the same
         return result_line(str(done.get("end")), str(done.get("detail", "")))
+    if done is None:
+        if reason := why_not(raw, s.owner, env.repo):
+            return result_line("NOT_CANDIDATE", reason)
+        if head != ctx.get("head_sha"):
+            return result_line("NOT_CANDIDATE", "The head moved since the READY review.")
+        who = mark_ready(proxy, env, raw, s, ctx, now)
+    else:  # marked ready by a run cut short before its requests
+        who = [str(c) for c in done.get("candidates") or []]
+    requested = request_reviewers(proxy, env, who, limit)
+    names = ", ".join(f"@{r}" for r in requested) or "nobody (no candidate GitHub would request)"
+    detail = f"Marked the draft PR ready for review and requested {names}."
+    proxy.state_put(head, {"end": "READY_FOR_REVIEW", "detail": detail, "requested": requested,
+                           "candidates": who, "decided_at": now.isoformat()})  # fmt: skip
+    return result_line("READY_FOR_REVIEW", detail)
+
+
+def mark_ready(
+    proxy: Any, env: Any, raw: dict[str, Any], s: Any, ctx: dict[str, Any], now: datetime
+) -> list[str]:
+    """Choose the reviewers, mark the draft ready, and record that with them; returns them."""
+    head = raw["head"]["sha"]
     ci = ((ctx.get("snapshot") or {}).get("ci") or {}).get("state")
     if ci not in ("success", "none") or raw.get("mergeable") is not True:
         raise ScriptError(f"CI is {ci} and mergeable is {raw.get('mergeable')}; try later")
@@ -145,13 +163,18 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
         cache.save()
 
     try:
-        proxy.call(
-            "POST",
-            "/github/graphql",
-            {"query": READY_MUTATION, "variables": {"id": raw["node_id"]}},
-        )
+        data = proxy.graphql(READY_MUTATION, {"id": raw["node_id"]})
     except GitHubError as e:
         raise ScriptError(f"marking it ready for review failed: {e}") from e
+    pull = (data.get("markPullRequestReadyForReview") or {}).get("pullRequest") or {}
+    if pull.get("isDraft") is not False:
+        raise ScriptError("marking it ready for review failed: GitHub still has it as a draft")
+    proxy.state_put(head, {"marked_ready": True, "candidates": who, "at": now.isoformat()})
+    return who
+
+
+def request_reviewers(proxy: Any, env: Any, who: list[str], limit: int) -> list[str]:
+    """Request up to limit of who, one at a time, skipping anyone GitHub won't request."""
     requested: list[str] = []
     for login in who:
         if len(requested) >= limit:
@@ -165,17 +188,13 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
             log(f"can't request {login}: {e}")
             continue
         requested.append(login)
-    names = ", ".join(f"@{r}" for r in requested) or "nobody (no candidate GitHub would request)"
-    detail = f"Marked the draft PR ready for review and requested {names}."
-    proxy.state_put(head, {"end": "READY_FOR_REVIEW", "detail": detail, "requested": requested,
-                           "candidates": who, "decided_at": now.isoformat()})  # fmt: skip
-    return result_line("READY_FOR_REVIEW", detail)
+    return requested
 
 
 def main() -> int:
     try:
         line = run(dict(os.environ))
-    except ScriptError as e:
+    except (ScriptError, GitHubError) as e:
         log(f"no hand-off yet: {e}")
         return 1
     print(line)

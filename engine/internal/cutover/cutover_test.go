@@ -96,10 +96,12 @@ func pythonDB(t *testing.T) string {
 	exec(ci, repo, 20, headE, "bob", "[8, 9]", "approve", "llm", "Docs only.", `[]`, `{"inert": true}`, at, nil, nil)
 	exec(ci, repo, 20, headE, "bob", "[8, 9]", "approve", "me", "You approved it with /approveci.", `[]`, `{}`, at, at, "me")
 	exec(ci, repo, 21, headF, "eve", "[3]", "approve", "rule", "Inert.", `[]`, `{}`, at, at, "auto")
+	exec(ci, repo, 22, headC, "carl", "[5]", "approve", "llm", "Plain fix.", `[]`, `{}`, at, nil, nil)
 	exec(`INSERT INTO commit_emails (email, login) VALUES ('alice@example.com', 'Alice'), ('nobody@example.com', '')`)
 	prRow := `INSERT INTO prs (repo, number, author, title, url, state, gh_state, head_sha,
 		last_activity_at, created_at, first_seen_at) VALUES (?, ?, 'bob', 't', 'u', 'WATCHING', ?, ?, ?, ?, ?)`
 	exec(prRow, repo, 10, "open", headB, at, at, at)
+	exec("UPDATE prs SET round_count = 2 WHERE number = 10")
 	exec(prRow, repo, 11, "closed", headC, at, at, at)
 	exec("INSERT INTO kv (key, value) VALUES ('paused', '1')")
 	return path
@@ -145,24 +147,28 @@ func asJSON(t *testing.T, v any) any {
 }
 
 func TestReadPython(t *testing.T) {
-	p, err := ReadPython(context.Background(), pythonDB(t))
+	p, err := ReadPython(context.Background(), pythonDB(t), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Notes) != 2 || !strings.Contains(p.Notes[0], `"abc"`) || !strings.Contains(p.Notes[1], "paused") {
-		t.Errorf("notes = %q, want the bad head and the pause", p.Notes)
+	if len(p.Notes) != 3 || !strings.Contains(p.Notes[0], `"abc"`) || !strings.Contains(p.Notes[1], "paused") ||
+		!strings.Contains(p.Notes[2], "round counts (1 open PRs had rounds) and review drafts Python never posted (0)") {
+		t.Errorf("notes = %q, want the bad head, the pause, and what is not carried", p.Notes)
+	}
+	if !p.Paused {
+		t.Error("the pause is not in the plan")
 	}
 	want := []Seed{
 		{Assigner, pr(10), headB}, {Assigner, pr(11), headC},
-		{CIApprover, pr(20), headE}, {CIApprover, pr(21), headF},
+		{CIApprover, pr(20), headE}, {CIApprover, pr(21), headF}, {CIApprover, pr(22), headC},
 	}
 	if !reflect.DeepEqual(p.Seeds, want) {
 		t.Errorf("seeds = %v, want %v", p.Seeds, want)
 	}
-	// Two assigner heads of #10, one of #11, and the email cache; three CI approver
-	// heads, two head-less indexes, and the approvals of bob and eve.
-	if len(p.Records) != 3+1+3+2+2 {
-		t.Errorf("%d records, want 11", len(p.Records))
+	// Two assigner heads of #10, one of #11, and the email cache; four CI approver
+	// heads, three head-less indexes, and the approvals of bob and eve.
+	if len(p.Records) != 3+1+4+3+2 {
+		t.Errorf("%d records, want 13", len(p.Records))
 	}
 }
 
@@ -173,14 +179,14 @@ func TestReadPythonRefusesOtherDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	if _, err := ReadPython(context.Background(), path); err == nil || !strings.Contains(err.Error(), "no assignments table") {
+	if _, err := ReadPython(context.Background(), path, true); err == nil || !strings.Contains(err.Error(), "no assignments table") {
 		t.Errorf("err = %v, want no assignments table", err)
 	}
 }
 
 func TestApply(t *testing.T) {
 	ctx := context.Background()
-	p, err := ReadPython(ctx, pythonDB(t))
+	p, err := ReadPython(ctx, pythonDB(t), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +200,7 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Written: 11, Seeded: 4}); res != want {
+	if want := (Result{Written: 13, Seeded: 5}); res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
 
@@ -227,14 +233,18 @@ func TestApply(t *testing.T) {
 		v["detail"] != "Needs your look: It edits CI. Concerns: curl in a test." || v["approved_by"] != nil {
 		t.Errorf("CI approver #20 at D = %v", v)
 	}
-	// The newest row wins, and its approval stays.
+	// The newest row wins, and its approval (my /approveci) stays.
 	v := value(t, st, CIApprover, pr(20), headE)
-	if v["decided_by"] != "me" || v["approved_by"] != "me" || v["end"] != "LOOKS_SAFE" ||
+	if v["decided_by"] != "me" || v["approved_by"] != "me" || v["end"] != "APPROVED" ||
 		!reflect.DeepEqual(v["run_ids"], []any{8.0, 9.0}) || !reflect.DeepEqual(v["concerns"], []any{}) {
 		t.Errorf("CI approver #20 at E = %v", v)
 	}
 	if v := value(t, st, CIApprover, pr(21), headF); v["end"] != "APPROVED" || v["detail"] != "Inert." {
 		t.Errorf("CI approver #21 = %v, want APPROVED", v)
+	}
+	// An approve verdict in auto mode that Python never approved.
+	if v := value(t, st, CIApprover, pr(22), headC); v["end"] != "APPROVE_FAILED" || v["approved_by"] != nil {
+		t.Errorf("CI approver #22 = %v, want APPROVE_FAILED", v)
 	}
 	if v := value(t, st, CIApprover, pr(20), ""); !reflect.DeepEqual(v["heads"], []any{headD, headE}) {
 		t.Errorf("CI approver #20 heads = %v", v["heads"])
@@ -265,7 +275,7 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Kept: 11, SeedsKept: 4}); res != want {
+	if want := (Result{Kept: 13, SeedsKept: 5}); res != want {
 		t.Errorf("second run = %+v, want %+v", res, want)
 	}
 }
@@ -273,7 +283,7 @@ func TestApply(t *testing.T) {
 // What the Go controller wrote after the cutover is never undone.
 func TestApplyKeepsGoState(t *testing.T) {
 	ctx := context.Background()
-	p, err := ReadPython(ctx, pythonDB(t))
+	p, err := ReadPython(ctx, pythonDB(t), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +311,7 @@ func TestApplyKeepsGoState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Result{Written: 8, Merged: 2, Kept: 1, Seeded: 3, SeedsKept: 1}); res != want {
+	if want := (Result{Written: 10, Merged: 2, Kept: 1, Seeded: 4, SeedsKept: 1}); res != want {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
 	if v := value(t, st, CIApprover, pr(20), headD); v["approved_by"] != "other" {

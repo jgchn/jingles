@@ -1,5 +1,7 @@
 # Jingles & Chime: always-on PR assistant on the cluster
 
+> This describes the Python controller in `src/jingles/`, which is legacy until the cutover to the Go rewrite. The Go engine's design is [generic-agents.md](generic-agents.md); its deploy and cutover are [engine/deploy/README.md](engine/deploy/README.md).
+
 Status: draft for discussion (revised 2026-12-04, rev 16)
 Owner: jgchn
 
