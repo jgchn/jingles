@@ -112,16 +112,16 @@ func secrets(v *values) []secret {
 	return out
 }
 
-// render writes the overlays into out, which it empties first: the main one,
-// verify/, and cutover/plan and cutover/run.
+// render writes the overlays into out, which it empties first: the main one and
+// verify/.
 func render(out, deployDir string, v *values, configYAML []byte, agents map[string]string, commit string) error {
 	if err := os.RemoveAll(out); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(out, "cutover", "run"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(out, "verify"), 0o755); err != nil {
 		return err
 	}
-	// Overlays name base/, verify/, and cutover/ relative to themselves; symlinks
+	// Overlays name base/ and verify/ relative to themselves; symlinks
 	// are resolved first, as kustomize resolves them.
 	real := func(p string) (string, error) {
 		p, err := filepath.Abs(p)
@@ -143,9 +143,8 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 		return filepath.ToSlash(r), err
 	}
 	base, err1 := rel("", "base")
-	verifyDir, err2 := rel("cutover", "verify") // verify/ sits as deep as cutover/
-	cutoverDir, err3 := rel("cutover/run", "cutover")
-	if err := errors.Join(err1, err2, err3); err != nil {
+	verifyDir, err2 := rel("verify", "verify")
+	if err := errors.Join(err1, err2); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(out, "agents"), 0o755); err != nil {
@@ -222,18 +221,8 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 			map[string]any{"name": "LITELLM_PORT", "value": fmt.Sprint(v.litellmPort)},
 		}})}
 
-	// The test op fails the render if the Python volume ever moves in the Job.
-	claim := "/spec/template/spec/volumes/1/persistentVolumeClaim/claimName"
-	pythonPVC := []op{{"test", claim, "jingles-data"}, {"replace", claim, v.pythonPVC}}
-	run := newKustomization(v, cutoverDir)
-	run.Patches = []patch{jsonPatch("Job", "jingles-import", pythonPVC...)}
-	plan := newKustomization(v, cutoverDir)
-	plan.NameSuffix = "-plan"
-	plan.Patches = []patch{jsonPatch("Job", "jingles-import",
-		append(pythonPVC, op{"add", "/spec/template/spec/containers/0/command/-", "--dry-run"})...)}
-
 	for dir, k := range map[string]kustomization{
-		"": main, "verify": verify, "cutover/run": run, "cutover/plan": plan,
+		"": main, "verify": verify,
 	} {
 		if err := writeKustomization(filepath.Join(out, dir), k); err != nil {
 			return err

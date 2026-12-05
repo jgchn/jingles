@@ -1,6 +1,0 @@
-# Isolation checks; apply the rendered deploy/generated/verify overlay (../README.md).
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: jchen
-resources:
-  - verify.yaml
