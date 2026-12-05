@@ -76,8 +76,8 @@ spec:
 ---
 # Controller: the sandbox API and api-proxy, from agent pods only. The kubelet probes on
 # 8080 come from the pod's own node, which most CNIs admit, so they need no rule; on a
-# CNI that applies policies to node traffic, allow the node CIDR to 8080. Egress is not restricted: the controller talks to GitHub, Slack,
-# LiteLLM, and the API server.
+# CNI that applies policies to node traffic, allow the node CIDR to 8080. Egress is
+# not restricted: the controller talks to GitHub, Slack, LiteLLM, and the API server.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

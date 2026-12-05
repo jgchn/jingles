@@ -1,7 +1,7 @@
 // Package verify runs a verify: scope's script (generic-agents.md Part 5) in a
 // sandbox-style Job: the source the adapter names (the GitHub adapter's mirror of
-// the run's repo) mounted read-only, no network (the
-// sandbox role's NetworkPolicy), no token, and no service account token. The
+// the run's repo) mounted read-only, no network (the sandbox role's
+// NetworkPolicy), no token, and no service account token. The
 // script's exit code is the answer. One Job per call; the warm pool the design
 // describes is left for later.
 package verify
@@ -49,8 +49,9 @@ type Verifier struct {
 
 var _ adapter.Verifier = (*Verifier)(nil)
 
-// Verify runs req's script and reports whether it exited 0. A Job that hit its deadline or could not run is an error,
-// not a no, so the scope refuses with the reason.
+// Verify runs req's script and reports whether it exited 0. A Job that hit its
+// deadline or could not run is an error, not a no, so the scope refuses with the
+// reason.
 func (v *Verifier) Verify(ctx context.Context, req adapter.VerifyRequest) (bool, error) {
 	cfg := v.Config()
 	job, err := BuildJob(cfg, req, fmt.Sprintf("jingles-verify-%d-%d", req.Run.ID, v.seq.Add(1)))
