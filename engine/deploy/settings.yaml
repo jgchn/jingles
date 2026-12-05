@@ -88,8 +88,8 @@ issues:
   repos: {}                        # per repo: { owner/name: { skip_labels: [...] } }
 
 limits:
-  agent_jobs: 8
-  sandbox_jobs: 8
+  agent_jobs: 16
+  sandbox_jobs: 12
   agent_timeout: 60m
   test_timeout: 15m
   calls_per_run: 20                # successful calls of one action per run, when its grant has no max
@@ -127,4 +127,4 @@ cluster:
   agents_label: jingles.io/agents
   agents_kept: 5                   # newest agents ConfigMaps kept, besides those runs pin
   sandbox_worktree_size: 10Gi
-  run_cache_size: 5Gi              # a run's dependency cache; past it, the deps Job keeps none
+  run_cache_size: 3Gi              # a run's dependency cache; past it, the deps Job keeps none
