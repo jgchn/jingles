@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pr-ci-approver, a runtime: script agent: lets outside contributors' CI run.
 
-DESIGN.md 4.8 and generic-agents.md Part 2. GitHub holds the pull_request runs of an
+DESIGN.md 4.8. GitHub holds the pull_request runs of an
 outside contributor's PR until a maintainer approves them; approving them does not
 approve the PR, it lets the PR's code run on the repo's runners. The engine runs this
 once per PR head with held runs, with the repo's mirror mounted read-only at

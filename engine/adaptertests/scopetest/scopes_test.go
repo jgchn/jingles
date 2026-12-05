@@ -69,6 +69,60 @@ func TestScopeOwn(t *testing.T) {
 	}
 }
 
+func TestScopeFixerReactable(t *testing.T) {
+	comment := func(id int, login, typ, body, pr string) map[string]any {
+		return map[string]any{"id": id, "user": map[string]any{"login": login, "type": typ}, "body": body,
+			"issue_url": "https://api.github.com/repos/" + repo + "/issues/" + pr}
+	}
+	for _, tc := range []struct {
+		name    string
+		comment map[string]any
+		content string
+		moved   bool
+		refused string
+	}{
+		{"a reviewer's comment", comment(4, "bob", "User", "Agree", "42"), "+1", false, ""},
+		{"eyes", comment(4, "bob", "User", "Why?", "42"), "eyes", false, ""},
+		{"heart", comment(4, "bob", "User", "Pushed a fix", "42"), "heart", false, ""},
+		{"rocket after a push", comment(4, "bob", "User", "Landed", "42"), "rocket", true, ""},
+		{"a thumbs-down", comment(4, "bob", "User", "Agree", "42"), "-1", false, "scope fixer-reactable"},
+		{"another PR's comment", comment(4, "bob", "User", "Agree", "421"), "+1", false, "not this run's subject"},
+		{"a bot", comment(6, "ci-bot[bot]", "Bot", "Coverage", "42"), "+1", false, "scope fixer-reactable"},
+		{"my own comment", comment(7, owner, "User", "Note", "42"), "+1", false, "scope fixer-reactable"},
+		{"Jingles' comment", comment(8, owner, "User", marked("x", "pr-reviewer"), "42"), "+1", false, "scope fixer-reactable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.pr(owner)
+			path := r + "/issues/comments/" + strconv.Itoa(tc.comment["id"].(int))
+			h.gh.on("GET "+path, tc.comment)
+			h.gh.on("POST "+path+"/reactions", map[string]any{"id": 1, "content": tc.content})
+			token, _ := h.run("pr-fixer")
+			if tc.moved {
+				p.HeadSHA = head2
+			}
+			res := h.do(token, "POST", path+"/reactions", map[string]any{"content": tc.content})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+
+	// At most 5 a run.
+	h := newHarness(t)
+	h.pr(owner)
+	path := r + "/issues/comments/4"
+	h.gh.on("GET "+path, comment(4, "bob", "User", "Agree", "42"))
+	h.gh.on("POST "+path+"/reactions", map[string]any{"id": 1, "content": "+1"})
+	token, _ := h.run("pr-fixer")
+	for i := 0; i < 5; i++ {
+		wantOK(t, "reaction "+strconv.Itoa(i+1), h.do(token, "POST", path+"/reactions", map[string]any{"content": "+1"}))
+	}
+	wantRefused(t, "a sixth reaction", h.do(token, "POST", path+"/reactions", map[string]any{"content": "+1"}), "may succeed 5 times")
+}
+
 func TestScopeReactable(t *testing.T) {
 	// Thread 1 is Jingles': alice (the PR author) replied in it with comment 3.
 	thread := map[string]any{"comments": page(threadComment(1, owner, "**Should fix** y", true), threadComment(3, "alice", "Fixed", false))}
@@ -86,6 +140,9 @@ func TestScopeReactable(t *testing.T) {
 		{"the author's reply in a Jingles thread", "pulls", comment(3, "alice", "User", "Fixed"), "+1", ""},
 		{"another reviewer's comment", "issues", comment(4, "bob", "User", "Agree"), "+1", ""},
 		{"eyes", "issues", comment(4, "bob", "User", "PTAL"), "eyes", ""},
+		{"rocket", "pulls", comment(3, "alice", "User", "Follow-up merged"), "rocket", ""},
+		{"heart", "pulls", comment(3, "alice", "User", "Added a test"), "heart", ""},
+		{"a laugh", "issues", comment(4, "bob", "User", "Ha"), "laugh", "scope reactable"},
 		{"the author's comment elsewhere", "issues", comment(5, "alice", "User", "Thoughts?"), "+1", "scope reactable"},
 		{"a thumbs-down", "issues", comment(4, "bob", "User", "Agree"), "-1", "scope reactable"},
 		{"a bot", "issues", comment(6, "ci-bot[bot]", "Bot", "Coverage"), "+1", "scope reactable"},

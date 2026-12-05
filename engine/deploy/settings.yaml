@@ -24,7 +24,7 @@ connections:
     secrets: { write: jingles-github, read: jingles-github-read }   # configure renders both
     settings:
       posting:
-        default: manual            # manual: every action but a review waits for me; auto: they go out
+        default: auto              # auto: reviews, reactions, and actions go out; manual: every action but a review waits for me
         auto_authors: []           # logins whose PRs are always auto, e.g. [jgchn]
       review:
         include_team_requests: true
@@ -57,7 +57,7 @@ assigner:                          # pr-assigner (config/agents/assigner.py)
     - Dockerfile
 
 ci_approver:                       # pr-ci-approver (config/agents/ci_approver.py)
-  mode: suggest                    # suggest: ping me; auto (CI_APPROVER_MODE=auto): approve safe ones quietly
+  mode: auto                       # auto: approve safe ones quietly; suggest (CI_APPROVER_MODE=suggest): ping me
   scope: reviewed                  # reviewed: PRs that requested my review; all: every PR
   max_diff_chars: 40000            # a longer diff comes to me, not the model
   min_account_age: 30d             # younger accounts with no contributions come to me
@@ -88,8 +88,8 @@ issues:
   repos: {}                        # per repo: { owner/name: { skip_labels: [...] } }
 
 limits:
-  agent_jobs: 8
-  sandbox_jobs: 8
+  agent_jobs: 16
+  sandbox_jobs: 12
   agent_timeout: 60m
   test_timeout: 15m
   calls_per_run: 20                # successful calls of one action per run, when its grant has no max
@@ -127,4 +127,4 @@ cluster:
   agents_label: jingles.io/agents
   agents_kept: 5                   # newest agents ConfigMaps kept, besides those runs pin
   sandbox_worktree_size: 10Gi
-  run_cache_size: 5Gi              # a run's dependency cache; past it, the deps Job keeps none
+  run_cache_size: 3Gi              # a run's dependency cache; past it, the deps Job keeps none

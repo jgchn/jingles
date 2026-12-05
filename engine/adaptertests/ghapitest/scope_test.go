@@ -17,7 +17,7 @@ func marker(agent string, run int64) string {
 	return fmt.Sprintf("<!-- %s run=%d call=1 sha=%s -->", agent, run, head)
 }
 
-// The design doc's own: only threads Jingles started.
+// The own scope: only threads Jingles started.
 func TestScopeOwn(t *testing.T) {
 	const resolve = `mutation { resolveReviewThread(input: {threadId: "T_1"}) { thread { isResolved } } }`
 	tests := []struct {
@@ -64,7 +64,7 @@ func TestScopeOwn(t *testing.T) {
 	}
 }
 
-// The design doc's when-green, with both pages of threads read and mergeable
+// The when-green scope, with both pages of threads read and mergeable
 // read again while UNKNOWN.
 func TestScopeWhenGreen(t *testing.T) {
 	approve := map[string]any{"event": "APPROVE", "commit_id": head, "body": "LGTM"}
@@ -170,7 +170,7 @@ func TestScopeWhenGreen(t *testing.T) {
 	}
 }
 
-// The design doc's consented: the ask comes from the audit log, and only the
+// The consented scope: the ask comes from the audit log, and only the
 // assignee's reactions and replies count.
 func TestScopeConsented(t *testing.T) {
 	const comments = "/repos/" + repo + "/issues/7/comments"

@@ -198,8 +198,8 @@ func check(env map[string]string) (*values, error) {
 		errs = append(errs, err)
 	}
 
-	v.posting = oneOf(env, "POSTING", "manual", []string{"manual", "auto"}, &errs)
-	v.ciApproverMode = oneOf(env, "CI_APPROVER_MODE", "suggest", []string{"suggest", "auto"}, &errs)
+	v.posting = oneOf(env, "POSTING", "auto", []string{"manual", "auto"}, &errs)
+	v.ciApproverMode = oneOf(env, "CI_APPROVER_MODE", "auto", []string{"suggest", "auto"}, &errs)
 	v.issuesBackfill = oneOf(env, "ISSUES_BACKFILL", "true", []string{"true", "false"}, &errs) == "true"
 	v.alertSink = oneOf(env, "ALERT_SINK", "slack", []string{"slack", "github", "none"}, &errs)
 	switch v.alertSink {

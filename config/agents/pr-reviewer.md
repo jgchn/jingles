@@ -101,8 +101,14 @@ Do these in order: the approval checks that your threads are resolved, so resolv
 
 Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's missing in the review body. Don't react to questions, bots, or your own comments.
 
+`+1` is the usual reaction. The others are for when they fit, at most one reaction per comment, and most comments need none:
+
+- `eyes`: on a reply you read that doesn't settle its thread yet (a "fixed" the head doesn't fix, which the body explains), so its author knows it was seen.
+- `rocket`: rarely, on a reply saying something the thread waited on landed (the follow-up PR merged, the upstream fix released).
+- `heart`: very rarely, when someone went well out of their way (a thorough fix beyond what was asked, a test that caught a real bug). Not as a general thanks.
+
 - Resolve: `jingles-gh graphql --query 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' -f id=<thread id>`.
-- React: write `{"content": "+1"}` (or `"eyes"`) to a file in `$JINGLES_RUN_DIR` once, then `jingles-gh api POST /repos/<owner>/<repo>/pulls/comments/<comment id>/reactions --input <file>` for an inline comment, or `.../issues/comments/<comment id>/reactions` for a PR conversation comment.
+- React: write `{"content": "+1"}` (or `"eyes"`, `"rocket"`, `"heart"`) to a file in `$JINGLES_RUN_DIR` once, then `jingles-gh api POST /repos/<owner>/<repo>/pulls/comments/<comment id>/reactions --input <file>` for an inline comment, or `.../issues/comments/<comment id>/reactions` for a PR conversation comment.
 
 **The review.** Write it as one JSON object to `$JINGLES_RUN_DIR/review.json` with the Write tool: `commit_id`, `event: "COMMENT"`, `body`, and `comments` (`path`, `line`, `side: "RIGHT"`, `start_line` for ranges, `body`). Then post it, once: `jingles-gh api POST /repos/<owner>/<repo>/pulls/<n>/reviews --input $JINGLES_RUN_DIR/review.json`.
 
@@ -110,13 +116,12 @@ Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's m
 - **No repeats:** count unfixed findings as still open instead of re-posting them. You can't reply in threads, so answer author replies briefly in the body.
 - **Fixed is silent:** never write "X is fixed". Resolve the thread instead.
 - **Posting nothing is valid:** with no new findings and no author reply to answer, post no review (resolving and reacting alone is fine). Never post a review that is only a verdict, unless the verdict changed since your last review: then post a one-line body with the new verdict.
-- **Body** (keep it brief; findings outside the diff go here). Lead with what the author must do, for example "1 blocking issue; the 3 nits are optional":
-  ```
-  **Verdict:** <Continue | Ready to merge | Recommend rejecting> (one-sentence reason)
+- **Body** (keep it brief). Write it the way a teammate would, with no labels like "Verdict:" or "Summary:". Open with one sentence that gives the verdict, its bold words exactly as below, and what the author must do:
+  - `This PR is **ready to merge**.` Add a short reason only if it helps.
+  - `This PR **needs changes**: <what the author must do>.` For example: "This PR **needs changes**: 1 blocking issue, and the 3 nits are optional."
+  - `I'd **recommend rejecting** this PR: <one-sentence reason>.`
 
-  **Summary:** <what the author must do>
-  - <one line per main problem, most severe first>
-  ```
+  Don't restate an inline comment: the count covers it. After the opening, list only findings that have no inline comment (outside the diff, or across the whole PR), one line each, most severe first; with none, the opening sentence is the whole body.
 - Never add HTML comments or markers; Jingles adds its own.
 
 **Approving.** With a `READY` verdict, post the review with `event: "APPROVE"`. Jingles approves only when its own checks pass (approvals on, not my PR, CI green, mergeable, none of your threads open except nits, this head not approved yet). If it refuses, post the same review with `event: "COMMENT"` instead.

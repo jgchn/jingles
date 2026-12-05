@@ -2,7 +2,7 @@
 
 > A historical record: the parity checklist of the Go rewrite ([#40](https://github.com/jgchn/jingles/pull/40)). The Python controller and every Python test it lists were removed in [#44](https://github.com/jgchn/jingles/issues/44); they are at [`4c6369e`](https://github.com/jgchn/jingles/tree/4c6369e). Paths below are as they were then.
 
-Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/adaptertests/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
+Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/adaptertests/scopetest`); or why it is dropped on purpose.
 
 569 tests in 34 files: 469 covered, 99 dropped on purpose, 1 open.
 

@@ -1,4 +1,4 @@
-// Package engine is the generic watch and run loop (generic-agents.md Part 2). Each
+// Package engine is the generic watch and run loop. Each
 // cycle it lists the watched repos, snapshots what changed (and what is held), and
 // for every agent with a grant evaluates the agent file's triggers, first sight,
 // hold, and gate, then queues runs. It starts queued runs under the shared policy

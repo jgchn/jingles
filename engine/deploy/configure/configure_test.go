@@ -98,7 +98,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("config.yaml: %v", err)
 	}
 	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
-		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
+		cfg.Settings("github")["posting"].(map[string]any)["default"] != "auto" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
@@ -444,7 +444,7 @@ func TestRenderRepoAgents(t *testing.T) {
 // a digest image, CI_APPROVER_MODE, the storage class, and DNS_NAMESPACE.
 func TestRenderValues(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("ab", 32)
-	out, log, err := run(t, env(t, map[string]string{"IMAGE": "registry.test:5000/team/jingles@" + digest, "CI_APPROVER_MODE": "auto",
+	out, log, err := run(t, env(t, map[string]string{"IMAGE": "registry.test:5000/team/jingles@" + digest, "CI_APPROVER_MODE": "suggest",
 		"DNS_NAMESPACE": "dns-system"}), "testdata/agents")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, log)
@@ -458,7 +458,7 @@ func TestRenderValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := config.Parse(b)
-	if err != nil || cfg.CIApprover.Mode != "auto" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
+	if err != nil || cfg.CIApprover.Mode != "suggest" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
 		t.Errorf("config: %v %+v %v", err, cfg.CIApprover, cfg.Images)
 	}
 	// A Python key that means nothing here is ignored with a note.

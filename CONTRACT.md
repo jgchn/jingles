@@ -1,6 +1,6 @@
 # The engine's contract
 
-What each package of the Go engine in [`engine/`](engine/) owns, the interfaces between them, and the contract between the engine and an agent. [DESIGN.md](DESIGN.md) is the source for behavior and [generic-agents.md](generic-agents.md) for the engine's design; where they and a package's doc comment disagree on an interface, the doc comment wins.
+What each package of the Go engine in [`engine/`](engine/) owns, the interfaces between them, and the contract between the engine and an agent. [DESIGN.md](DESIGN.md) is the source for behavior; where it and a package's doc comment disagree on an interface, the doc comment wins.
 
 ## Ground rules
 
@@ -51,7 +51,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |
 | `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots (in the wire form, read back with their kind's schema; the engine migrates snapshots stored before it through their adapter before a connection's first poll), holds, pings, the audit log, each connection's records (an adapter's own state, such as GitHub's review drafts and feedback), script agents' state. |
 | `internal/host` | The controller's `adapter.Host` for each connection, over the store, the verifier, the LLM judge, and the alerts; it answers only about the connection's own subjects, runs, audit entries, and records. The host API (8083) serves it to adapter pods, each known by its connection's mounted token. |
-| `adaptertests/loadtest` | Tests only: the design doc's GitHub config and agent file examples and the shipped `config/agents`, loaded by `config` and `agentfile` with the real adapters, and the GitHub adapter's settings checks at load. |
+| `adaptertests/loadtest` | Tests only: the example GitHub config and agent file (`testdata/doc-*`) and the shipped `config/agents`, loaded by `config` and `agentfile` with the real adapters, and the GitHub adapter's settings checks at load. |
 | `adapterkit/adaptertest` | Test helper only: a fake adapter (`Info`: `fake`, kinds `item` and `note`, one end action) and its snapshot, so the core packages' tests load config and agent files and store subjects without a real adapter; a fake with every capability (`FullInfo`: `full`) and an in-memory `Host`, for the wire's tests. |
 | `internal/adapter/loopback` | Runs given adapters in the process as their pods run them (each connection's through `serve` on a loopback listener), reached over the wire: for tests and `deploy/configure`, never the controller. |
 | `internal/adapter/localtest`, `builtintest` | Test helpers only: a test's `config.yaml` connections on loopback adapters, checked as the controller checks them; stand-ins for the built-ins (`jingles`, `schedule`), which the engine's own tests cannot link. |
