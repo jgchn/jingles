@@ -2,8 +2,7 @@ name: Image
 
 # Build the Go engine's image (engine/Dockerfile), run its checks inside it under
 # cluster-like conditions (scripts/engine-image-check.sh), and push it to ghcr only if
-# they pass, and only from main. The Python controller's image is no longer built here:
-# its deploy pins an older sha until the cutover (engine/deploy/README.md).
+# they pass, and only from main.
 # Pull requests build and check without pushing. Branch pushes run only through their
 # pull request, so each PR commit is built once, not twice.
 #
