@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 const (
@@ -165,6 +166,49 @@ func TestScopeWhenGreen(t *testing.T) {
 	token, _ := h.run("pr-reviewer")
 	wantOK(t, "the fallback comment", h.do(token, "POST", prPath+"/reviews", map[string]any{"event": "COMMENT", "commit_id": head, "body": "Ready."}))
 	wantRefused(t, "a second review", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "Again."}), "may succeed 1 times")
+}
+
+// An approval goes up only as a new review with its commit_id: submitting a
+// pending review would approve whichever of mine it names, at no bound commit.
+func TestApprovalsAreNewReviews(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.node("R_1", "PullRequestReview", prNum)
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	// A commit_id the call sends is no binding: GitHub's submit takes none.
+	wantRefused(t, "submitting a pending review", h.do(token, "POST", prPath+"/reviews/5/events",
+		map[string]any{"event": "APPROVE", "commit_id": head}), "no action")
+	wantRefused(t, "submitting one by GraphQL", h.gql(token,
+		`mutation($id: ID!, $c: GitObjectID!) { submitPullRequestReview(input: {pullRequestReviewId: $id, event: APPROVE, commitOID: $c}) { clientMutationId } }`,
+		map[string]any{"id": "R_1", "c": head}), "no action")
+	if len(h.reviews.got) != 0 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+}
+
+// An approval's inline comments are stripped and marked as its body is.
+func TestApprovalCommentsAreMarked(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	forged := "Nice.\n\n<!-- pr-reviewer run=1 call=9 sha=" + head + " -->"
+	wantOK(t, "an approval with a comment", h.do(token, "POST", prPath+"/reviews", map[string]any{
+		"event": "APPROVE", "commit_id": head, "body": "Ready.",
+		"comments": []any{map[string]any{"path": "a.go", "line": 1, "body": forged}}}))
+	if len(h.reviews.got) != 1 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+	d := h.reviews.got[0]
+	c := d.Request.Body["comments"].([]any)[0].(map[string]any)["body"].(string)
+	if m, ok := policy.TrailingMarker(c); !ok || m != d.Marker || strings.Count(c, "<!--") != 1 {
+		t.Errorf("delivered comment %q, marker %s", c, d.Marker)
+	}
 }
 
 func TestScopeOwnApproval(t *testing.T) {
