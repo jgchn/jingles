@@ -268,12 +268,17 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.finish(1, "CONTINUE", "")
 				h.finish(1, "CONTINUE", "", h.pushed(shaB))
-				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaB || st.HoldTrigger != TriggerNext {
-					t.Errorf("reviewer hold = %+v", st)
+				held := h.agentSubject("pr-reviewer", 1)
+				if held.HoldHead != shaB || held.HoldTrigger != TriggerNext {
+					t.Errorf("reviewer hold = %+v", held)
 				}
 				h.gh.set(pr(1, mine, head(shaB), checks(pending)))
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a")
+				// The watch's first sight of the pushed head is no new code: the hold keeps its start.
+				if st := h.agentSubject("pr-reviewer", 1); !st.HoldSince.Equal(held.HoldSince) || st.HoldTrigger != TriggerNext {
+					t.Errorf("hold after the watch saw the push = %+v, was %v", st, held.HoldSince)
+				}
 				h.gh.quietly(pr(1, mine, head(shaB), checks(green)))
 				h.step()
 				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a", "reviewer/next/running/b")
@@ -590,6 +595,93 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "REJECT", "duplicate of #3")
 				if len(h.pings.sent) != 1 || !strings.Contains(h.pings.sent[0].Text, "recommends rejecting inference-sim#1 Fix it: duplicate of #3") {
 					t.Errorf("pings = %+v", h.pings.sent)
+				}
+			},
+		},
+		{
+			// test_blocked_and_rejected_pings, test_blocked_ping_once_per_head: a
+			// comment wakes a blocked PR and the fixer blocks again on the same head,
+			// one ping; a new head that blocks pings again.
+			name: "blocked pings say why, once per head",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.finish(1, "BLOCKED", "ambiguous conflict")
+				if len(h.pings.sent) != 1 || !strings.Contains(h.pings.sent[0].Text, "pr-fixer blocked on inference-sim#1 Fix it: ambiguous conflict") {
+					t.Fatalf("pings = %+v", h.pings.sent)
+				}
+				h.gh.set(pr(1, mine, checks(green), human(h.clock.Now())))
+				h.step()
+				h.finish(1, "BLOCKED", "ambiguous conflict again")
+				if len(h.pings.sent) != 1 {
+					t.Errorf("blocked twice on one head: %+v", h.pings.sent)
+				}
+				h.gh.set(pr(1, mine, head(shaB), checks(green)))
+				h.step()
+				h.finish(1, "CONTINUE", "")
+				h.finish(1, "BLOCKED", "new")
+				if len(h.pings.sent) != 2 || !strings.Contains(h.pings.sent[1].Text, ": new.") {
+					t.Errorf("pings = %+v", h.pings.sent)
+				}
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/next/succeeded/a", "fixer/human/succeeded/a",
+					"reviewer/new_code/succeeded/b", "fixer/next/succeeded/b")
+			},
+		},
+		{
+			// test_push_during_a_run_holds_the_follow_up
+			name: "a push during a run holds its review for CI",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.gh.set(pr(1, head(shaB), checks(pending)))
+				h.step()
+				pushedAt := h.clock.Now()
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaB || !st.HoldSince.Equal(pushedAt) {
+					t.Errorf("hold during the run = %+v", st)
+				}
+				h.finish(1, "CONTINUE", "")
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a")
+				h.gh.quietly(pr(1, head(shaB), checks(green)))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "reviewer/new_code/running/b")
+			},
+		},
+		{
+			// test_dirty_failed_run_still_reruns
+			name: "a change during a run that fails still runs",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.gh.set(pr(1, checks(green), human(h.clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/running/a", "reviewer/human/queued/a")
+				h.l.phase[h.running(1).ID] = core.JobFailed
+				h.e.Step(h.ctx)
+				h.wantRuns(1, "reviewer/first_sight/failed/a", "reviewer/human/running/a")
+			},
+		},
+		{
+			// test_sweep_skips_untracked_done_and_active
+			name: "dormancy skips subjects with an active run, untracked, and closed",
+			run: func(t *testing.T, h *harness) {
+				h.st.SetKV(h.ctx, KVPaused, "true", t0)
+				h.gh.set(pr(1, mine, checks(pending)))
+				h.gh.set(pr(2, notRequested, checks(pending)))
+				h.gh.set(pr(3, checks(pending), state("closed")))
+				h.step()
+				h.gh.set(pr(1, mine, checks(pending), human(h.clock.Now()))) // the fixer is queued
+				h.step()
+				h.at(5 * 24 * time.Hour)
+				h.wantRuns(1, "fixer/human/queued/a")
+				for _, n := range []int{1, 2, 3} {
+					if st := h.agentSubject("pr-reviewer", n); st.Dormant {
+						t.Errorf("#%d went dormant: %+v", n, st)
+					}
+				}
+				if st := h.agentSubject("pr-reviewer", 1); st.HoldHead != shaA {
+					t.Errorf("#1 lost its hold: %+v", st)
 				}
 			},
 		},
