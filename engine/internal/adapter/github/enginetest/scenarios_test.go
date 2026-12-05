@@ -735,6 +735,35 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			name: "an end action waits while its adapter is down",
+			run: func(t *testing.T, h *harness) {
+				h.gh.marked[1] = []ghclient.Posted{{Kind: ghclient.PostedReview, ID: 77, State: "APPROVED", CommitID: shaA, Marker: markers.Marker{Agent: "pr-reviewer", Run: 1, Call: 1, SHA: shaA}}}
+				h.gh.set(pr(1, head(shaB), checks(green)))
+				h.step()
+				h.ads.SetDown("github", true)
+				r := h.finish(1, "CONTINUE", "")
+				h.step()
+				if got := h.gh.writes(); r.Status != core.RunSucceeded || len(got) != 0 {
+					t.Fatalf("while down: run %s, writes %q", r.Status, got)
+				}
+				var outages int
+				for _, a := range h.alerts.sent {
+					if a.Kind == "adapter-github" {
+						outages++
+					}
+				}
+				if outages != 1 {
+					t.Errorf("outage alerts = %d of %+v", outages, h.alerts.sent)
+				}
+				h.ads.SetDown("github", false)
+				h.step()
+				want := []string{"PUT /repos/" + repo + "/pulls/1/reviews/77/dismissals"}
+				if got := h.gh.writes(); !slices.Equal(got, want) {
+					t.Errorf("writes once it is back = %q", got)
+				}
+			},
+		},
+		{
 			name:  "manual mode dismisses nothing",
 			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {

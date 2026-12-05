@@ -19,6 +19,8 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
@@ -234,6 +236,8 @@ type harness struct {
 	reviews *fakeReviews
 	pusher  *fakePusher
 	p       *proxy.Proxy
+	// down takes the github connection's adapter down.
+	down bool
 }
 
 func newHarness(t *testing.T, edit ...func(string) string) *harness {
@@ -272,8 +276,11 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	h.p = proxy.New(proxy.Deps{
 		Store: st, Config: cfg, AgentSets: agentSets, Clock: clock,
 		API: func(_ context.Context, conn string) (adapter.API, error) {
-			if conn != "github" {
+			switch {
+			case conn != "github":
 				return nil, fmt.Errorf("no connection %s", conn)
+			case h.down:
+				return nil, fmt.Errorf("connection github: %w: %w", engadapter.ErrUnavailable, remote.ErrDown)
 			}
 			return api, nil
 		},

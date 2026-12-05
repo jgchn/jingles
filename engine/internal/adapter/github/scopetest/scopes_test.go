@@ -744,3 +744,18 @@ func orList(l []any) []any {
 	}
 	return l
 }
+
+// A call while the connection's adapter is down is one to try again later.
+func TestAdapterDownIsUnavailable(t *testing.T) {
+	h := newHarness(t)
+	token, _ := h.run("pr-reviewer")
+	h.down = true
+	if res := h.do(token, http.MethodGet, "/repos/"+repo+"/pulls/42", nil); res.status != http.StatusServiceUnavailable || !strings.Contains(res.refused(), "not available") {
+		t.Errorf("while down = %d %s", res.status, res.body)
+	}
+	// Back up, the call reaches the fake GitHub, which has no such route.
+	h.down = false
+	if res := h.do(token, http.MethodGet, "/repos/"+repo+"/pulls/42", nil); res.status != http.StatusNotFound || res.refused() != "" {
+		t.Errorf("once back = %d %s", res.status, res.body)
+	}
+}

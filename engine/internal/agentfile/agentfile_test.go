@@ -311,6 +311,9 @@ func TestLoadSetProblems(t *testing.T) {
 		{"run file missing", func(f map[string]string) {
 			delete(f, "assigner.py")
 		}, []string{"pr-assigner.md"}, "run: assigner.py is not in the set"},
+		{"source of an adapter that has not reported", func(f map[string]string) {
+			f["pr-assigner.md"] = strings.Replace(assigner, "connection: fake", "connection: gitlab", 1)
+		}, []string{"pr-assigner.md"}, "no adapter that reported"},
 		{"gate is not criteria", func(f map[string]string) {
 			f["pr-assigner.md"] = strings.Replace(assigner, "checkout: read", "checkout: read\ngate: pr-fixer.md", 1)
 		}, []string{"pr-assigner.md"}, "not a criteria file"},

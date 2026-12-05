@@ -3,8 +3,12 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
@@ -44,4 +48,59 @@ func parseChecked(t *testing.T, b []byte) (*Config, error) {
 	}
 	cfg = checked(t, cfg)
 	return cfg, cfg.checkErr()
+}
+
+// stubChecker answers for connection fake with a fixed Info, and whatever
+// check says to each check; every other connection is unavailable.
+type stubChecker struct{ check func() error }
+
+func (s *stubChecker) Reported(conn string) (rpc.Info, error) {
+	if conn != "fake" {
+		return rpc.Info{}, fmt.Errorf("connection %s: %w", conn, engadapter.ErrUnavailable)
+	}
+	return rpc.Info{Name: "fake", InterfaceVersion: rpc.InterfaceVersion, ChecksActions: true}, nil
+}
+
+func (s *stubChecker) Check(_ context.Context, _ string, req rpc.CheckRequest) (rpc.CheckResponse, error) {
+	if err := s.check(); err != nil {
+		return rpc.CheckResponse{}, err
+	}
+	voc := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{"pr.read": {Read: true}, "pr.comment": {}}, Scopes: map[string]adapter.ScopeSpec{"own": {}}}
+	return rpc.CheckResponse{Vocabulary: &voc}, nil
+}
+
+func TestLiveKeepsAFailedConnectionOff(t *testing.T) {
+	raw, err := Parse([]byte(minimal + "agents: { a: { fake: { read: [pr.read] } } }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var alerts []string
+	checkErr := errors.New("actions.pr.comment: refused")
+	ch := &stubChecker{check: func() error { return checkErr }}
+	live := NewLive(ctx, raw, ch, func(_, text string) { alerts = append(alerts, text) })
+	if err := live.Get().Off("fake"); err == nil || !engadapter.Unavailable(err) || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("off = %v", err)
+	}
+	if len(alerts) != 1 || !strings.Contains(alerts[0], "connection fake is off") {
+		t.Errorf("alerts = %q", alerts)
+	}
+	live.Refresh(ctx)
+	if len(alerts) != 1 {
+		t.Errorf("a problem that holds is alerted again: %q", alerts)
+	}
+	// An adapter that went down is alerted where it is found, not here.
+	checkErr = fmt.Errorf("connection fake: %w", engadapter.ErrUnavailable)
+	live.Refresh(ctx)
+	if err := live.Get().Off("fake"); err == nil || len(alerts) != 1 {
+		t.Errorf("off while down = %v, alerts %q", err, alerts)
+	}
+	checkErr = nil
+	live.Set(ctx, raw)
+	if err := live.Get().Off("fake"); err != nil {
+		t.Errorf("off once it passed: %v", err)
+	}
+	if _, ok := live.Get().Agents["a"]; !ok || len(alerts) != 1 {
+		t.Errorf("agents = %v, alerts %q", live.Get().Agents, alerts)
+	}
 }
