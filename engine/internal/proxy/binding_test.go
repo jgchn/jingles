@@ -149,6 +149,9 @@ func TestReadsWithoutARepo(t *testing.T) {
 		"repo:" + repo + " user:someone",
 		"REPO:someone/private",
 		"repo:inference-sim/accuracy-dashboard", // watched, but not the run's
+		"-repo:" + repo + " crash",
+		"NOT repo:" + repo,
+		"repo:" + repo + " -repo:someone/private",
 	} {
 		if res := search(q); res.status != 403 {
 			t.Errorf("%q: %d %s", q, res.status, res.body)

@@ -166,8 +166,9 @@ func (p *Proxy) classifyREST(ctx context.Context, c *call, r *http.Request) (*Re
 
 var (
 	// Any of these words before a colon counts as a qualifier, even inside another
-	// word: refusing too much is safe, and GitHub's parsing is not documented.
-	qualifierRE = regexp.MustCompile(`(?i)(repo|org|user|owner)\s*:\s*"?([^\s"]*)`)
+	// word: refusing too much is safe, and GitHub's parsing is not documented. A
+	// leading - or NOT negates it, so it is captured to be refused.
+	qualifierRE = regexp.MustCompile(`(?i)(-|\bnot\s+)?(repo|org|user|owner)\s*:\s*"?([^\s"]*)`)
 	repoNameRE  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
@@ -178,14 +179,16 @@ func searchRepo(q string) (string, error) {
 	var repo string
 	for _, m := range qualifierRE.FindAllStringSubmatch(q, -1) {
 		switch {
-		case !strings.EqualFold(m[1], "repo"):
-			return "", fmt.Errorf("a search may not use %s: qualifiers; name its repo with repo:", strings.ToLower(m[1]))
-		case !repoNameRE.MatchString(m[2]):
+		case m[1] != "":
+			return "", fmt.Errorf("a search may not exclude with -%s: or NOT %s:", strings.ToLower(m[2]), strings.ToLower(m[2]))
+		case !strings.EqualFold(m[2], "repo"):
+			return "", fmt.Errorf("a search may not use %s: qualifiers; name its repo with repo:", strings.ToLower(m[2]))
+		case !repoNameRE.MatchString(m[3]):
 			return "", errors.New("a search's repo: qualifier must be owner/name")
-		case repo != "" && !strings.EqualFold(repo, m[2]):
+		case repo != "" && !strings.EqualFold(repo, m[3]):
 			return "", errors.New("a search names one repo")
 		}
-		repo = m[2]
+		repo = m[3]
 	}
 	if repo == "" {
 		return "", errors.New("a search must name its repo with a repo: qualifier")
