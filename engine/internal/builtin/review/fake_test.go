@@ -229,12 +229,12 @@ func (h *fakeHub) create(w http.ResponseWriter, r *http.Request) {
 	}
 	event, _ := body["event"].(string)
 	state := states[event]
-	if state == "PENDING" {
-		for _, rv := range h.reviews {
-			if rv.State == "PENDING" && rv.Login == owner {
-				reply(w, http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []any{"User can only have one pending review per pull request"}})
-				return
-			}
+	// GitHub refuses any new review, submitted or not, while I have one pending:
+	// found on the cluster, where an auto-mode review hit a stale pending one.
+	for _, rv := range h.reviews {
+		if rv.State == "PENDING" && rv.Login == owner {
+			reply(w, http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []any{"User can only have one pending review per pull request"}})
+			return
 		}
 	}
 	rv := &fakeReview{ID: h.nextID, Login: owner, Body: body["body"].(string), State: state, CommitID: body["commit_id"].(string)}
