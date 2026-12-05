@@ -2,9 +2,9 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 413 mapped so far: 332 covered, 81 dropped on purpose, 0 open.
+569 tests in 34 files; 453 mapped so far: 367 covered, 86 dropped on purpose, 0 open.
 
-Still to map: `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+Still to map: `test_fixing.py`, `test_issues.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
@@ -439,6 +439,19 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 |---|---|---|
 | `test_team_request_to_submitted_pending_review` | covered | `engine/internal/e2e/scenarios_test.go:TestMyPRLoop` (the whole loop in one process; team requests in engine/internal/github/snapshot_test.go:TestReviewRequests, a submitted pending review in engine/internal/builtin/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback) |
 
+## test_handoff.py
+
+6 tests: 6 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_a_ready_self_review_marks_the_draft_ready_and_requests_reviewers` | covered | `tests/agents/test_handoff_script.py::test_a_ready_draft_is_marked_ready_and_people_are_requested` (skipping who GitHub refuses: test_someone_github_refuses_is_skipped_and_the_issue_author_fills_in; the engine side: engine/internal/engine/scripts_test.go:TestShippedScriptAgents (a READY of the implementer's draft hands it off)) |
+| `test_the_issue_author_fills_in_when_the_mirror_finds_nobody` | covered | `tests/agents/test_handoff_script.py::test_someone_github_refuses_is_skipped_and_the_issue_author_fills_in` |
+| `test_it_waits_for_a_ready_self_review_of_the_head_with_green_ci` | covered | `tests/agents/test_handoff_script.py::test_it_waits_for_green_ci_and_no_conflict` (the READY of this head and the draft rules: pr-handoff.md's ready trigger, tests/agents/test_handoff_script.py::test_only_the_implementers_draft_is_handed_off) |
+| `test_the_undraft_after_a_hand_off_is_not_a_new_review_or_a_ready_ping` | covered | `engine/internal/engine/scripts_test.go:TestShippedScriptAgents (a READY of the implementer's draft hands it off)` |
+| `test_the_ready_ping_is_left_to_the_hand_off` | covered | `engine/internal/engine/scripts_test.go:TestShippedScriptAgents (a READY of the implementer's draft hands it off)` (a draft gets no ready ping; my other PRs still do) |
+| `test_reviewer_candidates_are_codeowners_then_line_authors` | covered | `tests/agents/test_handoff_script.py::test_a_ready_draft_is_marked_ready_and_people_are_requested` |
+
 ## test_image.py
 
 4 tests: 4 covered, 0 dropped, 0 open.
@@ -534,6 +547,47 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_fixer_commits_as_the_configured_identity` | covered | `engine/internal/runner/gitro_test.go:TestGitCommitsAsTheConfiguredIdentity` |
 | `test_fixer_merges_without_an_editor` | covered | `engine/internal/runner/gitro_test.go:TestGitMergesWithoutAnEditor` |
 | `test_fixer_write_options_that_read_files_or_run_programs_are_refused` | covered | `engine/internal/runner/gitro_test.go:TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused` |
+
+## test_jobs_launcher.py
+
+34 tests: 29 covered, 5 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_job_name_format` | covered | `engine/internal/k8s/launcher_test.go:TestJobName` |
+| `test_job_name_truncates_and_sanitizes` | covered | `engine/internal/k8s/launcher_test.go:TestJobName` |
+| `test_build_agent_job_spec` | covered | `engine/internal/k8s/launcher_test.go:TestClaudeJobSpec` |
+| `test_agent_job_mounts_only_its_paths` | covered | `engine/internal/k8s/launcher_test.go:TestPVCMountStaysUnderTheDataDir` (the pod's mounts: launcher_test.go:TestClaudeJobSpec) |
+| `test_litellm_key_is_only_in_the_proxy_sidecar` | covered | `engine/internal/k8s/launcher_test.go:TestLiteLLMKeyIsOnlyInTheSidecar` |
+| `test_enqueue_dedupes_queued_same_kind` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` |
+| `test_start_ready_respects_per_pr_lock_and_cap` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (one active run per subject, queued once)` |
+| `test_pause_blocks_starting_not_enqueuing` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (pause stops new runs, not queueing)` |
+| `test_spend_never_blocks_a_launch` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the global cap)` (there is no spend cap: only the count of active runs limits starts) |
+| `test_create_failure_keeps_run_queued` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (a refused launch keeps the run queued, with an alert)` |
+| `test_mirror_synced_before_start_and_failure_keeps_queued` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (the mirror syncs before a checkout run, and a failed sync keeps it queued)` |
+| `test_run_pins_config_at_creation_and_keeps_it_across_syncs` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (a queued run keeps the agents ConfigMap it pinned)` |
+| `test_run_waits_for_the_first_config_then_pins_at_start` | covered | `engine/internal/k8s/agents_test.go:TestNewestValidSetWins` (the controller loads the agents ConfigMaps before its first Step (cmd/jingles-controller: sets.Start), so no run is queued before a set exists) |
+| `test_run_whose_version_is_gone_repins_current` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (a run whose ConfigMap is gone repins the current)` |
+| `test_collect_reads_result_and_stores_draft` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a missing or unknown result line fails the run with an alert)` (the result is result.json; reviews go up during the run through review delivery: review_test.go:TestAutoPostsTheReviewAsSent) |
+| `test_remove_run_cache_never_chmods_through_a_symlink` | covered | `engine/internal/k8s/launcher_test.go:TestRemoveRunCacheNeverChmodsThroughASymlink` |
+| `test_invalid_review_fails_the_run` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run; api-proxy refuses a malformed review as the agent sends it (proxy_test.go:TestReviewDeliveryMarksEveryBody) |
+| `test_auto_mode_posts_validated_review` | covered | `engine/internal/builtin/review/review_test.go:TestAutoPostsTheReviewAsSent` |
+| `test_manual_mode_creates_my_pending_review` | covered | `engine/internal/builtin/review/review_test.go:TestManualCreatesMyPendingReview` |
+| `test_failed_requests_still_release_and_deliver_the_draft` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeThatCannotBeLookedUpIsSettledLater` (a review whose call fails waits and is retried) |
+| `test_without_github_the_draft_waits_for_the_poller` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeThatCannotBeLookedUpIsSettledLater` |
+| `test_auto_post_failure_leaves_draft_pending_and_alerts` | covered | `engine/internal/builtin/review/review_test.go:TestRefusedReviewIsReportedAndAlertedOnce` |
+| `test_collect_missing_result_is_failure_and_alerts_on_repeats` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a missing or unknown result line fails the run with an alert)` |
+| `test_on_finished_may_enqueue` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` (a finished run's end queues the next agent) |
+| `test_reconcile_after_restart` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (startup adopts or finishes runs a crash left)` |
+| `test_missing_cost_alerts_once_per_day` | covered | `engine/internal/engine/lifecycle_test.go:TestRunLifecycle (a claude run without a cost alerts once a day)` |
+| `test_on_finished_runs_without_the_queue_lock` | dropped | Python's launcher and poller threads could deadlock; one goroutine runs the engine's Step |
+| `test_fixer_run_gets_ci_logs_and_its_fix_applied_before_on_finished` | covered | `engine/internal/e2e/scenarios_test.go:TestMyPRLoop` (the fixer reads CI logs through actions.logs.read (proxy_test.go:TestReads) and pushes and replies during its run, so all of it lands before its end is acted on) |
+| `test_invalid_fix_json_fails_the_run_unapplied` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
+| `test_apply_crash_leaves_fix_pending_for_the_next_startup` | covered | `engine/internal/proxy/proxy_test.go:TestReconcile` (calls a crash left unknown are settled by marker at startup; a rerun gets them as Earlier: scenarios_test.go (the run context has the grant, posting mode, last head, and a crashed run's calls)) |
+| `test_reviewer_run_never_reaches_apply_fix` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
+| `test_reviewer_run_gets_its_review_context` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (last_head and feedback replace review-context.json) |
+| `test_review_with_nothing_to_post_makes_no_draft` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run; an agent with nothing to say posts nothing |
+| `test_resolve_alone_is_carried_out_and_failures_alert` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (resolves go through api-proxy during the run; e2e: TestMyPRLoop) |
 
 ## test_jobs_llm_proxy.py
 
