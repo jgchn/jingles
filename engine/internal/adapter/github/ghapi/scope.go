@@ -85,20 +85,10 @@ func (p *API) judge(ctx context.Context, c *call, j *ghconf.Judge, vars map[stri
 	if err != nil {
 		return fmt.Errorf("judge input must be a list of strings: %v", err)
 	}
-	if p.d.Judge == nil || p.d.AgentSets == nil {
-		return errors.New("no judge is configured")
-	}
-	set, err := p.d.AgentSets(c.run.AgentsConfigMap)
+	// The controller finds the criteria in the agents ConfigMap the run pinned.
+	yes, err := p.host().Judge(ctx, c.run.ID, j.Criteria, input)
 	if err != nil {
-		return fmt.Errorf("agents ConfigMap %s: %v", c.run.AgentsConfigMap, err)
-	}
-	criteria, ok := set.Criteria(j.Criteria)
-	if !ok {
-		return fmt.Errorf("criteria %s is not in agents ConfigMap %s", j.Criteria, c.run.AgentsConfigMap)
-	}
-	yes, err := p.d.Judge.Judge(ctx, criteria, input)
-	if err != nil {
-		return fmt.Errorf("judge: %v", err)
+		return err
 	}
 	if !yes {
 		return fmt.Errorf("the judge (%s) said no", j.Criteria)
@@ -139,12 +129,12 @@ func (p *API) verify(ctx context.Context, c *call, s *ghconf.Scope, vars map[str
 		}
 		env[strings.ToUpper(name)] = str
 	}
-	if p.d.Verifier == nil || p.d.Mirrors == nil {
-		return errors.New("no verifier is configured")
+	if p.d.Mirrors == nil {
+		return errors.New("no mirrors to verify from")
 	}
 	// The script reads the mirror of the run's own repo.
 	source := p.d.Mirrors.Dir(ghclient.RefOf(c.run.Subject).Repo)
-	ok, err := p.d.Verifier.Verify(ctx, adapter.VerifyRequest{Run: c.run, Source: source, Image: s.Verify.Image, Script: s.Verify.Script, Env: env})
+	ok, err := p.host().Verify(ctx, adapter.VerifyRequest{Run: c.run, Source: source, Image: s.Verify.Image, Script: s.Verify.Script, Env: env})
 	if err != nil {
 		return fmt.Errorf("verify: %v", err)
 	}
@@ -470,7 +460,7 @@ func (p *API) fetchAudit(ctx context.Context, c *call, a *ghconf.AuditFetch, var
 			return nil, fmt.Errorf("mentions must be a login or a list of them: %v", err)
 		}
 	}
-	entries, err := p.d.Store.SubjectAudit(ctx, c.run.Subject, agent, a.Action)
+	entries, err := p.host().SubjectAudit(ctx, c.run.Subject, agent, a.Action)
 	if err != nil {
 		return nil, err
 	}

@@ -363,12 +363,12 @@ func (s *Store) RunAudit(ctx context.Context, runID int64) ([]*core.AuditEntry, 
 }
 
 // SubjectAudit is an agent's calls of one action on a subject, newest first;
-// action "" means every action. Scopes' audit fetches and the idempotency check
-// read it.
+// agent or action "" means every one. Scopes' audit fetches and the idempotency
+// check read it.
 func (s *Store) SubjectAudit(ctx context.Context, key core.SubjectKey, agent, action string) ([]*core.AuditEntry, error) {
 	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE subject = ?
-		AND agent = ? AND (? = '' OR action = ?) ORDER BY at DESC, run_id DESC, seq DESC`,
-		key, agent, action, action)
+		AND (? = '' OR agent = ?) AND (? = '' OR action = ?) ORDER BY at DESC, run_id DESC, seq DESC`,
+		key, agent, agent, action, action)
 }
 
 // UnsettledAudit are calls still pending or unknown, which startup settles by

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // SnapshotSource is the live snapshot reads api-proxy falls back to;
@@ -20,7 +20,7 @@ type SnapshotSource interface {
 // or a live read when the watch has not seen it, and CI read live, since scopes
 // such as when-green must see the head as it is now.
 type StoredSnapshots struct {
-	Store  *store.Store
+	Host   adapter.Runs // the stored snapshots, through the controller
 	GitHub SnapshotSource
 	// IncludeTeams is the connection's review.include_team_requests, which a live
 	// read's requested_now and requested_ever follow.
@@ -30,11 +30,11 @@ type StoredSnapshots struct {
 var _ Snapshots = (*StoredSnapshots)(nil)
 
 func (s *StoredSnapshots) Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error) {
-	snap, err := s.Store.GetSubject(ctx, key)
+	snap, err := s.Host.GetSubject(ctx, key)
 	if err == nil && snap.Key().Kind == kind {
 		return snap, nil
 	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil && !errors.Is(err, adapter.ErrNotFound) {
 		return nil, err
 	}
 	return s.GitHub.Snapshot(ctx, kind, ghclient.RefOf(key), ghclient.SnapshotOptions{IncludeTeams: s.IncludeTeams})

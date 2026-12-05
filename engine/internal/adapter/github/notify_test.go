@@ -1,4 +1,4 @@
-package github
+package github_test
 
 import (
 	"context"
@@ -7,13 +7,15 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/github/wire" // registers the adapter
 	alertsink "github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 type fakeAPI struct {
-	API  // only REST is called
-	reqs []core.RESTRequest
+	ghadapter.API // only REST is called
+	reqs          []core.RESTRequest
 }
 
 func (f *fakeAPI) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {
@@ -38,7 +40,7 @@ alerts: { connection: github, issue: "jgchn/jingles#1" }
 	}
 	_, c, _ := cfg.AdapterConnection("github")
 	gh := &fakeAPI{}
-	n, err := New(c, gh, Host{})
+	n, err := ghadapter.New(c, gh, ghadapter.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -540,14 +540,14 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_prepare_worktree_clones_from_a_read_only_mirror` | covered | `engine/internal/runner/worktree_test.go:TestPrepareClonesFromAReadOnlyMirror` |
 | `test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with` | covered | `engine/internal/runner/worktree_test.go:TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith` |
 | `test_worktree_symlinks_are_plain_files` | covered | `engine/internal/runner/worktree_test.go:TestWorktreeSymlinksArePlainFiles` |
-| `test_jingles_git_accepts_a_prepared_worktree` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRunsReadOnlySubcommands` |
+| `test_jingles_git_accepts_a_prepared_worktree` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRunsReadOnlySubcommands` |
 | `test_write_token_files` | covered | `engine/internal/k8s/launcher_test.go:TestClaudeJobSpec` (the run token is a 0400 Secret mount; the read token stays in api-proxy) |
 | `test_main_end_to_end` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` (and engine/internal/e2e) |
 | `test_main_writes_result_on_failure` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunFailures` |
 | `test_main_writes_result_when_setup_fails` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunSetupFailures` |
 | `test_timeout_kills_claude` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunTimeoutKillsClaudeAndItsChildren` |
-| `test_main_fixer_bundles_its_commits` | covered | `engine/internal/adapter/github/pod/push_test.go:TestPushBundlesTheNewCommits` (jingles-push bundles, not the run's end) |
-| `test_main_fixer_without_commits_has_no_bundle` | covered | `engine/internal/adapter/github/pod/push_test.go:TestPushRefusesBeforeCallingTheProxy` |
+| `test_main_fixer_bundles_its_commits` | covered | `engine/internal/runpod/github/push_test.go:TestPushBundlesTheNewCommits` (jingles-push bundles, not the run's end) |
+| `test_main_fixer_without_commits_has_no_bundle` | covered | `engine/internal/runpod/github/push_test.go:TestPushRefusesBeforeCallingTheProxy` |
 | `test_issue_runs_check_out_the_default_branch_tip` | covered | `engine/internal/runner/worktree_test.go:TestIssueRunsCheckOutTheDefaultBranchTip` |
 | `test_issue_runs_are_prompted_with_the_issue` | covered | `engine/internal/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (an issue run's task names its issues/ URL; per-kind task text is gone) |
 
@@ -577,16 +577,16 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_accepts_read_endpoints_and_sends_get_with_read_token` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetSendsAGetWithTheRunToken` (to api-proxy with the run token) |
-| `test_refuses_without_the_token_file` | covered | `engine/internal/adapter/github/pod/helpers_test.go:TestProxyClientNeedsTheTokenFile` |
-| `test_rejects_everything_else` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetRejectsEverythingElse` |
-| `test_http_error_exits_1` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetHTTPErrorsAndRefusals` |
-| `test_issue_runs_read_more_of_the_watched_repos_for_free` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetIssueRunsReadMore` |
-| `test_searches_not_scoped_to_watched_repos_are_public` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetSearchesNotScopedToWatchedReposArePublic` |
+| `test_accepts_read_endpoints_and_sends_get_with_read_token` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetSendsAGetWithTheRunToken` (to api-proxy with the run token) |
+| `test_refuses_without_the_token_file` | covered | `engine/internal/runpod/github/helpers_test.go:TestProxyClientNeedsTheTokenFile` |
+| `test_rejects_everything_else` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetRejectsEverythingElse` |
+| `test_http_error_exits_1` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetHTTPErrorsAndRefusals` |
+| `test_issue_runs_read_more_of_the_watched_repos_for_free` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetIssueRunsReadMore` |
+| `test_searches_not_scoped_to_watched_repos_are_public` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetSearchesNotScopedToWatchedReposArePublic` |
 | `test_issue_runs_read_public_repos_within_a_budget` | covered | `engine/internal/adapter/github/scopetest/scopes_test.go:TestIssueAgentsReadByNumberAndPublicRepos` (public.read with max 30; proxy_test.go:TestReadsByNumberAndPublicReads) |
 | `test_issue_runs_never_read_private_repos` | covered | `engine/internal/adapter/github/ghapi/proxy_test.go:TestReadsByNumberAndPublicReads` (public reads go with the public token, which sees no private repo, and never to a watched repo) |
-| `test_pr_agents_keep_the_narrow_list` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetPRAgentsKeepTheNarrowList` |
-| `test_issue_runs_are_still_refused_other_shapes` | covered | `engine/internal/adapter/github/pod/ghget_test.go:TestGhGetIssueRunsAreStillRefusedOtherShapes` |
+| `test_pr_agents_keep_the_narrow_list` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetPRAgentsKeepTheNarrowList` |
+| `test_issue_runs_are_still_refused_other_shapes` | covered | `engine/internal/runpod/github/ghget_test.go:TestGhGetIssueRunsAreStillRefusedOtherShapes` |
 
 ## test_jobs_git_ro.py
 
@@ -594,22 +594,22 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_planted_hook_does_not_run` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitPlantedHookDoesNotRun` |
-| `test_nested_repo_config_does_not_run` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitNestedRepoConfigDoesNotRun` |
-| `test_refuses_unsafe_repo_config` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRefusesUnsafeRepoConfig` |
-| `test_refuses_config_prepare_worktree_does_not_write` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRefusesConfigPrepareDoesNotWrite` |
-| `test_refuses_without_repo` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRefusesWithoutItsEnv` |
-| `test_never_fetches` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitNeverFetches` |
-| `test_runs_read_only_subcommands` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRunsReadOnlySubcommands` |
-| `test_ignores_caller_git_env` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitIgnoresCallerGitEnv` |
-| `test_build_argv_prepends_safe_options` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitArgvPrependsSafeOptions` |
-| `test_rejects_forbidden_options_in_every_position` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRejectsForbiddenOptionsInEveryPosition` |
-| `test_rejects_other_subcommands` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitRejectsOtherSubcommands` |
-| `test_blame_revs_file_rejected` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitBlameRevsFileRejected` |
-| `test_writes_are_only_for_fixer_and_implementer_runs` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitWritesNeedAWriteCheckout` |
-| `test_fixer_commits_as_the_configured_identity` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitCommitsAsTheConfiguredIdentity` |
-| `test_fixer_merges_without_an_editor` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitMergesWithoutAnEditor` |
-| `test_fixer_write_options_that_read_files_or_run_programs_are_refused` | covered | `engine/internal/adapter/github/pod/gitro_test.go:TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused` |
+| `test_planted_hook_does_not_run` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitPlantedHookDoesNotRun` |
+| `test_nested_repo_config_does_not_run` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitNestedRepoConfigDoesNotRun` |
+| `test_refuses_unsafe_repo_config` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRefusesUnsafeRepoConfig` |
+| `test_refuses_config_prepare_worktree_does_not_write` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRefusesConfigPrepareDoesNotWrite` |
+| `test_refuses_without_repo` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRefusesWithoutItsEnv` |
+| `test_never_fetches` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitNeverFetches` |
+| `test_runs_read_only_subcommands` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRunsReadOnlySubcommands` |
+| `test_ignores_caller_git_env` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitIgnoresCallerGitEnv` |
+| `test_build_argv_prepends_safe_options` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitArgvPrependsSafeOptions` |
+| `test_rejects_forbidden_options_in_every_position` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRejectsForbiddenOptionsInEveryPosition` |
+| `test_rejects_other_subcommands` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitRejectsOtherSubcommands` |
+| `test_blame_revs_file_rejected` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitBlameRevsFileRejected` |
+| `test_writes_are_only_for_fixer_and_implementer_runs` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitWritesNeedAWriteCheckout` |
+| `test_fixer_commits_as_the_configured_identity` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitCommitsAsTheConfiguredIdentity` |
+| `test_fixer_merges_without_an_editor` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitMergesWithoutAnEditor` |
+| `test_fixer_write_options_that_read_files_or_run_programs_are_refused` | covered | `engine/internal/runpod/github/gitro_test.go:TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused` |
 
 ## test_jobs_launcher.py
 
@@ -811,7 +811,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_schema_6_migration_retires_waiting_on_ci` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store) |
 | `test_latest_review_counts_silent_runs_only_if_they_succeeded` | covered | `engine/internal/adapter/github/enginetest/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (last_version and last_end come from successful runs only (engine/subject.go lastEnd)) |
 | `test_parse_review_requests` | dropped | $REVIEW_OUT's resolve and react lists go; the reviewer calls GitHub through api-proxy |
-| `test_drafts_supersede` | covered | `engine/internal/store/builtin_test.go:TestReviewDrafts` |
-| `test_draft_pending_review_lifecycle` | covered | `engine/internal/store/builtin_test.go:TestReviewDrafts` |
-| `test_issues_feedback_summaries_kv_teams` | covered | `engine/internal/store/store_test.go:TestScriptStateAndKV` (feedback: store/builtin_test.go:TestReviewFeedback; summaries go with the digest) |
+| `test_drafts_supersede` | covered | `engine/internal/adapter/github/review/review_test.go` (drafts as records: `engine/internal/store/records_test.go:TestRecords`) |
+| `test_draft_pending_review_lifecycle` | covered | `engine/internal/adapter/github/review/review_test.go` (drafts as records: `engine/internal/store/records_test.go:TestRecords`) |
+| `test_issues_feedback_summaries_kv_teams` | covered | `engine/internal/store/store_test.go:TestScriptStateAndKV` (feedback: store/records_test.go:TestFeedbackFor; summaries go with the digest) |
 | `test_naive_datetime_rejected` | dropped | Go times carry their zone; the store keeps Unix nanoseconds |

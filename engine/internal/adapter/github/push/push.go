@@ -25,11 +25,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // MaxBundleBytes caps the bundle a run may hand over.
@@ -37,12 +37,13 @@ const MaxBundleBytes = 100 << 20
 
 // Pusher implements ghapi.Pusher.
 type Pusher struct {
-	Store *store.Store // the run's audit: what it pushed before
+	Host adapter.Runs // the run's audit: what it pushed before
 	// GitHub reads the PR and repo with the read token.
 	GitHub *ghclient.Client
-	// Mirrors holds the repos' mirrors; its DataDir holds the run dirs, and its
-	// Remote, when set, is pushed to instead of github.com (tests).
+	// Mirrors holds the repos' mirrors; its Remote, when set, is pushed to
+	// instead of github.com (tests).
 	Mirrors *mirror.Mirrors
+	RunsDir string // the run dirs, where jingles-push leaves the bundle
 	Token   string // the write token
 	// BranchPattern is the pattern a create-ref branch name must match in full
 	// for run, from config or the grant; nil, or a nil pattern, allows none.
@@ -184,7 +185,7 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 // checks it ends at commit, descends from from, and that every commit it adds
 // over from and the base branch passes the trailer policy, then calls push.
 func (p *Pusher) verified(ctx context.Context, run *core.Run, commit, from, base string, push func(dir, ref string) error) error {
-	bundle := filepath.Join(p.Mirrors.DataDir, "runs", strconv.FormatInt(run.ID, 10), core.BundleFile) // k8s.RunDir
+	bundle := filepath.Join(p.RunsDir, strconv.FormatInt(run.ID, 10), core.BundleFile)
 	switch st, err := os.Lstat(bundle); {
 	case errors.Is(err, os.ErrNotExist):
 		return deny("%s is missing from the run dir", core.BundleFile)
@@ -249,7 +250,7 @@ func checkMessages(ctx context.Context, dir, ref, from, base string) error {
 
 // lastPushed is the commit this run's last successful push left at the tip, or "".
 func (p *Pusher) lastPushed(ctx context.Context, runID int64) (string, error) {
-	entries, err := p.Store.RunAudit(ctx, runID)
+	entries, err := p.Host.RunAudit(ctx, runID)
 	if err != nil {
 		return "", err
 	}

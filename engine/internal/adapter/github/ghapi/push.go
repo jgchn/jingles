@@ -87,7 +87,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// run.pushed feeds scopes such as once (!run.pushed).
-	if err := p.d.Store.MarkRunPushed(ctx, c.run.ID); err != nil {
+	if err := p.host().MarkRunPushed(ctx, c.run.ID); err != nil {
 		p.d.Log.Error("api-proxy: marking a run pushed", "run", c.run.ID, "err", err)
 	}
 	// The commit is the subject version the run made, so its own push wakes

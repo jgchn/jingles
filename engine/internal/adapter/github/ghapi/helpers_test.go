@@ -26,7 +26,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/llm"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -240,9 +240,6 @@ func (f *fakePusher) Push(_ context.Context, _ *core.Run, req core.PushRequest) 
 	return &core.PushResult{Pushed: req.Commit, Branch: "fix"}, nil
 }
 
-// The controller judges with the LLM client.
-var _ Judge = llm.Judge{}
-
 type fakeJudge struct {
 	inputs [][]string
 	answer bool
@@ -297,6 +294,8 @@ type harness struct {
 	// deps are each connection's; the proxy opens a connection's API over its
 	// deps and h.cfg on every call, so a test may change either first.
 	deps map[string]Deps
+	// hosts are the connections' Hosts, the controller's own over st.
+	hosts *host.Hosts
 	// vocab, when set, changes each API's vocabulary after it opens, for what
 	// config.yaml would refuse at load.
 	vocab func(*ghconf.Vocabulary)
@@ -332,10 +331,13 @@ func newHarness(t *testing.T) *harness {
 		}
 		return set, nil
 	}
+	h.hosts = host.New(host.Deps{
+		Store: st, Config: func() *config.Config { return h.cfg }, Verifier: h.verify, Judge: h.judge,
+		AgentSets: agentSets, DataDir: h.cfg.Cluster.DataDir,
+	})
 	h.deps = map[string]Deps{"github": {
-		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		Judge: h.judge, Verifier: h.verify, Mirrors: &mirror.Mirrors{DataDir: h.cfg.Cluster.DataDir},
-		AgentSets: agentSets, Clock: h.clock,
+		GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+		Mirrors: &mirror.Mirrors{DataDir: host.DataDir(h.cfg.Cluster.DataDir, "github")}, Clock: h.clock,
 		HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			if h.http == nil {
 				return nil, errors.New("no network in tests")
@@ -352,7 +354,7 @@ func newHarness(t *testing.T) *harness {
 			if !ok || !ok2 {
 				return nil, fmt.Errorf("no connection %s", conn)
 			}
-			api, err := New(c, d)
+			api, err := New(h.hosts.Connection(c), d)
 			if err == nil && h.vocab != nil {
 				h.vocab(api.voc)
 			}

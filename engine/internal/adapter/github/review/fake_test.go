@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,12 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 const (
@@ -264,31 +264,23 @@ func removeReview(rs []*fakeReview, id int64) []*fakeReview {
 	return out
 }
 
-// env is a Delivery over a fake GitHub and a real store, with one reviewer run.
+// env is a Delivery over a fake GitHub and a fake Host, with one reviewer run.
 type env struct {
-	hub    *fakeHub
-	st     *store.Store
-	d      *Delivery
-	run    *core.Run
-	clock  *core.FakeClock
-	alerts []string
+	hub   *fakeHub
+	host  *adaptertest.Host
+	d     *Delivery
+	run   *core.Run
+	clock *core.FakeClock
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	run := &core.Run{Agent: "pr-reviewer", Subject: key, Trigger: "new_code",
+	run := &core.Run{ID: 1, Agent: "pr-reviewer", Subject: key, Trigger: "new_code",
 		Version: sha, Status: core.RunRunning, CreatedAt: t0}
-	if err := st.CreateRun(ctx, run); err != nil {
-		t.Fatal(err)
-	}
-	e := &env{hub: newHub(t), st: st, run: run, clock: core.NewFakeClock(t0)}
-	e.d = &Delivery{Store: st, GitHub: e.hub.client(t), Clock: e.clock,
-		Alert: func(kind, msg string) { e.alerts = append(e.alerts, kind+": "+msg) }}
+	host := adaptertest.NewHost()
+	host.AddRun(run)
+	e := &env{hub: newHub(t), host: host, run: run, clock: core.NewFakeClock(t0)}
+	e.d = &Delivery{Host: host, GitHub: e.hub.client(t), Clock: e.clock}
 	return e
 }
 
@@ -306,12 +298,12 @@ func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, com
 	if event == "APPROVE" {
 		entry.Action = "pr.approve"
 	}
-	if err := e.st.AppendAudit(ctx, entry); err != nil {
+	if err := e.host.AppendAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	m := markers.Marker{Agent: e.run.Agent, Run: e.run.ID, Call: entry.Seq, SHA: sha}
 	entry.Marker = m.String()
-	if err := e.st.SettleAudit(ctx, entry); err != nil {
+	if err := e.host.SettleAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	cs := []any{}
@@ -328,23 +320,45 @@ func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, com
 	return resp, m, err
 }
 
-func (e *env) drafts(t *testing.T) []*store.ReviewDraft {
+func (e *env) drafts(t *testing.T) []*Draft {
 	t.Helper()
-	all, err := e.st.ReviewDrafts(ctx, store.DraftSending, store.DraftWaiting, store.DraftPending, store.DraftPosted,
-		store.DraftRejected, store.DraftFailed, store.DraftDiscarded, store.DraftSuperseded)
+	all, err := e.d.drafts(ctx, DraftSending, DraftWaiting, DraftPending, DraftPosted,
+		DraftRejected, DraftFailed, DraftDiscarded, DraftSuperseded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return all
 }
 
-func (e *env) draft(t *testing.T, id int64) *store.ReviewDraft {
+func (e *env) draft(t *testing.T, id int64) *Draft {
 	t.Helper()
-	d, err := e.st.GetReviewDraft(ctx, id)
+	r, err := e.host.GetRecord(ctx, DraftsCollection, strconv.FormatInt(id, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := draftOf(r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return d
+}
+
+// feedback is every feedback record, by id.
+func (e *env) feedback(t *testing.T) []Feedback {
+	t.Helper()
+	recs, err := e.host.ListRecords(ctx, adapter.FeedbackCollection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []Feedback
+	for _, r := range recs {
+		var f Feedback
+		if err := json.Unmarshal(r.Value, &f); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 func (e *env) tick(t *testing.T) {
@@ -356,7 +370,7 @@ func (e *env) tick(t *testing.T) {
 
 func (e *env) audit(t *testing.T, seq int) *core.AuditEntry {
 	t.Helper()
-	entries, err := e.st.RunAudit(ctx, e.run.ID)
+	entries, err := e.host.RunAudit(ctx, e.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

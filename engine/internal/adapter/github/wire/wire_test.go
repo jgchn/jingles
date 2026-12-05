@@ -1,0 +1,38 @@
+package wire
+
+import (
+	"testing"
+
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+)
+
+func TestIssueBranch(t *testing.T) {
+	issue := &core.Run{Subject: ghclient.Key("github", core.KindIssue, "o/r", 12)}
+	if re := IssueBranch(issue); re == nil || !re.MatchString("jingles/issue-12") || re.MatchString("jingles/issue-123") {
+		t.Errorf("issue pattern = %v", re)
+	}
+	if re := IssueBranch(&core.Run{Subject: ghclient.Key("github", core.KindPR, "o/r", 12)}); re != nil {
+		t.Errorf("a PR may create a branch: %v", re)
+	}
+}
+
+// The github connection takes a token its Secrets do not mount from the
+// environment; others do not.
+func TestEnvSecrets(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "env-write")
+	t.Setenv("GITHUB_PUBLIC_TOKEN", "env-public")
+	t.Setenv("GITHUB_READ_TOKEN", "")
+	mounted := map[string][]byte{"write": []byte("mounted")}
+	c := withEnvSecrets(adapter.Connection{Name: "github", Secrets: mounted})
+	if string(c.Secrets["write"]) != "mounted" || string(c.Secrets["public"]) != "env-public" || c.Secrets["read"] != nil {
+		t.Errorf("github's secrets = %q", c.Secrets)
+	}
+	if len(mounted) != 1 {
+		t.Errorf("the Connection's own map changed: %q", mounted)
+	}
+	if c := withEnvSecrets(adapter.Connection{Name: "github-b"}); c.Secrets != nil {
+		t.Errorf("github-b's secrets = %q", c.Secrets)
+	}
+}

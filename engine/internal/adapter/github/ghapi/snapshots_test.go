@@ -2,13 +2,11 @@ package ghapi
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
-	"time"
 
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 type liveSnapshots struct{ reads int }
@@ -24,15 +22,11 @@ func (l *liveSnapshots) CI(context.Context, ghclient.Ref, []string) (ghclient.CI
 
 func TestSnapshotsServeTheWatchsSnapshot(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	host := adaptertest.NewHost()
 	live := &liveSnapshots{}
-	s := &StoredSnapshots{Store: st, GitHub: live}
+	s := &StoredSnapshots{Host: host, GitHub: live}
 	key := func(n int) core.SubjectKey { return ghclient.Key("github", core.KindPR, "o/r", n) }
-	st.PutSubject(ctx, &ghclient.PR{Repo: "o/r", Number: 1, State: "open", HeadSHA: "stored"}, time.Now())
+	host.AddSubject(&ghclient.PR{Repo: "o/r", Number: 1, State: "open", HeadSHA: "stored"})
 	if snap, err := s.Subject(ctx, core.KindPR, key(1)); err != nil || snap.Version() != "stored" || live.reads != 0 {
 		t.Errorf("stored subject = %v, %v (%d live reads)", snap, err, live.reads)
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 func TestAutoPostsTheReviewAsSent(t *testing.T) {
@@ -29,7 +28,7 @@ func TestAutoPostsTheReviewAsSent(t *testing.T) {
 				t.Errorf("sent %v", sent)
 			}
 			ds := e.drafts(t)
-			if len(ds) != 1 || ds[0].Status != store.DraftPosted || ds[0].ReviewID != 1 || ds[0].Event != event {
+			if len(ds) != 1 || ds[0].Status != DraftPosted || ds[0].ReviewID != 1 || ds[0].Event != event {
 				t.Errorf("drafts = %+v", ds[0])
 			}
 			if e.hub.called("DELETE") != 0 || len(e.hub.pending()) != 0 {
@@ -53,10 +52,10 @@ func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
 		if e.hub.called("DELETE /repos/"+repo+"/pulls/7/reviews/") != 1 || len(e.hub.pending()) != 0 {
 			t.Errorf("calls %v, pending %v", e.hub.calls, e.hub.pending())
 		}
-		if got := e.draft(t, old.ID); got.Status != store.DraftSuperseded {
+		if got := e.draft(t, old.ID); got.Status != DraftSuperseded {
 			t.Errorf("old draft = %s", got.Status)
 		}
-		if d := e.drafts(t)[1]; d.Status != store.DraftPosted {
+		if d := e.drafts(t)[1]; d.Status != DraftPosted {
 			t.Errorf("new draft = %s", d.Status)
 		}
 	})
@@ -68,12 +67,12 @@ func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
 			t.Fatalf("Deliver = %+v, %v", resp, err)
 		}
 		d := e.drafts(t)[0]
-		if d.Status != store.DraftWaiting || e.hub.called("DELETE") != 0 {
+		if d.Status != DraftWaiting || e.hub.called("DELETE") != 0 {
 			t.Fatalf("draft = %s, calls %v", d.Status, e.hub.calls)
 		}
 		mine.State = "COMMENTED" // I submit mine; the next cycle posts the review
 		e.tick(t)
-		if got := e.draft(t, d.ID); got.Status != store.DraftPosted || mine.Body != "My notes so far." {
+		if got := e.draft(t, d.ID); got.Status != DraftPosted || mine.Body != "My notes so far." {
 			t.Errorf("after I submitted mine: %+v", got)
 		}
 	})
@@ -93,11 +92,11 @@ func TestManualCreatesMyPendingReview(t *testing.T) {
 		t.Fatalf("pending = %+v", pending)
 	}
 	d := e.drafts(t)[0]
-	if d.Status != store.DraftPending || d.ReviewID != pending[0].ID || d.Event != "" {
+	if d.Status != DraftPending || d.ReviewID != pending[0].ID || d.Event != "" {
 		t.Errorf("draft = %+v", d)
 	}
 	e.tick(t) // still pending on GitHub: nothing changes
-	if d := e.draft(t, d.ID); d.Status != store.DraftPending {
+	if d := e.draft(t, d.ID); d.Status != DraftPending {
 		t.Errorf("after a tick: %s", d.Status)
 	}
 }
@@ -110,17 +109,17 @@ func TestMyOwnPendingReviewIsNeverTouched(t *testing.T) {
 		t.Fatalf("Deliver = %+v, %v", resp, err)
 	}
 	d := e.drafts(t)[0]
-	if d.Status != store.DraftWaiting {
+	if d.Status != DraftWaiting {
 		t.Fatalf("draft = %s", d.Status)
 	}
 	e.tick(t) // next cycle: still in my way
-	if got := e.draft(t, d.ID); got.Status != store.DraftWaiting || e.hub.called("DELETE") != 0 || len(e.hub.payloads) != 0 {
+	if got := e.draft(t, d.ID); got.Status != DraftWaiting || e.hub.called("DELETE") != 0 || len(e.hub.payloads) != 0 {
 		t.Fatalf("after a tick: %s, calls %v", got.Status, e.hub.calls)
 	}
 	mine.State = "COMMENTED" // I submit mine; the next cycle puts the draft up
 	e.tick(t)
 	got := e.draft(t, d.ID)
-	if p := e.hub.pending(); got.Status != store.DraftPending || len(p) != 1 || got.ReviewID != p[0].ID {
+	if p := e.hub.pending(); got.Status != DraftPending || len(p) != 1 || got.ReviewID != p[0].ID {
 		t.Errorf("after I submitted mine: %+v, pending %v", got, p)
 	}
 	if mine.Body != "My notes so far." || e.hub.called("DELETE") != 0 {
@@ -136,7 +135,7 @@ func TestAnOlderAgentPendingReviewIsReplaced(t *testing.T) {
 	}{{name: "by marker"}, {name: "by review id", edit: true}, {name: "orphan", orphan: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
-			var old *store.ReviewDraft
+			var old *Draft
 			if tc.orphan {
 				e.hub.add(owner, "x\n\n"+markers.Marker{Agent: "pr-reviewer", Run: 99, Call: 1}.String(), "PENDING")
 			} else {
@@ -159,7 +158,7 @@ func TestAnOlderAgentPendingReviewIsReplaced(t *testing.T) {
 				t.Errorf("pending = %+v", p)
 			}
 			if old != nil {
-				if got := e.draft(t, old.ID); got.Status != store.DraftSuperseded {
+				if got := e.draft(t, old.ID); got.Status != DraftSuperseded {
 					t.Errorf("old draft = %s", got.Status)
 				}
 			}
@@ -178,12 +177,12 @@ func TestRefusedReviewIsReportedAndAlertedOnce(t *testing.T) {
 				t.Fatalf("Deliver error = %v", err)
 			}
 			d := e.drafts(t)[0]
-			if d.Status != store.DraftRejected || !strings.Contains(d.Error, "Line could not be resolved") {
+			if d.Status != DraftRejected || !strings.Contains(d.Error, "Line could not be resolved") {
 				t.Errorf("draft = %+v", d)
 			}
 			e.tick(t) // not live any more: never retried
-			if len(e.hub.payloads) != 1 || len(e.alerts) != 1 || !strings.HasPrefix(e.alerts[0], AlertRefused+": ") {
-				t.Errorf("payloads %d, alerts %v", len(e.hub.payloads), e.alerts)
+			if len(e.hub.payloads) != 1 || len(e.host.Alerts()) != 1 || !strings.HasPrefix(e.host.Alerts()[0], AlertRefused+": ") {
+				t.Errorf("payloads %d, alerts %v", len(e.hub.payloads), e.host.Alerts())
 			}
 		})
 	}
@@ -195,14 +194,14 @@ func TestUnknownOutcomeIsSettledByMarker(t *testing.T) {
 		mode    ghadapter.Mode
 		how     string
 		status  int // the agent's answer, 0 for an error
-		draft   store.DraftStatus
+		draft   DraftStatus
 		reviews int
 	}{
-		{"auto landed then 502", ghadapter.ModeAuto, createLand502, http.StatusCreated, store.DraftPosted, 1},
-		{"auto landed then dropped", ghadapter.ModeAuto, createDrop, http.StatusCreated, store.DraftPosted, 1},
-		{"auto lost", ghadapter.ModeAuto, createLost502, 0, store.DraftFailed, 0},
-		{"manual landed then dropped", ghadapter.ModeManual, createDrop, http.StatusCreated, store.DraftPending, 1},
-		{"manual lost", ghadapter.ModeManual, createLost502, 0, store.DraftFailed, 0},
+		{"auto landed then 502", ghadapter.ModeAuto, createLand502, http.StatusCreated, DraftPosted, 1},
+		{"auto landed then dropped", ghadapter.ModeAuto, createDrop, http.StatusCreated, DraftPosted, 1},
+		{"auto lost", ghadapter.ModeAuto, createLost502, 0, DraftFailed, 0},
+		{"manual landed then dropped", ghadapter.ModeManual, createDrop, http.StatusCreated, DraftPending, 1},
+		{"manual lost", ghadapter.ModeManual, createLost502, 0, DraftFailed, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -235,17 +234,17 @@ func TestUnknownOutcomeThatCannotBeLookedUpIsSettledLater(t *testing.T) {
 		t.Fatalf("Deliver = %+v, %v", resp, err)
 	}
 	d := e.drafts(t)[0]
-	if d.Status != store.DraftSending {
+	if d.Status != DraftSending {
 		t.Fatalf("draft = %s", d.Status)
 	}
 	e.hub.listFails = false
 	e.tick(t) // too soon: it may still be in flight
-	if got := e.draft(t, d.ID); got.Status != store.DraftSending {
+	if got := e.draft(t, d.ID); got.Status != DraftSending {
 		t.Fatalf("settled too soon: %s", got.Status)
 	}
 	e.clock.Advance(SettleAfter)
 	e.tick(t)
-	if got := e.draft(t, d.ID); got.Status != store.DraftPosted || got.ReviewID != 1 {
+	if got := e.draft(t, d.ID); got.Status != DraftPosted || got.ReviewID != 1 {
 		t.Errorf("after settling: %+v", got)
 	}
 	if a := e.audit(t, 1); a.Outcome != core.AuditOK || a.ResponseID != "1" {
@@ -263,12 +262,12 @@ func TestReconcileAfterACrashBetweenSendAndRecord(t *testing.T) {
 		e.deliver(t, ghadapter.ModeAuto, "COMMENT", body)
 		d := e.drafts(t)[len(ids)]
 		// Back to sending, as a crash before recording would leave it.
-		d.Status = store.DraftSending
+		d.Status = DraftSending
 		if body != "Recent." {
 			d.Updated = t0.Add(-SettleAfter)
 		}
-		if _, err := e.st.UpdateReviewDraft(ctx, d, store.DraftPosted); err != nil {
-			t.Fatal(err)
+		if ok, err := e.d.update(ctx, d); !ok || err != nil {
+			t.Fatal(ok, err)
 		}
 		if body == "Unsent." {
 			e.hub.reviews = removeReview(e.hub.reviews, d.ReviewID)
@@ -278,7 +277,7 @@ func TestReconcileAfterACrashBetweenSendAndRecord(t *testing.T) {
 	if err := e.d.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := []store.DraftStatus{store.DraftPosted, store.DraftFailed, store.DraftSending}
+	want := []DraftStatus{DraftPosted, DraftFailed, DraftSending}
 	outcomes := []core.AuditOutcome{core.AuditOK, core.AuditFailed, core.AuditPending}
 	for i, id := range ids {
 		if got := e.draft(t, id); got.Status != want[i] {
@@ -302,7 +301,7 @@ func TestReconcileLeavesWhatGitHubCannotAnswer(t *testing.T) {
 	if err := e.d.Reconcile(ctx); err == nil {
 		t.Error("Reconcile hid that GitHub could not be asked")
 	}
-	if d := e.drafts(t)[0]; d.Status != store.DraftSending {
+	if d := e.drafts(t)[0]; d.Status != DraftSending {
 		t.Errorf("draft = %s", d.Status)
 	}
 }
@@ -314,7 +313,7 @@ func TestSubmittedPendingReviewIsPostedWithFeedback(t *testing.T) {
 	d := e.drafts(t)[0]
 	rv := e.hub.pending()[0]
 	e.tick(t)
-	if got := e.draft(t, d.ID); got.Status != store.DraftPending {
+	if got := e.draft(t, d.ID); got.Status != DraftPending {
 		t.Fatalf("still pending on GitHub, but %s", got.Status)
 	}
 	// I delete b.go's, reword a.go's, keep c.go's, add my own, edit the body, and submit.
@@ -326,13 +325,10 @@ func TestSubmittedPendingReviewIsPostedWithFeedback(t *testing.T) {
 	}
 	rv.Body, rv.State = "Reworded, no marker.", "COMMENTED"
 	e.tick(t)
-	if got := e.draft(t, d.ID); got.Status != store.DraftPosted {
+	if got := e.draft(t, d.ID); got.Status != DraftPosted {
 		t.Fatalf("draft = %s", got.Status)
 	}
-	fb, err := e.st.ReviewFeedbackFor(ctx, "pr-reviewer", t0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fb := e.feedback(t)
 	got := map[string]string{}
 	for _, f := range fb {
 		got[f.Path] = f.Signal
@@ -344,7 +340,7 @@ func TestSubmittedPendingReviewIsPostedWithFeedback(t *testing.T) {
 		t.Errorf("feedback = %v", got)
 	}
 	e.tick(t) // posted is final: no feedback twice
-	if again, _ := e.st.ReviewFeedbackFor(ctx, "pr-reviewer", t0); len(again) != 2 {
+	if again := e.feedback(t); len(again) != 2 {
 		t.Errorf("feedback twice: %d", len(again))
 	}
 }
@@ -354,10 +350,10 @@ func TestDeletedPendingReviewIsDiscarded(t *testing.T) {
 	e.deliver(t, ghadapter.ModeManual, "", "Body.", comment("a.go", 3, "Off by one."))
 	e.hub.reviews = nil // I deleted it on GitHub
 	e.tick(t)
-	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded {
+	if d := e.drafts(t)[0]; d.Status != DraftDiscarded {
 		t.Errorf("draft = %s", d.Status)
 	}
-	if fb, _ := e.st.ReviewFeedbackFor(ctx, "pr-reviewer", t0); len(fb) != 0 {
+	if fb := e.feedback(t); len(fb) != 0 {
 		t.Errorf("feedback = %v", fb)
 	}
 }
@@ -368,7 +364,7 @@ func TestDraftsOfClosedPRsAreDiscarded(t *testing.T) {
 	e.deliver(t, ghadapter.ModeManual, "", "Body.")
 	e.hub.prState = "closed"
 	e.tick(t)
-	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded || len(e.hub.payloads) != 0 {
+	if d := e.drafts(t)[0]; d.Status != DraftDiscarded || len(e.hub.payloads) != 0 {
 		t.Errorf("draft = %s, creates %d", d.Status, len(e.hub.payloads))
 	}
 }
@@ -379,9 +375,7 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	e := newEnv(t)
 	e.hub.add(owner, "Mine.", "PENDING")
 	e.deliver(t, ghadapter.ModeManual, "", "Body.")
-	if err := e.d.Store.PutSubject(ctx, &ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "open"}, t0); err != nil {
-		t.Fatal(err)
-	}
+	e.host.AddSubject(&ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "open"})
 	prReads := func() int {
 		e.hub.mu.Lock()
 		defer e.hub.mu.Unlock()
@@ -392,11 +386,9 @@ func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	if n := prReads() - before; n != 0 {
 		t.Errorf("read the PR %d times", n)
 	}
-	if err := e.d.Store.PutSubject(ctx, &ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "closed"}, t0); err != nil {
-		t.Fatal(err)
-	}
+	e.host.AddSubject(&ghclient.PR{Origin: "github", Repo: repo, Number: 7, State: "closed"})
 	e.tick(t)
-	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded {
+	if d := e.drafts(t)[0]; d.Status != DraftDiscarded {
 		t.Errorf("draft = %s", d.Status)
 	}
 }

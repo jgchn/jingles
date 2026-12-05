@@ -1,9 +1,10 @@
-// Package github is the GitHub adapter. Its Source lists and snapshots PRs and
-// issues, its Workspace mounts a repo's mirror for a checkout, its Upkeep runs
-// review delivery, and it carries out its end actions, all through ghclient,
-// which it wraps for now. Its API, the GitHub half of api-proxy, is in ghapi,
-// whose Open opens a connection with it; ghconf parses and checks its
-// connections' actions and scopes.
+// Package github is the GitHub adapter's connection. Its Source lists and
+// snapshots PRs and issues, its Workspace mounts a repo's mirror for a
+// checkout, its Upkeep runs review delivery, and it carries out its end
+// actions, all through ghclient, which it wraps for now. Its API, the GitHub
+// half of api-proxy, is in ghapi, whose Open opens a connection with it; ghconf
+// parses and checks its connections' actions and scopes; wire registers the
+// adapter and opens a connection with all of them.
 package github
 
 import (
@@ -17,21 +18,22 @@ import (
 // Name is the adapter's name.
 const Name = "github"
 
-func init() {
-	adapter.Register(adapter.Info{
+// Info is the adapter's Info with open as its Open. wire registers it with the
+// Open that makes every part; ghapi's tests register it without one.
+func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.Info {
+	return adapter.Info{
 		Name:         Name,
-		Capabilities: []adapter.Capability{adapter.CapSource, adapter.CapWorkspace, adapter.CapUpkeep},
+		Capabilities: []adapter.Capability{adapter.CapSource, adapter.CapWorkspace, adapter.CapUpkeep, adapter.CapAPI},
 		Kinds:        []adapter.KindSchema{PR, Issue},
-		Open: func(ctx context.Context, c adapter.Connection) (any, error) {
-			return Open(ctx, c, Host{})
-		},
-		EndActions: endActions,
-		Settings:   CheckSettings,
-		Actions:    ghconf.Check,
-	})
+		Open:         open,
+		EndActions:   EndActions,
+		Settings:     CheckSettings,
+		Actions:      ghconf.Check,
+	}
 }
 
-var endActions = map[string]adapter.EndAction{
+// EndActions are the adapter's end actions.
+var EndActions = map[string]adapter.EndAction{
 	// Jingles' own approvals of older heads still count toward branch
 	// protection, so an end that does not find the PR ready takes them back.
 	"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},

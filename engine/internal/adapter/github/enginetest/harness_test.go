@@ -30,6 +30,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -183,6 +184,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	}
 	h.fakes = map[string]*fakeGitHub{"github": h.gh}
 	h.mirrors = &fakeMirrors{dataDir: dataDir}
+	hosts := host.New(host.Deps{Store: st, Config: func() *config.Config { return h.cfg }, DataDir: dataDir})
 	h.deps = engine.Deps{
 		Store: st, Launcher: h.l, Agents: h.sets,
 		Sources: &engadapter.Connections{
@@ -191,7 +193,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 				if !ok {
 					return "", c, fmt.Errorf("no connection %s", name)
 				}
-				return adp, c, nil
+				return adp, hosts.Connection(c), nil
 			},
 			Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
 				if adp != ghadapter.Name {
@@ -200,11 +202,11 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 				if h.fakes[c.Name] == nil {
 					h.fakes[c.Name] = newFakeGitHub()
 				}
-				host := ghadapter.Host{Store: st, Mirrors: h.mirrors, Clock: h.clock}
+				d := ghadapter.Deps{Mirrors: h.mirrors, Clock: h.clock}
 				if c.Name == "github" {
-					host.Reviews = func(ghadapter.API) adapter.Upkeep { return h.reviews }
+					d.Reviews = func(ghadapter.API) adapter.Upkeep { return h.reviews }
 				}
-				return ghadapter.New(c, h.fakes[c.Name], host)
+				return ghadapter.New(c, h.fakes[c.Name], d)
 			},
 		},
 		Config: func() *config.Config { return h.cfg },

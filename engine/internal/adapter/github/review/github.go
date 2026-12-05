@@ -9,7 +9,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // ghReview is the part of a GitHub review delivery reads.
@@ -57,7 +56,7 @@ func (d *Delivery) carries(r *ghReview, marker string) bool {
 // agents reports whether a pending review of mine is an agent's: a draft
 // adopted its id (I may have edited its marker away), or it ends with a marker.
 func (d *Delivery) agents(ctx context.Context, r *ghReview) bool {
-	if _, err := d.Store.ReviewDraftByReviewID(ctx, r.ID); err == nil {
+	if _, err := d.draftByReviewID(ctx, r.ID); err == nil {
 		return true
 	}
 	_, ok := markers.TrailingMarker(r.Body)
@@ -78,7 +77,7 @@ func (d *Delivery) deletePending(ctx context.Context, k core.SubjectKey, id int6
 }
 
 // findMine is my review on the PR that ends with dr's marker, or nil.
-func (d *Delivery) findMine(ctx context.Context, dr *store.ReviewDraft) (*ghReview, error) {
+func (d *Delivery) findMine(ctx context.Context, dr *Draft) (*ghReview, error) {
 	reviews, err := d.reviews(ctx, dr.Subject)
 	if err != nil {
 		return nil, err

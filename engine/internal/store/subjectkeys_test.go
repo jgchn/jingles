@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,10 +137,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if u, err := s.UnsettledAudit(ctx); err != nil || len(u) != 1 || u[0].Subject != issue2 {
 		t.Errorf("unsettled = %+v, %v", u, err)
 	}
-	if d, err := s.GetReviewDraft(ctx, 4); err != nil || d.Subject != pr1 {
-		t.Errorf("review draft = %+v, %v", d, err)
+	if d, err := s.GetRecord(ctx, "github", "review_drafts", "4"); err != nil || !strings.Contains(string(d.Value), `"subject":"`+pr1.String()+`"`) {
+		t.Errorf("review draft = %s, %v", d.Value, err)
 	}
-	if f, err := s.ReviewFeedbackFor(ctx, "pr-fixer", time.Time{}); err != nil || len(f) != 1 || f[0].Subject != pr1 {
+	if f, err := s.FeedbackFor(ctx, "pr-fixer", time.Time{}); err != nil || len(f) != 1 || f[0].Subject != pr1 {
 		t.Errorf("feedback = %+v, %v", f, err)
 	}
 	if first, err := s.RecordPing(ctx, "ready", pr1, "abc", t0); err != nil || first {

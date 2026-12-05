@@ -578,7 +578,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 	if rc.Earlier, err = e.earlier(ctx, r); err != nil {
 		return err
 	}
-	fb, err := e.d.Store.ReviewFeedbackFor(ctx, a.Name, e.now().Add(-FeedbackWindow))
+	fb, err := e.d.Store.FeedbackFor(ctx, a.Name, e.now().Add(-FeedbackWindow))
 	if err != nil {
 		return err
 	}
@@ -586,9 +586,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 		if i == maxFeedback {
 			break
 		}
-		rc.Feedback = append(rc.Feedback, core.Feedback{
-			Subject: f.Subject, Path: f.Path, Line: f.Line, Finding: f.Finding, Signal: f.Signal, At: f.Created,
-		})
+		rc.Feedback = append(rc.Feedback, f.Feedback)
 	}
 	dir := k8s.RunDir(cfg.Cluster.DataDir, r.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

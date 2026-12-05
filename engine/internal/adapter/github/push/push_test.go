@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 const (
@@ -67,7 +67,7 @@ type setup struct {
 	head                   string // the PR head the run started from
 	data                   string
 	api                    *fakeAPI
-	st                     *store.Store
+	st                     *adaptertest.Host
 	run                    *core.Run
 	p                      *Pusher
 }
@@ -136,21 +136,15 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.st, err = store.Open(ctx, filepath.Join(root, "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.st.Close() })
+	s.st = adaptertest.NewHost()
 	agent := "pr-fixer"
 	if kind == core.KindIssue {
 		agent = "issue-implementer"
 	}
-	s.run = &core.Run{Agent: agent, Subject: ghclient.Key("github", kind, repo, 7), Trigger: "next",
+	s.run = &core.Run{ID: 1, Agent: agent, Subject: ghclient.Key("github", kind, repo, 7), Trigger: "next",
 		Version: start, Status: core.RunRunning, CreatedAt: time.Now()}
-	if err := s.st.CreateRun(ctx, s.run); err != nil {
-		t.Fatal(err)
-	}
-	s.p = &Pusher{Store: s.st, GitHub: gh, Mirrors: mirrors, BranchPattern: func(run *core.Run) *regexp.Regexp {
+	s.st.AddRun(s.run)
+	s.p = &Pusher{Host: s.st, GitHub: gh, Mirrors: mirrors, RunsDir: filepath.Join(s.data, "runs"), BranchPattern: func(run *core.Run) *regexp.Regexp {
 		return regexp.MustCompile(`jingles/issue-` + strconv.Itoa(ghclient.RefOf(run.Subject).Number))
 	}}
 	return s

@@ -9,6 +9,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/host"
 )
 
 func marker(agent string, run int64) string {
@@ -238,7 +239,7 @@ func TestScopeVerify(t *testing.T) {
 	if res.status != 200 || len(h.verify.env) != 1 || h.verify.env[0]["BASE"] != head || h.verify.env[0]["NEW"] != head2 {
 		t.Fatalf("got %d %s, verify env %v", res.status, res.body, h.verify.env)
 	}
-	if want := mirror.Dir(h.cfg.Cluster.DataDir, repo); h.verify.sources[0] != want {
+	if want := mirror.Dir(host.DataDir(h.cfg.Cluster.DataDir, "github"), repo); h.verify.sources[0] != want {
 		t.Errorf("verify source %s, want the run's mirror %s", h.verify.sources[0], want)
 	}
 	// A value that is not a sha never reaches the script.

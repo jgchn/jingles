@@ -17,7 +17,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 |---|---|
 | `cmd/jingles-controller` | The controller process: watches `config.yaml` and the agents ConfigMaps, runs the engine loop, and serves api-proxy (8082), the sandbox API (8081), and `/healthz` (8080). If any loop or server dies it exits nonzero, so Kubernetes restarts it. |
 | `cmd/jingles-agent-run` | A run pod's entrypoint: prepares the run, runs claude or the agent's script, and always writes `result.json`. |
-| `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/adapter/github/pod` (`sandbox-run` over `internal/runner`). |
+| `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/runpod/github` (`sandbox-run` over `internal/runner`). |
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
@@ -34,19 +34,21 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/adapter/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |
 | `internal/proxy` | api-proxy's front half: finds the run for a token, routes `/<connection>/...` to that connection's adapter API with the agent's grant there, counts calls, and audits every call; at startup hands unknown outcomes to each adapter to settle. Also the state API for script agents. |
 | `internal/adapter/github/ghconf` | A GitHub connection's actions (REST and GraphQL routes, built-ins) and scopes (fetch, let, allow, judge, verify): parsed, checked, and compiled, for the adapter's `Info.Actions` at load and for its API when a connection opens. |
+| `internal/adapter/github/wire` | Registers the GitHub adapter; its `Open` opens a connection with every part (Source, Workspace, Upkeep, API, review delivery, push, end actions) from the `Connection` alone. Nothing under `internal/adapter/github` reaches the controller but through the connection's `Host`. |
 | `internal/adapter/github/ghapi` | api-proxy's GitHub half: classifies every request into one action, binds it to the run's subject (or off the subject's connection, to the connection's repos with `target: repo`), runs its scope, marks it, and forwards it, hands it to a built-in, or refuses it; settles unknown outcomes. |
-| `internal/adapter/github/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits. |
+| `internal/adapter/github/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits, all kept as the connection's records. |
 | `internal/adapter/github/push` | The push behind `pr.push` and `repo.branch.create`: bundle checks, trailer policy, fast-forward or create-ref with the write token. |
 | `internal/k8s` | Run Jobs (the launcher), per-run token Secrets, the agents ConfigMaps' discovery and retention, and the labels, paths, and pod settings the sandbox shares. |
 | `internal/runner` | The generic part of a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, `sandbox-run`, the api-proxy client the helpers share, and the LLM sidecar. None of it holds a GitHub token. |
-| `internal/adapter/github/pod` | The GitHub helpers an agent calls in its pod: `jingles-gh`, `jingles-gh-get`, `jingles-git`, and `jingles-push`. |
+| `internal/runpod/github` | The GitHub helpers an agent calls in its pod: `jingles-gh`, `jingles-gh-get`, `jingles-git`, and `jingles-push`. They are no adapter code: they run in run pods from the engine image and reach the adapter only through api-proxy. |
 | `internal/adapter/github/enginetest` | Tests only: the engine run through the GitHub adapter over a fake GitHub, on the shipped agent files (the GitHub parity scenarios). The engine's own tests use a fake adapter. |
 | `internal/sandbox` | The sandbox API (`POST /v1/exec`): sandbox Jobs and the per-run deps Job. |
 | `internal/verify` | `verify:` scopes: a script in a sandbox-style Job over the source the adapter names (`adapter.Verifier`), whose exit code is the answer. |
-| `internal/adapter/github/mirror` | Bare mirrors of the watched repos on the PVC, fetched by the controller only. |
+| `internal/adapter/github/mirror` | Bare mirrors of the watched repos in the connection's `DataDir` on the PVC, fetched by the adapter only. |
 | `internal/llm` | One Messages call with no tools, for gates and `judge:` scopes. |
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |
-| `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots, holds, pings, the audit log, review drafts and feedback, script agents' state. |
+| `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots, holds, pings, the audit log, each connection's records (an adapter's own state, such as GitHub's review drafts and feedback), script agents' state. |
+| `internal/host` | The controller's `adapter.Host` for each connection, over the store, the verifier, the LLM judge, and the alerts; it answers only about the connection's own subjects, runs, audit entries, and records. |
 | `internal/adapter/github/loadtest` | Tests only: the design doc's GitHub config and agent file examples and the shipped `config/agents`, loaded by `config` and `agentfile` with the real adapters, and the GitHub adapter's settings checks at load. |
 | `adapterkit/adaptertest` | Test helper only: a fake adapter (`fake`, kinds `item` and `note`, one end action) and its snapshot, so the core packages' tests load config and agent files and store subjects without a real adapter; an unregistered fake with every capability (`full`) and an in-memory `Host`, for the wire's tests. |
 | `internal/adapter/github/scopetest` | Tests only: the shipped agent files and grants, loaded as deploy loads them, run through the real api-proxy against recorded GitHub answers. |

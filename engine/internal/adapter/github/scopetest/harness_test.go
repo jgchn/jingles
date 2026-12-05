@@ -24,6 +24,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -256,9 +257,9 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	agentSets := func(string) (*agentfile.Set, error) { return set, nil }
 	clock := core.NewFakeClock(t0)
 	_, conn, _ := h.cfg.AdapterConnection("github")
-	api, err := ghapi.New(conn, ghapi.Deps{
-		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		AgentSets: agentSets, Clock: clock,
+	hosts := host.New(host.Deps{Store: st, Config: cfg, AgentSets: agentSets, DataDir: h.cfg.Cluster.DataDir})
+	api, err := ghapi.New(hosts.Connection(conn), ghapi.Deps{
+		GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher, Clock: clock,
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no network in tests")
 		})},

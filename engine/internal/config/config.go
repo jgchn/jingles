@@ -34,9 +34,6 @@ import (
 const (
 	EnvConfig         = "JINGLES_CONFIG" // path to config.yaml
 	DefaultConfigPath = "/etc/jingles/config.yaml"
-	EnvGitHubToken    = "GITHUB_TOKEN"      // jingles-github; api-proxy only
-	EnvGitHubRead     = "GITHUB_READ_TOKEN" // jingles-github-read; api-proxy only
-	EnvGitHubPublic   = "GITHUB_PUBLIC_TOKEN"
 	EnvLiteLLMKey     = "LITELLM_KEY"
 	// ConnectionSecretsDir holds each connection's Secrets in the controller, one
 	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
@@ -77,11 +74,6 @@ type Config struct {
 	// added at the top, so config.review.approve keeps reading as before.
 	connValues map[string]map[string]any
 }
-
-// ConnGitHub is the connection whose tokens api-proxy, review delivery, and
-// pushes still use until that code moves behind the GitHub adapter; every
-// connection's agents are watched.
-const ConnGitHub = "github"
 
 // Connection is one configured use of an adapter: its Secrets, repos, settings,
 // action vocabulary, and scopes.

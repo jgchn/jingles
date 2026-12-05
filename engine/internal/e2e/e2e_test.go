@@ -18,9 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,12 +36,14 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/push"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/wire"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/runner"
@@ -209,23 +209,20 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirrors := &mirror.Mirrors{DataDir: w.dataDir, Remote: "file://" + remotes}
-	reviews := &review.Delivery{Store: st, GitHub: gh, Clock: w.clock, Log: log}
-	host := ghadapter.Host{Store: st, Mirrors: mirrors, Clock: w.clock,
-		Reviews: func(ghadapter.API) adapter.Upkeep { return reviews }}
-	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: "write-token",
-		BranchPattern: func(r *core.Run) *regexp.Regexp {
-			// jingles-controller's: the implementer's jingles/issue-<n>.
-			if r.Subject.Kind != core.KindIssue {
-				return nil
-			}
-			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(r.Subject).Number) + `$`)
-		}}
 	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
+	hosts := host.New(host.Deps{Store: st, Config: conf, Judge: fakeLLM{}, AgentSets: agentSets, DataDir: w.dataDir})
+	mirrors := &mirror.Mirrors{DataDir: host.DataDir(w.dataDir, "github"), Remote: "file://" + remotes}
+	gd := ghadapter.Deps{Mirrors: mirrors, Clock: w.clock}
+	reviews := func(c adapter.Connection) *review.Delivery {
+		return &review.Delivery{Host: c.Host, GitHub: gh, Clock: w.clock, Log: log}
+	}
+	pusher := func(c adapter.Connection) *push.Pusher {
+		return &push.Pusher{Host: c.Host, GitHub: gh, Mirrors: mirrors, RunsDir: c.RunsDir, Token: "write-token", BranchPattern: wire.IssueBranch}
+	}
 	conns := &engadapter.Connections{
 		Connection: func(name string) (string, adapter.Connection, error) {
 			adp, c, _ := w.cfg.AdapterConnection(name)
-			return adp, c, nil
+			return adp, hosts.Connection(c), nil
 		},
 		Hosted: map[string]any{jingles.Name: jingles.New(st, w.clock)},
 		// The connection works through the test's client, which has the fake's
@@ -236,9 +233,12 @@ func newWorld(t *testing.T) *world {
 				return slack.Open(c, &http.Client{Transport: &w.digests})
 			}
 			if c.Name == "github-alerts" {
-				return ghadapter.New(c, alertsGH, ghadapter.Host{Store: st, Clock: w.clock})
+				return ghadapter.New(c, alertsGH, ghadapter.Deps{Clock: w.clock})
 			}
-			conn, err := ghadapter.New(c, gh, host)
+			rd := reviews(c)
+			d := gd
+			d.Reviews = func(ghadapter.API) adapter.Upkeep { return rd }
+			conn, err := ghadapter.New(c, gh, d)
 			if err != nil {
 				return nil, err
 			}
@@ -247,9 +247,8 @@ func newWorld(t *testing.T) *world {
 				return nil, err
 			}
 			return ghapi.NewConn(conn, c, ghapi.Deps{
-				Store: st, GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Store: st, GitHub: gh, IncludeTeams: set.Review.IncludeTeamRequests},
-				Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, AgentSets: agentSets,
-				Clock: w.clock, Log: log,
+				GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Host: c.Host, GitHub: gh, IncludeTeams: set.Review.IncludeTeamRequests},
+				Reviews: rd, Pusher: pusher(c), Mirrors: mirrors, Clock: w.clock, Log: log,
 			})
 		},
 	}

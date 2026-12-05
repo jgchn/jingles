@@ -15,7 +15,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/github" // the subjects' connection
+	_ "github.com/jgchn/jingles/engine/internal/adapter/github/wire" // the subjects' connection
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"

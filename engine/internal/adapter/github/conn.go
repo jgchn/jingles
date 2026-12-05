@@ -16,7 +16,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // API is the GitHub calls a connection makes beyond its Source's reads;
@@ -34,16 +33,14 @@ type Mirrors interface {
 	Sync(ctx context.Context, repo, token string) error
 }
 
-// Host is what a GitHub connection uses from the controller it runs in, beyond
-// its own connection. It is wired in main; zero fields leave the work they serve
+// Deps are what a connection works with beyond its client, which Open makes
+// from the Connection and tests replace. Zero fields leave the work they serve
 // undone (with an error where a run needs it).
-type Host struct {
-	Store   *store.Store // audits end actions' writes
-	Mirrors Mirrors      // the Workspace's mirrors
+type Deps struct {
+	Mirrors Mirrors // the Workspace's mirrors
 	// Reviews is review delivery over the connection's client: its Upkeep, and
 	// (in ghapi) the built-in behind pr.review. It is passed in rather than
-	// imported because review builds on ghapi, which imports this
-	// package. TODO: goes once ghapi folds in.
+	// imported because review builds on ghapi, which imports this package.
 	Reviews func(client API) adapter.Upkeep
 	Clock   core.Clock // nil means the system clock
 }
@@ -53,8 +50,9 @@ type Host struct {
 type Conn struct {
 	*Source
 	api   API
-	host  Host
-	token string // the write token, which mirror fetches use
+	deps  Deps
+	host  adapter.Host // the Connection's: the audit of end actions' writes
+	token string       // the write token, which mirror fetches use
 
 	mu     sync.Mutex
 	synced map[string]time.Time // each mirror's last fetch
@@ -71,17 +69,17 @@ var (
 )
 
 // New is connection c over api.
-func New(c adapter.Connection, api API, host Host) (*Conn, error) {
-	src, err := NewSource(api, c, host.Clock)
+func New(c adapter.Connection, api API, d Deps) (*Conn, error) {
+	src, err := NewSource(api, c, d.Clock)
 	if err != nil {
 		return nil, err
 	}
-	host.Clock = src.clock
-	return &Conn{Source: src, api: api, host: host, token: secret(c, "write"), synced: map[string]time.Time{}}, nil
+	d.Clock = src.clock
+	return &Conn{Source: src, api: api, deps: d, host: c.Host, token: secret(c, "write"), synced: map[string]time.Time{}}, nil
 }
 
 // Open opens connection c with a client over its tokens.
-func Open(_ context.Context, c adapter.Connection, host Host) (*Conn, error) {
+func Open(_ context.Context, c adapter.Connection, d Deps) (*Conn, error) {
 	set, err := SettingsOf(c)
 	if err != nil {
 		return nil, err
@@ -104,7 +102,7 @@ func Open(_ context.Context, c adapter.Connection, host Host) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err = New(c, client, host)
+	conn, err = New(c, client, d)
 	return conn, err
 }
 
@@ -222,10 +220,10 @@ func (c *Conn) mode(snap core.Snapshot) Mode {
 // Each dismissal goes through the audit log under the grant's action, with the
 // run's marker, as every write does.
 func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
-	if c.host.Store == nil {
+	if c.host == nil {
 		return errors.New("dismissing stale approvals: no audit log")
 	}
-	action := endActions["github.dismiss_stale_approvals"].Grant
+	action := EndActions["github.dismiss_stale_approvals"].Grant
 	key := r.Subject
 	ref := ghclient.RefOf(key)
 	reviews, err := c.api.MarkedReviews(ctx, ref)
@@ -244,7 +242,7 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 			Method: http.MethodPut, Path: "/" + c.origin + path, Outcome: core.AuditPending,
 			Summary: fmt.Sprintf("%s: dismiss approval %d of %s (end action)", action, rv.ID, short(rv.CommitID)),
 		}
-		if err := c.host.Store.AppendAudit(ctx, entry); err != nil {
+		if err := c.host.AppendAudit(ctx, entry); err != nil {
 			return fmt.Errorf("auditing a dismissal: %w", err)
 		}
 		m := markers.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.Version}
@@ -260,7 +258,7 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 		default:
 			entry.Status = resp.Status
 		}
-		if err := c.host.Store.SettleAudit(ctx, entry); err != nil {
+		if err := c.host.SettleAudit(ctx, entry); err != nil {
 			errs = append(errs, fmt.Errorf("auditing a dismissal: %w", err))
 		}
 		if entry.Outcome != core.AuditOK {
@@ -281,7 +279,7 @@ func markedAlert(err error) error {
 
 // reviewLink is ": <url>" of the review the run posted, if it posted one.
 func (c *Conn) reviewLink(ctx context.Context, runID int64) string {
-	entries, err := c.host.Store.RunAudit(ctx, runID)
+	entries, err := c.host.RunAudit(ctx, runID)
 	if err != nil {
 		return ""
 	}
@@ -314,14 +312,14 @@ const mirrorFresh = 10 * time.Second
 // worktree read/write when the run gets one; jingles-agent-run clones the
 // mirror's ref for the subject into it.
 func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, error) {
-	if c.host.Mirrors == nil {
+	if c.deps.Mirrors == nil {
 		return adapter.PodPatch{}, errors.New("no mirrors to check out from")
 	}
 	ref := ghclient.RefOf(run.Subject)
 	if err := c.sync(ctx, ref.Repo); err != nil {
 		return adapter.PodPatch{}, &adapter.Alert{Kind: "github", Err: fmt.Errorf("Fetching the %s mirror failed: %w", ref.Repo, err)}
 	}
-	dir := c.host.Mirrors.Dir(ref.Repo)
+	dir := c.deps.Mirrors.Dir(ref.Repo)
 	checkout := "HEAD" // an issue starts from the default branch's tip
 	if run.Subject.Kind == core.KindPR {
 		checkout = fmt.Sprintf("refs/pull/%d/head", ref.Number)
@@ -344,7 +342,7 @@ func (c *Conn) sync(ctx context.Context, repo string) error {
 	if at, ok := c.synced[repo]; ok && now.Sub(at) < mirrorFresh {
 		return nil
 	}
-	if err := c.host.Mirrors.Sync(ctx, repo, c.token); err != nil {
+	if err := c.deps.Mirrors.Sync(ctx, repo, c.token); err != nil {
 		return err
 	}
 	c.synced[repo] = now
@@ -380,10 +378,10 @@ func (c *Conn) Reconcile(ctx context.Context) error {
 }
 
 func (c *Conn) reviews() adapter.Upkeep {
-	if c.host.Reviews == nil {
+	if c.deps.Reviews == nil {
 		return nil
 	}
-	return c.host.Reviews(c.api)
+	return c.deps.Reviews(c.api)
 }
 
 // Notify comments text on issue `to` (owner/repo#number) with the write token:

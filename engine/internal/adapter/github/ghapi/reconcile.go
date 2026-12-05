@@ -64,7 +64,7 @@ func authoredBy(item map[string]any, owner string) bool {
 // this action on this subject at this head, in this run or an earlier one. An
 // earlier post of unknown outcome is settled first, by its marker.
 func (p *API) alreadyPosted(ctx context.Context, c *call, action, body string) (bool, error) {
-	entries, err := p.d.Store.SubjectAudit(ctx, c.run.Subject, c.run.Agent, action)
+	entries, err := p.host().SubjectAudit(ctx, c.run.Subject, c.run.Agent, action)
 	if err != nil {
 		return false, err
 	}
@@ -77,7 +77,7 @@ func (p *API) alreadyPosted(ctx context.Context, c *call, action, body string) (
 		case core.AuditOK, core.AuditPending:
 			return true, nil
 		case core.AuditUnknown:
-			run, err := p.d.Store.GetRun(ctx, e.RunID)
+			run, err := p.host().GetRun(ctx, e.RunID)
 			if err != nil {
 				return false, err
 			}
@@ -134,7 +134,7 @@ func (p *API) Settle(ctx context.Context, unknown []*core.AuditEntry) error {
 			e.Outcome, e.Reason = core.AuditFailed, "interrupted; it is no post a marker can settle"
 		case e.Subject.Origin != p.cn.Name:
 		default:
-			run, err := p.d.Store.GetRun(ctx, e.RunID)
+			run, err := p.host().GetRun(ctx, e.RunID)
 			if err == nil {
 				_, err = p.settleByMarker(ctx, run, p.cn.Owner, e)
 			}

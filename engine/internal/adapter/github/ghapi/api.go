@@ -31,8 +31,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // Snapshots gives the engine's built-in snapshots of a subject.
@@ -68,11 +66,6 @@ type Pusher interface {
 	Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error)
 }
 
-// Judge is one LLM call with no tools: does input meet criteria?
-type Judge interface {
-	Judge(ctx context.Context, criteria string, input []string) (bool, error)
-}
-
 // RefusalError is how a built-in refuses: Status is 403 (not allowed) or 409
 // (allowed, but not now), and Reason is shown to the agent.
 type RefusalError struct {
@@ -82,21 +75,17 @@ type RefusalError struct {
 
 func (e *RefusalError) Error() string { return e.Reason }
 
-// Deps is what one connection's API runs on, beside the connection itself.
-// AgentSets is a func because the agents ConfigMaps change while it runs.
+// Deps is what one connection's API runs on, beside the connection itself and
+// its Host, through which it reaches the controller (the audit, runs, the judge,
+// and the verifier).
 type Deps struct {
-	Store     *store.Store
 	GitHub    core.GitHub // must not follow redirects: reads follow them only to declared hosts
 	Snapshots Snapshots
 	Reviews   ReviewDelivery
 	Pusher    Pusher
-	Judge     Judge
-	Verifier  adapter.Verifier
 	// Mirrors are where a verify script reads the run's repo.
 	Mirrors ghadapter.Mirrors
-	// AgentSets returns the agents ConfigMap a run pinned, by name.
-	AgentSets func(configMap string) (*agentfile.Set, error)
-	Clock     core.Clock
+	Clock   core.Clock
 	// HTTP fetches redirect targets (Actions log blobs) without a token; nil means
 	// http.DefaultClient.
 	HTTP *http.Client
@@ -121,6 +110,9 @@ var _ adapter.API = (*API)(nil)
 // New returns connection c's API over d, filling in defaults for the optional
 // fields of d.
 func New(c adapter.Connection, d Deps) (*API, error) {
+	if c.Host == nil {
+		return nil, fmt.Errorf("connection %s: no controller Host", c.Name)
+	}
 	voc, err := ghconf.Parse(c)
 	if err != nil {
 		return nil, fmt.Errorf("connection %s: %w", c.Name, err)
@@ -162,11 +154,15 @@ type Conn struct {
 	*API
 }
 
-// Open opens connection c with ghadapter.Open, and its API over the same client.
-// d's GitHub, Snapshots, Mirrors (host's), and (from host.Reviews) Reviews are
-// filled in; pusher, when set, makes d.Pusher from the client and the write token.
-func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps, pusher func(client *ghclient.Client, token string) Pusher) (*Conn, error) {
-	conn, err := ghadapter.Open(ctx, c, host)
+// Open opens connection c with ghadapter.Open over gd, and its API over the
+// same client. d's GitHub, Snapshots, Mirrors (gd's), and (from gd.Reviews)
+// Reviews are filled in; pusher, when set, makes d.Pusher from the client and
+// the write token.
+func Open(ctx context.Context, c adapter.Connection, gd ghadapter.Deps, d Deps, pusher func(client *ghclient.Client, token string) Pusher) (*Conn, error) {
+	if c.Host == nil {
+		return nil, fmt.Errorf("connection %s: no controller Host to open it with", c.Name)
+	}
+	conn, err := ghadapter.Open(ctx, c, gd)
 	if err != nil {
 		return nil, err
 	}
@@ -175,14 +171,13 @@ func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps
 	if err != nil {
 		return nil, err
 	}
-	d.GitHub, d.Mirrors = client, host.Mirrors
-	d.Snapshots = &StoredSnapshots{Store: d.Store, GitHub: client, IncludeTeams: set.Review.IncludeTeamRequests}
+	d.GitHub, d.Mirrors = client, gd.Mirrors
+	d.Snapshots = &StoredSnapshots{Host: c.Host, GitHub: client, IncludeTeams: set.Review.IncludeTeamRequests}
 	// Review delivery is the connection's Upkeep and the built-in behind
 	// pr.review; one factory makes both.
-	if host.Reviews != nil {
-		d.Reviews, _ = host.Reviews(client).(ReviewDelivery)
+	if gd.Reviews != nil {
+		d.Reviews, _ = gd.Reviews(client).(ReviewDelivery)
 	}
-	// TODO(adapter split 4b): the push built-in moves into the adapter.
 	if pusher != nil {
 		d.Pusher = pusher(client, strings.TrimSpace(string(c.Secrets["write"])))
 	}
@@ -197,6 +192,9 @@ func NewConn(conn *ghadapter.Conn, c adapter.Connection, d Deps) (*Conn, error) 
 	}
 	return &Conn{Conn: conn, API: api}, nil
 }
+
+// host is the connection's Host; New refuses a connection without one.
+func (p *API) host() adapter.Host { return p.cn.Host }
 
 // Handle serves one call routed to the connection.
 func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) (adapter.Response, error) {
