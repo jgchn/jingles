@@ -70,9 +70,8 @@ run 8g '
   echo "== engine tests as UID $(id -u)"
   # A copy this UID owns: git refuses to work in a checkout another user owns, which
   # the cluster never asks of it.
-  mkdir -p /tmp/repo/src/jingles
+  mkdir -p /tmp/repo
   cp -r /src/engine /src/config /tmp/repo/
-  if [ -e /src/src/jingles/db.py ]; then cp /src/src/jingles/db.py /tmp/repo/src/jingles/; fi
   export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
   if [ -d /gocache ]; then mkdir -p "$GOCACHE" && cp -r --preserve=timestamps /gocache/. "$GOCACHE"/; fi
   (cd /tmp/repo/engine && go test -count=1 ./...)

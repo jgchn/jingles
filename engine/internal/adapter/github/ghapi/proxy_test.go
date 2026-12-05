@@ -507,6 +507,25 @@ func TestPush(t *testing.T) {
 	}
 }
 
+// A push goes only to the run's own connection: a second connection listing the
+// same repo, with a grant allowing pr.push, still refuses it.
+func TestPushOffTheSubjectsConnection(t *testing.T) {
+	h := newHarness(t)
+	h.snaps.snap.(*github.PR).Author = "jgchn"
+	b := *h.cfg.Connections["github"]
+	h.cfg.Connections["github-b"] = &b
+	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
+	d := h.deps
+	d.Conn = "github-b"
+	h.apis["github-b"] = New(d)
+	token, _ := h.newRun("pr-fixer")
+
+	res := h.do(token, "POST", "/github-b"+core.PushPath, core.PushRequest{Commit: head2})
+	if res.status != 403 || !strings.Contains(res.refused(), "own connection") || len(h.pusher.got) != 0 {
+		t.Errorf("push on github-b: %d %s, pushed %d", res.status, res.body, len(h.pusher.got))
+	}
+}
+
 func TestState(t *testing.T) {
 	h := newHarness(t)
 	token, run := h.newRun("pr-assigner")

@@ -25,6 +25,12 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		p.refuse(ctx, w, c, ref)
 		return
 	}
+	// A push targets the run's own subject, so it is refused outright on any other
+	// connection, even one that lists the same repo.
+	if !c.own {
+		p.refuse(ctx, w, c, deny("a push goes to the run's own connection, %s", c.run.Subject.Origin))
+		return
+	}
 	var pr core.PushRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()

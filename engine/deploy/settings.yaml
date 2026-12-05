@@ -107,6 +107,7 @@ alerts:
 retention:
   run_dirs: 30d                    # runs/<id>/ with its transcript, after the run ended
   audit: 90d                       # entries still pending or unknown always stay
+                                   # also how far back jingles-closed and consented scopes can prove an act
   closed_state: 90d                # pings and agents' state on a subject, after it closed
 
 # Deployment wiring: the names and ports here must match base/, which configure checks.
