@@ -27,11 +27,11 @@ func (s *Store) MarkRunPushed(ctx context.Context, id int64) error {
 
 // GetScriptStateAt is GetScriptState with the time the value was written, for the
 // state API's StateRecord.
-func (s *Store) GetScriptStateAt(ctx context.Context, agent string, key core.SubjectKey, head string) (json.RawMessage, time.Time, error) {
+func (s *Store) GetScriptStateAt(ctx context.Context, agent string, key core.SubjectKey, version string) (json.RawMessage, time.Time, error) {
 	var v string
 	var at int64
 	err := s.db.QueryRowContext(ctx, `SELECT value, updated_at FROM script_state WHERE agent = ?
-		AND repo = ? AND number = ? AND head = ?`, agent, key.Repo, key.Number, head).Scan(&v, &at)
+		AND subject = ? AND version = ?`, agent, key, version).Scan(&v, &at)
 	if err != nil {
 		return nil, time.Time{}, notFound(err)
 	}

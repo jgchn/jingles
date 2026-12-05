@@ -20,6 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENTS_DIR = REPO_ROOT / "config" / "agents"
 OWNER = "jgchn"
 REPO = "inference-sim/inference-sim"
+# Not the default, github, so the scripts are seen to call $JINGLES_CONNECTION.
+CONNECTION = "github-b"
 ALICE = "alice@example.com"  # commit email of the default PR author
 TOKEN = "run-token-for-tests"
 PAGE = 2  # list endpoints page at this size, so every reader follows Link headers
@@ -80,6 +82,8 @@ class FakeProxy:
     review_requests: list[dict[str, Any]] = field(default_factory=list)
     approved_runs: list[int] = field(default_factory=list)
     graphql_vars: list[dict[str, Any]] = field(default_factory=list)
+    jingles_runs: list[dict[str, Any]] = field(default_factory=list)  # GET /jingles/runs
+    slack_posts: list[dict[str, Any]] = field(default_factory=list)  # POST /slack-digest/post
 
     def handle(self, method: str, url: str, body: Any) -> tuple[int, Any, dict[str, str]]:
         parts = urlsplit(url)
@@ -87,9 +91,20 @@ class FakeProxy:
         self.calls.append(f"{method} {path}")
         if path == "/state":
             return self._state(method, query, body)
-        if path == "/github/graphql":
+        if path == f"/{CONNECTION}/graphql":
             return self._graphql(body)
-        gh = path.removeprefix("/github")
+        if method == "GET" and path == "/jingles/runs":
+            assert query.get("since"), query
+            # Pages of PAGE rows, by the after cursor, as the jingles API pages.
+            after = int(query.get("after", "0"))
+            rest = [r for r in self.jingles_runs if r["id"] > after]
+            more = len(rest) > PAGE
+            rest = rest[:PAGE]
+            return 200, {"runs": rest, "next": str(rest[-1]["id"]) if more else ""}, {}
+        if method == "POST" and path == "/slack-digest/post":
+            self.slack_posts.append(body)
+            return 200, {"ok": True, "webhook": "digest"}, {}
+        gh = path.removeprefix(f"/{CONNECTION}")
         repo = re.escape(REPO)
         for pattern, fn in [
             (rf"^/repos/{repo}/pulls/(\d+)$", self._pr),
@@ -399,12 +414,12 @@ class Run:
         ctx = {
             "run_id": 1,
             "agent": self.agent,
-            "subject": {"Repo": REPO, "Number": self.number},
+            "subject": f"github/pr/{REPO}#{self.number}",
             "kind": "pr",
             "trigger": "first_sight",
-            "posting": self.posting,
+            "vars": {"posting": self.posting},
             "config": self.settings,
-            "head_sha": self.head_sha,
+            "version": self.head_sha,
             "snapshot": self.snapshot,
         }
         (self.tmp / "run-context.json").write_text(json.dumps(ctx))
@@ -419,6 +434,7 @@ class Run:
             "JINGLES_RUN_DIR": str(self.tmp),
             "JINGLES_RUN_TOKEN_FILE": str(token),
             "JINGLES_PROXY_URL": self._servers[0].url,
+            "JINGLES_CONNECTION": CONNECTION,
             "JINGLES_MIRROR": str(self.mirror.path),
             "JINGLES_AGENTS_DIR": str(AGENTS_DIR),
             "ANTHROPIC_BASE_URL": self._servers[1].url,

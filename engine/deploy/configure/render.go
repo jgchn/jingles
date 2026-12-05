@@ -11,6 +11,8 @@ import (
 	"slices"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // The kustomization fields configure writes.
@@ -100,28 +102,55 @@ func secrets(v *values) []secret {
 	if v.get("GITHUB_PUBLIC_TOKEN") != "" {
 		out = append(out, secret{"jingles-github-public", []string{"GITHUB_PUBLIC_TOKEN"}})
 	}
-	var alerts []string
-	for _, k := range []string{slackWebhookEnv, "GITHUB_ALERTS_TOKEN"} {
-		if v.get(k) != "" {
-			alerts = append(alerts, k)
-		}
+	// The alerts connection's one Secret, as alertsConnection names it.
+	switch v.alertSink {
+	case "slack":
+		out = append(out, secret{alertsSlackSecret, []string{"SLACK_WEBHOOK_URL"}})
+	case "github":
+		out = append(out, secret{alertsGitHubSecret, []string{"GITHUB_ALERTS_TOKEN"}})
 	}
-	if len(alerts) > 0 {
-		out = append(out, secret{"jingles-alerts", alerts})
+	if v.slackDigest {
+		out = append(out, secret{digestSecret, []string{"SLACK_DIGEST_WEBHOOK_URL"}})
 	}
 	return out
 }
 
-// render writes the overlays into out, which it empties first: the main one,
-// verify/, and cutover/plan and cutover/run.
-func render(out, deployDir string, v *values, configYAML []byte, agents map[string]string, commit string) error {
+// connectionSecrets mounts every connection's Secrets into the controller, one
+// directory per role under config.ConnectionSecretsDir, so an adapter finds its
+// connection's tokens by name. configure renders the github connection's and
+// the alerts connection's Secrets (from jingles.env); another connection's you
+// create yourself, and the controller does not start until they exist.
+func connectionSecrets(cfg *config.Config) (patch, bool) {
+	var ops []op
+	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		secrets := cfg.Connections[conn].Secrets
+		for _, role := range slices.Sorted(maps.Keys(secrets)) {
+			vol := config.SecretVolume(conn, role)
+			ops = append(ops,
+				op{"add", "/spec/template/spec/volumes/-", map[string]any{
+					"name": vol, "secret": map[string]any{"secretName": secrets[role]},
+				}},
+				op{"add", "/spec/template/spec/containers/0/volumeMounts/-", map[string]any{
+					"name": vol, "mountPath": config.ConnectionSecretsDir + "/" + conn + "/" + role, "readOnly": true,
+				}})
+		}
+	}
+	if len(ops) == 0 {
+		return patch{}, false
+	}
+	return jsonPatch("Deployment", "jingles-controller", ops...), true
+}
+
+// render writes the overlays into out, which it empties first: the main one and
+// verify/.
+func render(out, deployDir string, v *values, cfg *config.Config, configYAML []byte, agents map[string]string, commit string) error {
 	if err := os.RemoveAll(out); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(out, "cutover", "run"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(out, "verify"), 0o755); err != nil {
 		return err
 	}
-	// Overlays name base/, verify/, and cutover/ relative to themselves; symlinks
+	// Overlays name base/ and verify/ relative to themselves; symlinks
 	// are resolved first, as kustomize resolves them.
 	real := func(p string) (string, error) {
 		p, err := filepath.Abs(p)
@@ -143,9 +172,8 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 		return filepath.ToSlash(r), err
 	}
 	base, err1 := rel("", "base")
-	verifyDir, err2 := rel("cutover", "verify") // verify/ sits as deep as cutover/
-	cutoverDir, err3 := rel("cutover/run", "cutover")
-	if err := errors.Join(err1, err2, err3); err != nil {
+	verifyDir, err2 := rel("verify", "verify")
+	if err := errors.Join(err1, err2); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(out, "agents"), 0o755); err != nil {
@@ -203,16 +231,26 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 	for i, c := range v.depsCIDRs {
 		peers[i] = map[string]any{"ipBlock": map[string]any{"cidr": c}}
 	}
+	agentOps := []op{{"add", "/spec/egress/-", map[string]any{
+		"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": v.litellmCIDR}}},
+		"ports": []any{map[string]any{"protocol": "TCP", "port": v.litellmPort}},
+	}}}
+	depsOps := []op{{"add", "/spec/egress/-", map[string]any{
+		"to":    peers,
+		"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
+	}}}
+	if v.dnsNamespace != baseDNSNamespace {
+		// The first egress rule of both policies is DNS.
+		dns := op{"replace", dnsSelectorPath, v.dnsNamespace}
+		agentOps, depsOps = append(agentOps, dns), append(depsOps, dns)
+	}
 	main.Patches = []patch{
-		jsonPatch("NetworkPolicy", "jingles-agent-egress", op{"add", "/spec/egress/-", map[string]any{
-			"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": v.litellmCIDR}}},
-			"ports": []any{map[string]any{"protocol": "TCP", "port": v.litellmPort}},
-		}}),
-		jsonPatch("NetworkPolicy", "jingles-deps-egress", op{"add", "/spec/egress/-", map[string]any{
-			"to":    peers,
-			"ports": []any{map[string]any{"protocol": "TCP", "port": 443}},
-		}}),
+		jsonPatch("NetworkPolicy", "jingles-agent-egress", agentOps...),
+		jsonPatch("NetworkPolicy", "jingles-deps-egress", depsOps...),
 		jsonPatch("PersistentVolumeClaim", pvcName, op{"add", "/spec/storageClassName", v.storageClass}),
+	}
+	if p, ok := connectionSecrets(cfg); ok {
+		main.Patches = append(main.Patches, p)
 	}
 
 	verify := newKustomization(v, verifyDir)
@@ -222,18 +260,8 @@ func render(out, deployDir string, v *values, configYAML []byte, agents map[stri
 			map[string]any{"name": "LITELLM_PORT", "value": fmt.Sprint(v.litellmPort)},
 		}})}
 
-	// The test op fails the render if the Python volume ever moves in the Job.
-	claim := "/spec/template/spec/volumes/1/persistentVolumeClaim/claimName"
-	pythonPVC := []op{{"test", claim, "jingles-data"}, {"replace", claim, v.pythonPVC}}
-	run := newKustomization(v, cutoverDir)
-	run.Patches = []patch{jsonPatch("Job", "jingles-import", pythonPVC...)}
-	plan := newKustomization(v, cutoverDir)
-	plan.NameSuffix = "-plan"
-	plan.Patches = []patch{jsonPatch("Job", "jingles-import",
-		append(pythonPVC, op{"add", "/spec/template/spec/containers/0/command/-", "--dry-run"})...)}
-
 	for dir, k := range map[string]kustomization{
-		"": main, "verify": verify, "cutover/run": run, "cutover/plan": plan,
+		"": main, "verify": verify,
 	} {
 		if err := writeKustomization(filepath.Join(out, dir), k); err != nil {
 			return err

@@ -71,18 +71,25 @@ CREATE TABLE agent_repos (
 	watched_since INTEGER NOT NULL,
 	PRIMARY KEY (agent, repo)
 );
+`,
+		// 9: the end state that asked for a pending ping, whose until: the ping
+		// waits on. A ping pending from before has none and waits on the first end
+		// of its agent with its kind.
+		`
+ALTER TABLE pending_pings ADD COLUMN end_state TEXT NOT NULL DEFAULT '';
 `)
 }
 
-// WatchedSince is when the agent first watched repo, recording now as that time
-// when it never has.
-func (s *Store) WatchedSince(ctx context.Context, agent, repo string, now time.Time) (time.Time, error) {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_repos (agent, repo, watched_since) VALUES (?, ?, ?)
-		ON CONFLICT (agent, repo) DO NOTHING`, agent, repo, ts(now)); err != nil {
+// WatchedSince is when the agent first watched scope (a part of an origin its
+// source lists on its own, such as github/inference-sim/blis), recording now as
+// that time when it never has.
+func (s *Store) WatchedSince(ctx context.Context, agent, scope string, now time.Time) (time.Time, error) {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_scopes (agent, scope, watched_since) VALUES (?, ?, ?)
+		ON CONFLICT (agent, scope) DO NOTHING`, agent, scope, ts(now)); err != nil {
 		return time.Time{}, err
 	}
 	var at int64
-	err := s.db.QueryRowContext(ctx, "SELECT watched_since FROM agent_repos WHERE agent = ? AND repo = ?", agent, repo).Scan(&at)
+	err := s.db.QueryRowContext(ctx, "SELECT watched_since FROM agent_scopes WHERE agent = ? AND scope = ?", agent, scope).Scan(&at)
 	return fromTS(at), err
 }
 
@@ -108,7 +115,7 @@ type Marks struct {
 func (s *Store) GetMarks(ctx context.Context, agent string, key core.SubjectKey) (Marks, error) {
 	var active, acked int64
 	err := s.db.QueryRowContext(ctx, `SELECT active_at, acked_at FROM agent_marks
-		WHERE agent = ? AND repo = ? AND number = ?`, agent, key.Repo, key.Number).Scan(&active, &acked)
+		WHERE agent = ? AND subject = ?`, agent, key).Scan(&active, &acked)
 	if err = notFound(err); errors.Is(err, ErrNotFound) {
 		return Marks{}, nil
 	}
@@ -117,48 +124,48 @@ func (s *Store) GetMarks(ctx context.Context, agent string, key core.SubjectKey)
 
 // PutMarks stores the agent's marks on a subject.
 func (s *Store) PutMarks(ctx context.Context, agent string, key core.SubjectKey, m Marks) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_marks (agent, repo, number, active_at, acked_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number) DO UPDATE SET
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_marks (agent, subject, active_at, acked_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT (agent, subject) DO UPDATE SET
 		active_at = excluded.active_at, acked_at = excluded.acked_at`,
-		agent, key.Repo, key.Number, ts(m.ActiveAt), ts(m.AckedAt))
+		agent, key, ts(m.ActiveAt), ts(m.AckedAt))
 	return err
 }
 
 // PendingPing is a ping an end state asked for that has not gone out yet.
 type PendingPing struct {
-	Agent   string
-	Subject core.SubjectKey
-	Kind    string
-	Head    string
-	// RunHead is the head the run started on when it pushed Head, which the
-	// subject still shows until the watch sees the push; "" otherwise.
-	RunHead   string
-	Detail    string
-	CreatedAt time.Time
+	Agent    string
+	Subject  core.SubjectKey
+	EndState string // the end that asked for it
+	Kind     string
+	Version  string
+	// RunVersion is the version the run started on when it pushed Version, which
+	// the subject still shows until the watch sees the push; "" otherwise.
+	RunVersion string
+	Detail     string
+	CreatedAt  time.Time
 }
 
 // PutPendingPing stores p, replacing any ping the agent still had pending on the
 // subject: its newer end state is what counts.
 func (s *Store) PutPendingPing(ctx context.Context, p PendingPing) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_pings (agent, repo, number, kind, head,
-		run_head, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, repo, number)
-		DO UPDATE SET kind = excluded.kind, head = excluded.head, run_head = excluded.run_head,
-		detail = excluded.detail, created_at = excluded.created_at`,
-		p.Agent, p.Subject.Repo, p.Subject.Number, p.Kind, p.Head, p.RunHead, p.Detail, ts(p.CreatedAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_pings (agent, subject, end_state, kind, version,
+		run_version, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent, subject)
+		DO UPDATE SET end_state = excluded.end_state, kind = excluded.kind, version = excluded.version,
+		run_version = excluded.run_version, detail = excluded.detail, created_at = excluded.created_at`,
+		p.Agent, p.Subject, p.EndState, p.Kind, p.Version, p.RunVersion, p.Detail, ts(p.CreatedAt))
 	return err
 }
 
 // DeletePendingPing drops the agent's pending ping on a subject, if any.
 func (s *Store) DeletePendingPing(ctx context.Context, agent string, key core.SubjectKey) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM pending_pings WHERE agent = ? AND repo = ? AND number = ?",
-		agent, key.Repo, key.Number)
+	_, err := s.db.ExecContext(ctx, "DELETE FROM pending_pings WHERE agent = ? AND subject = ?", agent, key)
 	return err
 }
 
 // PendingPings are every pending ping, oldest first.
 func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT agent, repo, number, kind, head, run_head, detail,
-		created_at FROM pending_pings ORDER BY created_at, agent, repo, number`)
+	rows, err := s.db.QueryContext(ctx, `SELECT agent, subject, end_state, kind, version, run_version, detail,
+		created_at FROM pending_pings ORDER BY created_at, agent, subject`)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +174,7 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 	for rows.Next() {
 		var p PendingPing
 		var at int64
-		if err := rows.Scan(&p.Agent, &p.Subject.Repo, &p.Subject.Number, &p.Kind, &p.Head, &p.RunHead, &p.Detail, &at); err != nil {
+		if err := rows.Scan(&p.Agent, &p.Subject, &p.EndState, &p.Kind, &p.Version, &p.RunVersion, &p.Detail, &at); err != nil {
 			return nil, err
 		}
 		p.CreatedAt = fromTS(at)
@@ -176,12 +183,11 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 	return out, rows.Err()
 }
 
-// RepoSnapshots are the stored snapshots of a repo's open subjects of one kind.
-// Closed ones are skipped: they only grow, and the watch looks at open ones only.
-func (s *Store) RepoSnapshots(ctx context.Context, repo string, kind core.SubjectKind) ([]core.Snapshot, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT snapshot FROM subjects WHERE repo = ? AND kind = ?
-		AND coalesce(json_extract(snapshot, '$.pr.State'), json_extract(snapshot, '$.issue.State')) = 'open'
-		ORDER BY number`, repo, string(kind))
+// OpenSnapshots are the stored snapshots of an origin's open subjects of one
+// kind. Closed ones are skipped: they only grow, and a watch looks at open ones.
+func (s *Store) OpenSnapshots(ctx context.Context, origin string, kind core.SubjectKind) ([]core.Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT snapshot FROM subjects WHERE origin = ? AND kind = ?
+		AND open AND snapshot != '' ORDER BY subject`, origin, string(kind))
 	if err != nil {
 		return nil, err
 	}
@@ -201,17 +207,16 @@ func (s *Store) RepoSnapshots(ctx context.Context, repo string, kind core.Subjec
 	return out, rows.Err()
 }
 
-// PushedBy reports whether a Jingles run pushed sha to the subject: a built-in
-// push whose audit entry landed with that commit. A person's push wakes a
-// subject; the fixer's own does not.
-func (s *Store) PushedBy(ctx context.Context, key core.SubjectKey, sha string) (bool, error) {
-	if sha == "" {
+// Produced reports whether a Jingles run made version of the subject: a call
+// that landed and recorded the version it left (a push). A person's new version
+// wakes a subject; a run's own does not.
+func (s *Store) Produced(ctx context.Context, key core.SubjectKey, version string) (bool, error) {
+	if version == "" {
 		return false, nil
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE repo = ? AND number = ?
-		AND path = ? AND outcome = ? AND response_id = ?`,
-		key.Repo, key.Number, core.ProxyPushPath, string(core.AuditOK), sha).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE subject = ? AND version = ? AND outcome = ?`,
+		key, version, string(core.AuditOK)).Scan(&n)
 	return n > 0, err
 }
 
@@ -227,4 +232,22 @@ func (s *Store) SetRunTrigger(ctx context.Context, id int64, trigger string) err
 func (s *Store) FailedRunsSince(ctx context.Context, since time.Time) ([]*core.Run, error) {
 	return s.queryRuns(ctx, "SELECT "+runCols+" FROM runs WHERE status = ? AND ended_at >= ? ORDER BY id DESC",
 		string(core.RunFailed), ts(since))
+}
+
+// RunsQueued are the runs queued in [since, until) with an ID above after, by
+// ID, at most limit; agent "" means every agent's. The jingles API pages with
+// it, so a page boundary never skips or repeats a run.
+func (s *Store) RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error) {
+	return s.queryRuns(ctx, "SELECT "+runCols+` FROM runs WHERE created_at >= ? AND created_at < ?
+		AND (? = '' OR agent = ?) AND id > ? ORDER BY id LIMIT ?`,
+		ts(since), ts(until), agent, agent, after, limit)
+}
+
+// AuditBetween are the calls made in [since, until) after (afterRun, afterSeq),
+// by run and seq, at most limit; agent "" means every agent's.
+func (s *Store) AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error) {
+	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE at >= ? AND at < ?
+		AND (? = '' OR agent = ?) AND (run_id > ? OR (run_id = ? AND seq > ?))
+		ORDER BY run_id, seq LIMIT ?`,
+		ts(since), ts(until), agent, agent, afterRun, afterRun, afterSeq, limit)
 }

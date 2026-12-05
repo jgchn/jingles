@@ -1,6 +1,10 @@
 package core
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 // RunStatus is where a run is in its life.
 type RunStatus string
@@ -21,12 +25,12 @@ func (s RunStatus) Active() bool { return s == RunQueued || s == RunRunning }
 type Run struct {
 	ID      int64
 	Agent   string
-	Kind    SubjectKind
 	Subject SubjectKey
 	Trigger string // the trigger name, "first_sight", or "next" from another agent
-	// HeadSHA is the subject's head when the run was queued; approvals and pushes
-	// bind to it.
-	HeadSHA string
+	// Version is the subject's version when the run was queued (a PR's head
+	// commit): a hold on it is spent when the run ends, and a newer one ends a
+	// retry.
+	Version string
 	Status  RunStatus
 	// EndState is the result line's value (READY, DONE, ...); Detail is the text in
 	// its trailing parentheses.
@@ -50,8 +54,8 @@ type AuditOutcome string
 const (
 	AuditPending AuditOutcome = "pending" // allowed and being sent
 	AuditOK      AuditOutcome = "ok"
-	AuditFailed  AuditOutcome = "failed"  // GitHub answered with an error
-	AuditUnknown AuditOutcome = "unknown" // timeout, 5xx, or a crash: settle by marker
+	AuditFailed  AuditOutcome = "failed"  // the system answered with an error
+	AuditUnknown AuditOutcome = "unknown" // timeout, 5xx, or a crash: settled at startup
 	AuditRefused AuditOutcome = "refused" // the engine said no
 )
 
@@ -73,9 +77,18 @@ type AuditEntry struct {
 	Outcome AuditOutcome
 	Reason  string // why it was refused or failed
 	Marker  string // the marker line appended to the body, if any
-	Status  int    // GitHub's HTTP status, 0 if never sent
-	// ResponseID and ResponseURL identify what GitHub created (a comment's id, a
+	Status  int    // the system's HTTP status, 0 if never sent
+	// ResponseID and ResponseURL identify what the call created (a comment's id, a
 	// review's node id, its html_url).
 	ResponseID  string
 	ResponseURL string
+	// Version is the subject version the call left, for a call that makes one (a
+	// push): the engine tells its own new versions from a person's by it.
+	Version string
+}
+
+// HashToken is how a per-run token is stored (Run.TokenHash): hex sha256.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

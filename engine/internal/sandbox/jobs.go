@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +44,9 @@ const (
 // .npmrc files are deleted (npm reads only the empty $TMPDIR/npmrc-user and
 // npmrc-global), and a project (a dir with package.json) is skipped unless it has a
 // lockfile and every lockfile npm reads there is registry-only. node_modules goes
-// to the run cache, where the run's sandboxes pick it up.
+// to the run cache, where the run's sandboxes pick it up. A cache past
+// $RUN_CACHE_LIMIT_KB (cluster.run_cache_size) is emptied and the downloads stop:
+// eight runs of torch-sized dependencies would fill the PVC.
 var DepsScript = strings.ReplaceAll(strings.ReplaceAll(`
 : >"$TMPDIR/npmrc-user"
 : >"$TMPDIR/npmrc-global"
@@ -67,6 +70,12 @@ while IFS= read -r f; do
           cp -a "$dir/node_modules" "$RUN_CACHE/node_modules/$dir/" || status=1
       fi ;;
   esac
+  if [ "$(du -sk "$RUN_CACHE" | cut -f1)" -gt "$RUN_CACHE_LIMIT_KB" ]; then
+    chmod -R u+w "$RUN_CACHE" && find "$RUN_CACHE" -mindepth 1 -delete
+    echo "dependencies passed the run's cache limit (cluster.run_cache_size), so none were kept" >>"$TMPDIR/notes"
+    status=1
+    break
+  fi
 done <"$TMPDIR/manifests"
 sed "s/^/NOTE_PREFIX/" "$TMPDIR/notes"
 exit $status
@@ -191,12 +200,17 @@ func BuildDepsJob(cfg *config.Config, run *core.Run, name string) (*batchv1.Job,
 	c := cfg.Cluster
 	worktree := k8s.WorktreeDir(c.DataDir, run.Subject)
 	cache := k8s.RunCacheDir(c.DataDir, run.ID)
+	cacheLimit, err := k8s.Quantity(c.RunCacheSize)
+	if err != nil {
+		return nil, fmt.Errorf("cluster.run_cache_size: %w", err)
+	}
 	npmrc := scratch + "/npmrc" // two files: npm refuses one loaded as both
 	env := map[string]string{
 		"HOME":                       scratch,
 		"TMPDIR":                     scratch,
 		"XDG_CACHE_HOME":             scratch + "/cache",
 		"RUN_CACHE":                  cache,
+		"RUN_CACHE_LIMIT_KB":         strconv.FormatInt(cacheLimit.Value()/1024, 10),
 		"GOCACHE":                    scratch + "/go-build",
 		"GOMODCACHE":                 k8s.GoModCache(c.DataDir, run.ID),
 		"GOPROXY":                    GoProxy,

@@ -1,29 +1,31 @@
-// Package runner is everything that runs inside a run's pod: jingles-agent-run,
-// which prepares the run and starts claude or a script, and the helpers the agent
-// calls (jingles-gh, jingles-gh-get, jingles-git, jingles-push, sandbox-run), plus
-// the LLM sidecar. The helpers are the agent's only way out of its pod; none of
-// them holds a GitHub token.
+// Package runner is the generic part of what runs inside a run's pod:
+// jingles-agent-run, which prepares the run (the worktree checkout included) and
+// starts claude or a script, sandbox-run, the LLM sidecar, and what every helper
+// shares (the api-proxy client, exit codes). The GitHub helpers the agent calls
+// (jingles-gh, jingles-gh-get, jingles-git, jingles-push) are in
+// adapter/github/pod. The helpers are the agent's only way out of its pod; none
+// of them holds a GitHub token.
 package runner
 
 import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Environment variables beyond core's contract that the launcher sets, copied
-// from engine/internal/k8s (launcher.go) until they move to core: importing k8s
-// would pull client-go into every helper.
+// from engine/internal/k8s (launcher.go) and the GitHub adapter's Workspace until
+// they move to core: importing either would pull client-go or the adapters into
+// every helper.
 const (
-	EnvAgentsDir   = "JINGLES_AGENTS_DIR" // the pinned agents ConfigMap
-	EnvMirror      = "JINGLES_MIRROR"     // the subject repo's read-only mirror, with a checkout
-	EnvModel       = "JINGLES_MODEL"      // already alias-translated
-	EnvLiteLLMKey  = "LITELLM_KEY"        // only in the llm-proxy sidecar's env
+	EnvAgentsDir   = "JINGLES_AGENTS_DIR"   // the pinned agents ConfigMap
+	EnvMirror      = "JINGLES_MIRROR"       // the subject repo's read-only mirror, with a checkout
+	EnvCheckoutRef = "JINGLES_CHECKOUT_REF" // the mirror's ref the worktree checks out
+	EnvModel       = "JINGLES_MODEL"        // already alias-translated
+	EnvLiteLLMKey  = "LITELLM_KEY"          // only in the llm-proxy sidecar's env
 	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM"
 )
 
@@ -48,16 +50,6 @@ const (
 	ExitRefused = 3 // api-proxy refused the call (core.Refusal)
 )
 
-// MirrorDir is a repo's read-only mirror under the data dir.
-func MirrorDir(dataDir, repo string) string {
-	return filepath.Join(dataDir, "mirrors", repo+".git")
-}
-
-// WorktreeDir is a subject's worktree under the data dir.
-func WorktreeDir(dataDir, repo string, number int) string {
-	return filepath.Join(dataDir, "worktrees", repo, strconv.Itoa(number))
-}
-
 // ReadToken reads a run token file; an empty file is an error, so a helper never
 // sends an empty bearer token.
 func ReadToken(path string) (string, error) {
@@ -75,8 +67,8 @@ func ReadToken(path string) (string, error) {
 	return tok, nil
 }
 
-// requireEnv returns the named variables, or an error naming the first unset one.
-func requireEnv(names ...string) ([]string, error) {
+// RequireEnv returns the named variables, or an error naming the first unset one.
+func RequireEnv(names ...string) ([]string, error) {
 	out := make([]string, len(names))
 	for i, n := range names {
 		if out[i] = os.Getenv(n); out[i] == "" {

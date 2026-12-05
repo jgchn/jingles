@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
@@ -424,7 +425,7 @@ func (f *fakeGitHub) addComment(n int, inline bool, body any) *fakeComment {
 
 func (f *fakeGitHub) commentJSON(c *fakeComment) map[string]any {
 	counts := map[string]any{"url": "u", "total_count": len(c.reactions)}
-	for _, content := range core.ReactionContents {
+	for _, content := range ghclient.ReactionContents {
 		counts[content] = 0
 	}
 	for _, r := range c.reactions {

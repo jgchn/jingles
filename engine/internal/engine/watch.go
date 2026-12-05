@@ -2,19 +2,14 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -25,192 +20,161 @@ const DefaultStaleAfter = 48 * time.Hour
 // change is evaluated again on the next look.
 var errGate = errors.New("gate did not answer")
 
-// watch runs the watch of each subject kind that is due. Agents watching one kind
-// share its listing and snapshots, so all of them are evaluated whenever it runs:
-// a listing reports each change once.
+// watch runs each watch that is due: one per connection and kind, polled at the
+// shortest every: of the agents on it. Agents watching one kind share its Poll,
+// so all of them are evaluated whenever it runs: a listing reports each change
+// once.
 func (e *Engine) watch(ctx context.Context, cfg *config.Config, p pinned) {
 	now := e.now()
-	byKind := watchAgents(cfg, p.set)
-	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
-		agents := byKind[kind]
-		if len(agents) == 0 {
+	for _, w := range watches(cfg, p.set) {
+		if last, ok := e.lastWatch[w.key]; ok && now.Sub(last) < watchEvery(w.agents) {
 			continue
 		}
-		if last, ok := e.lastWatch[kind]; ok && now.Sub(last) < watchEvery(agents) {
-			continue
-		}
-		e.lastWatch[kind] = now
-		e.watchKind(ctx, cfg, p, kind, agents)
+		e.lastWatch[w.key] = now
+		e.watchOne(ctx, cfg, p, w)
 	}
 }
 
-// watchAgents are the agents of the set with a grant, by the kind they watch.
-func watchAgents(cfg *config.Config, set *agentfile.Set) map[core.SubjectKind][]*agentfile.Agent {
-	byKind := map[core.SubjectKind][]*agentfile.Agent{}
+// watchKey names one watch: a connection and a kind of its source.
+type watchKey struct {
+	conn string
+	kind core.SubjectKind
+}
+
+type watchGroup struct {
+	key    watchKey
+	agents []*agentfile.Agent
+}
+
+// watches are the set's watches: its agents with a source and a grant, by
+// connection and then kind, in the order the adapter publishes its kinds.
+func watches(cfg *config.Config, set *agentfile.Set) []watchGroup {
+	byKey := map[watchKey][]*agentfile.Agent{}
+	adapters := map[string]string{}
 	for _, name := range sortedKeys(set.Agents) {
 		a := set.Agents[name]
-		if a.Watch != nil && cfg.Agents[name] != nil {
-			byKind[a.Watch.Subject] = append(byKind[a.Watch.Subject], a)
+		if a.Source != nil && cfg.Agents[name] != nil {
+			k := watchKey{a.Source.Connection, a.Source.Kind}
+			byKey[k] = append(byKey[k], a)
+			adapters[k.conn] = a.Source.Adapter
 		}
 	}
-	return byKind
+	var out []watchGroup
+	for _, conn := range sortedKeys(adapters) {
+		info, ok := adapter.Lookup(adapters[conn])
+		if !ok {
+			continue // agentfile only loads sources of registered adapters
+		}
+		for _, ks := range info.Kinds {
+			if k := (watchKey{conn, ks.Kind}); len(byKey[k]) > 0 {
+				out = append(out, watchGroup{k, byKey[k]})
+			}
+		}
+	}
+	return out
 }
 
-// watchEvery is how often a kind's watch runs: the shortest every: of its agents.
+// watchEvery is how often a watch runs: the shortest every: of its agents.
 func watchEvery(agents []*agentfile.Agent) time.Duration {
-	every := agents[0].Watch.Every
+	every := agents[0].Source.Every
 	for _, a := range agents {
-		every = min(every, a.Watch.Every)
+		every = min(every, a.Source.Every)
 	}
 	return every
 }
 
-func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, kind core.SubjectKind, agents []*agentfile.Agent) {
-	var repos []string
-	for _, a := range agents {
-		for _, r := range cfg.GrantRepos(a.Name) {
-			if !slices.Contains(repos, r) {
-				repos = append(repos, r)
-			}
-		}
-	}
-	for _, repo := range repos {
-		keys, err := e.toSnapshot(ctx, cfg, kind, repo, agents)
-		if err != nil {
-			e.githubAlert(ctx, fmt.Sprintf("Listing %s's %ss", repo, kind), err)
-			continue
-		}
-		for _, a := range agents {
-			if slices.Contains(cfg.GrantRepos(a.Name), repo) {
-				e.watchedSince(ctx, a.Name, repo) // recorded at the first listing, before any subject
-			}
-		}
-		opts := github.SnapshotOptions{IncludeTeams: cfg.Review.IncludeTeamRequests}
-		for _, key := range keys {
-			snap, err := e.d.GitHub.Snapshot(ctx, kind, key, opts)
-			if err != nil {
-				// The listing counted the change as seen; look again next cycle.
-				e.d.GitHub.Recheck(kind, key)
-				e.githubAlert(ctx, "Snapshotting "+key.String(), err)
-				continue
-			}
-			snap = e.keepMergeable(ctx, snap)
-			if err := e.d.Store.PutSubject(ctx, snap, e.now()); err != nil {
-				e.d.GitHub.Recheck(kind, key)
-				e.d.Log.Error("storing a snapshot", "subject", key, "err", err)
-				continue
-			}
-			for _, a := range agents {
-				if !slices.Contains(cfg.GrantRepos(a.Name), repo) {
-					continue
-				}
-				if err := e.evaluate(ctx, cfg, p, a, snap); err != nil {
-					e.d.GitHub.Recheck(kind, key)
-					if !errors.Is(err, errGate) {
-						e.d.Log.Error("evaluating", "agent", a.Name, "subject", key, "err", err)
-					}
-				}
-			}
-		}
-	}
-}
-
-// toSnapshot is what to snapshot in repo this cycle: what the listing says changed,
-// plus open subjects whose state moves without updated_at: those an agent holds a
-// run for, those whose CI is still in flight, and mine, whose base can move into a
-// conflict (as today's poller fetches my PRs every cycle).
-func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent) ([]core.SubjectKey, error) {
-	var listing *github.Listing
-	var err error
-	if kind == core.KindPR {
-		listing, err = e.d.GitHub.ListPRs(ctx, repo)
-	} else {
-		listing, err = e.d.GitHub.ListIssues(ctx, repo)
-	}
+// watchOne polls one watch and evaluates its agents on each subject it reports.
+// What the core fails to store or evaluate is looked at again next time.
+func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g watchGroup) {
+	src, err := e.d.Sources.Source(ctx, g.key.conn)
 	if err != nil {
-		return nil, err
+		e.alert(ctx, "config", err.Error(), nil)
+		return
 	}
-	keys, err := e.alsoSnapshot(ctx, cfg, kind, repo, agents, listing)
-	if err != nil {
-		// The listings counted their changes as seen; look again next cycle.
-		for _, k := range keys {
-			e.d.GitHub.Recheck(kind, k)
+	w := adapter.Watch{Kind: g.key.kind, ClosedWithin: closedWithin(g.agents), Agents: map[string]adapter.Grant{},
+		Refresh: e.refresh[g.key], Last: map[core.SubjectKey]core.Snapshot{}, Options: map[string]any{}, Now: e.now()}
+	for _, a := range g.agents {
+		w.Agents[a.Name] = cfg.AdapterGrant(a.Name, g.key.conn)
+		if a.Source.Schedule != nil {
+			w.Options[a.Name] = a.Source.Schedule
 		}
-		return nil, err
-	}
-	return keys, nil
-}
-
-// alsoSnapshot adds to what the listing says changed the subjects toSnapshot
-// looks at without a change. On an error it returns what it gathered so far.
-func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent, listing *github.Listing) ([]core.SubjectKey, error) {
-	keys := slices.Clone(listing.Changed)
-	add := func(k core.SubjectKey) {
-		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
-			keys = append(keys, k)
-		}
-	}
-	// Recently closed subjects, for agents that watch them: what changed among
-	// them is snapshotted too.
-	if d := closedWithin(agents); d > 0 {
-		closed, err := e.d.GitHub.ListClosed(ctx, kind, repo, e.now().Add(-d))
-		if err != nil {
-			return keys, err
-		}
-		for _, k := range closed.Changed {
-			if !slices.Contains(keys, k) {
-				keys = append(keys, k)
-			}
-		}
-	}
-	for _, a := range agents {
 		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
 		if err != nil {
-			return keys, err
+			e.d.Log.Error("reading held subjects", "agent", a.Name, "err", err)
+			return
 		}
 		for _, k := range held {
-			add(k)
-		}
-	}
-	stored, err := e.d.Store.RepoSnapshots(ctx, repo, kind)
-	if err != nil {
-		return keys, err
-	}
-	for _, s := range stored {
-		if pr, ok := s.(*core.PR); ok {
-			moving := pr.CI.State == core.CIPending || pr.CI.State == core.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
-			if moving || cfg.IsMine(pr.Author) {
-				add(s.Key())
+			if k.Origin == g.key.conn && k.Kind == g.key.kind && !slices.Contains(w.Refresh, k) {
+				w.Refresh = append(w.Refresh, k)
 			}
 		}
 	}
-	return keys, nil
+	stored, err := e.d.Store.OpenSnapshots(ctx, g.key.conn, g.key.kind)
+	if err != nil {
+		e.d.Log.Error("reading open snapshots", "connection", g.key.conn, "err", err)
+		return
+	}
+	for _, s := range stored {
+		w.Last[s.Key()] = s
+	}
+	w.Unfinished = func(k core.SubjectKey) bool { return e.unfinished(ctx, k) }
+	w.Listed = func(scope string, agents []string) {
+		for _, a := range agents {
+			e.watchedSince(ctx, a, g.key.conn, scope) // recorded at the first listing, before any subject
+		}
+	}
+	changes, err := src.Poll(ctx, w)
+	delete(e.refresh, g.key)
+	e.pollAlerts(ctx, g.key.conn, err)
+	again := func(k core.SubjectKey) {
+		if !slices.Contains(e.refresh[g.key], k) {
+			e.refresh[g.key] = append(e.refresh[g.key], k)
+		}
+	}
+	for _, c := range changes {
+		if err := e.d.Store.PutSubject(ctx, c.New, e.now()); err != nil {
+			again(c.Key)
+			e.d.Log.Error("storing a snapshot", "subject", c.Key, "err", err)
+			continue
+		}
+		for _, a := range g.agents {
+			if !slices.Contains(c.Agents, a.Name) {
+				continue
+			}
+			if err := e.evaluate(ctx, cfg, p, a, c.New); err != nil {
+				again(c.Key)
+				if !errors.Is(err, errGate) {
+					e.d.Log.Error("evaluating", "agent", a.Name, "subject", c.Key, "err", err)
+				}
+			}
+		}
+	}
 }
 
-// keepMergeable keeps a PR's last known mergeable while GitHub recomputes it
-// (UNKNOWN) on the same head, as today: a conflict that flickers through UNKNOWN
-// is one conflict, not two. A new head starts unknown.
-func (e *Engine) keepMergeable(ctx context.Context, snap core.Snapshot) core.Snapshot {
-	pr, ok := snap.(*core.PR)
-	if !ok || pr.Mergeable != "UNKNOWN" {
-		return snap
-	}
-	prev, err := e.d.Store.GetSubject(ctx, pr.Key())
-	old, ok := prev.(*core.PR)
-	if err != nil || !ok || old.HeadSHA != pr.HeadSHA || old.Mergeable == "UNKNOWN" || old.Mergeable == "" {
-		return snap
-	}
-	cp := *pr
-	cp.Mergeable = old.Mergeable
-	return &cp
+// pollAlerts alerts each failure a Poll reported, by its alert kind, else by the
+// connection's name.
+func (e *Engine) pollAlerts(ctx context.Context, conn string, err error) {
+	e.adapterAlerts(ctx, conn, nil, err)
 }
 
-func (e *Engine) githubAlert(ctx context.Context, what string, err error) {
-	kind := "github"
-	if github.IsForbidden(err) {
-		kind = "github_auth"
+// adapterAlerts alerts each failure an adapter reported, on key when it is about
+// one subject.
+func (e *Engine) adapterAlerts(ctx context.Context, conn string, key *core.SubjectKey, err error) {
+	if err == nil {
+		return
 	}
-	e.alert(ctx, kind, fmt.Sprintf("%s failed: %v", what, err), nil)
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	for _, err := range errs {
+		kind := conn
+		var a *adapter.Alert
+		if errors.As(err, &a) {
+			kind = a.Kind
+		}
+		e.alert(ctx, kind, err.Error(), key)
+	}
 }
 
 // evaluate is one agent's look at one subject: first sight, triggers, holds, and
@@ -229,12 +193,12 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if err != nil {
 		return err
 	}
-	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, cur)
+	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, key.Origin, cur)
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
-		if inGrant && snap.Kind() == core.KindPR {
-			st.LastHead = e.lastMarkedHead(ctx, a.Name, key)
+		if inGrant {
+			st.LastVersion = e.lastActed(ctx, a.Name, key)
 		}
 	}
 	var old map[string]any
@@ -255,7 +219,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		return save()
 	}
 
-	vars := e.watchVars(ctx, cfg, old, cur, st)
+	vars := e.watchVars(ctx, cfg, old, cur, snap.Scope(), st)
 	var fired []string
 	if old == nil {
 		// A subject first seen closed gets its baseline only: it closed before
@@ -268,6 +232,18 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 			t := &a.Triggers[i]
 			if e.truth(ctx, a.Name+" triggers."+t.Name, &t.Value, vars) {
 				fired = append(fired, t.Name)
+			}
+		}
+		// A subject that just entered the grant (an issue losing a skipped label, a
+		// PR that comes into scope) gets the first sight it never had inside it,
+		// unless a transition trigger already says why it entered.
+		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, key.Origin, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
+			if st.LastVersion == "" {
+				st.LastVersion = e.lastActed(ctx, a.Name, key)
+				vars = e.watchVars(ctx, cfg, old, cur, snap.Scope(), st)
+			}
+			if e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
+				fired = append(fired, agentfile.FirstSight)
 			}
 		}
 		woke, err := e.woke(ctx, key, old, cur)
@@ -284,8 +260,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	}
 	if len(fired) > 0 {
 		if t := heldTrigger(a, fired); t != "" {
-			if st.HoldSince.IsZero() || st.HoldHead != snap.Head() {
-				st.HoldSince, st.HoldHead, st.HoldTrigger = now, snap.Head(), t
+			if st.HoldSince.IsZero() || st.HoldVersion != snap.Version() {
+				st.HoldSince, st.HoldVersion, st.HoldTrigger = now, snap.Version(), t
 			}
 		} else if err := e.queue(ctx, cfg, p, a, st, &marks, snap, fired[0]); err != nil {
 			return err
@@ -316,7 +292,7 @@ func heldTrigger(a *agentfile.Agent, fired []string) string {
 }
 
 func dropHold(st *store.AgentSubject) {
-	st.HoldSince, st.HoldHead, st.HoldTrigger = time.Time{}, "", ""
+	st.HoldSince, st.HoldVersion, st.HoldTrigger = time.Time{}, "", ""
 }
 
 // held re-checks a hold: a new head restarts it, an open hold.until with no run
@@ -331,8 +307,8 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 		dropHold(st)
 		return nil
 	}
-	if st.HoldHead != snap.Head() {
-		st.HoldSince, st.HoldHead = now, snap.Head()
+	if st.HoldVersion != snap.Version() {
+		st.HoldSince, st.HoldVersion = now, snap.Version()
 	}
 	busy, err := e.busy(ctx, snap.Key())
 	if err != nil {
@@ -342,7 +318,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	if st.Snapshot != nil {
 		old = st.Snapshot.CEL()
 	}
-	vars := e.watchVars(ctx, cfg, old, snap.CEL(), st)
+	vars := e.watchVars(ctx, cfg, old, snap.CEL(), snap.Scope(), st)
 	open := e.truth(ctx, a.Name+" hold.until", &a.Hold.Until, vars)
 	switch {
 	case busy:
@@ -355,7 +331,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	case !st.Dormant:
 		e.ack(ctx, cfg, a, st, marks, snap)
 	}
-	stale := time.Duration(cfg.Review.StaleAfter)
+	stale := time.Duration(cfg.Limits.StaleAfter)
 	if stale <= 0 {
 		stale = DefaultStaleAfter
 	}
@@ -363,7 +339,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	// sweep: it stops acknowledging comments, but keeps its hold, so green CI still
 	// releases it. A hold on a subject without a head waits on time or people, such
 	// as an ask's timeout, which its until: bounds.
-	if !busy && snap.Head() != "" && now.Sub(marks.ActiveAt) >= stale {
+	if !busy && snap.Version() != "" && now.Sub(marks.ActiveAt) >= stale {
 		st.Dormant = true
 	}
 	return nil
@@ -374,17 +350,48 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 // failures and conflicts alone do not, so a fix that keeps breaking CI stays
 // capped.
 func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur map[string]any) (bool, error) {
-	for _, f := range []string{"human_activity_at", "last_requested_at"} {
+	for _, f := range []string{"activity_at", "last_requested_at"} {
 		if timeField(cur, f).After(timeField(old, f)) {
 			return true, nil
 		}
 	}
-	head, _ := cur["head"].(string)
-	if prev, _ := old["head"].(string); head == "" || head == prev {
+	head, _ := cur["version"].(string)
+	if prev, _ := old["version"].(string); head == "" || head == prev {
 		return false, nil
 	}
-	ours, err := e.d.Store.PushedBy(ctx, key, head)
+	ours, err := e.d.Store.Produced(ctx, key, head)
 	return !ours, err
+}
+
+// unfinished reports whether the subject's newest run is not final: queued,
+// running, or failed with a retry to come. An error says yes, so a slot is not
+// closed under a run.
+func (e *Engine) unfinished(ctx context.Context, key core.SubjectKey) bool {
+	runs, err := e.d.Store.SubjectRuns(ctx, key, "", 1)
+	if err != nil {
+		return true
+	}
+	if len(runs) == 0 {
+		return false
+	}
+	r := runs[0]
+	if r.Status.Active() {
+		return true
+	}
+	if r.Status != core.RunFailed || e.now().Sub(r.EndedAt) > retryWindow {
+		return false
+	}
+	n, err := e.failedInARow(ctx, r)
+	if err != nil {
+		return true
+	}
+	_, set := e.d.Agents.Current()
+	var a *agentfile.Agent
+	if set != nil {
+		a = set.Agents[r.Agent]
+	}
+	_, retries := retryIn(n, isScript(a))
+	return retries
 }
 
 // busy reports whether a run is queued or running on the subject.
@@ -396,40 +403,32 @@ func (e *Engine) busy(ctx context.Context, key core.SubjectKey) (bool, error) {
 	return slices.ContainsFunc(runs, func(r *core.Run) bool { return r.Status.Active() }), nil
 }
 
-// lastMarkedHead is the sha= of the agent's newest marked review on the PR: at
-// first sight (a restart with an empty database, or the cutover) it stands in for
-// last_head, so a head the agent already reviewed is not reviewed again.
-func (e *Engine) lastMarkedHead(ctx context.Context, agent string, key core.SubjectKey) string {
-	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
+// lastActed is the version the agent last acted on as the subject's source tells
+// it, when the source can: at first sight it stands in for last_version, so a
+// version the agent already handled before the database knew it is not handled
+// again.
+func (e *Engine) lastActed(ctx context.Context, agent string, key core.SubjectKey) string {
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
 	if err != nil {
-		e.d.Log.Warn("reading marked reviews at first sight", "subject", key, "err", err)
 		return ""
 	}
-	for i := len(reviews) - 1; i >= 0; i-- {
-		if m := reviews[i].Marker; m.Agent == agent && m.SHA != "" {
-			return m.SHA
-		}
+	b, ok := h.(adapter.Baseliner)
+	if !ok {
+		return ""
 	}
-	return ""
+	v, err := b.LastActed(ctx, agent, key)
+	if err != nil {
+		e.d.Log.Warn("reading what the agent last acted on at first sight", "subject", key, "err", err)
+	}
+	return v
 }
 
-// comment is the part of an issue comment hold.ack reads.
-type comment struct {
-	ID   int64 `json:"id"`
-	User *struct {
-		Login string `json:"login"`
-		Type  string `json:"type"`
-	} `json:"user"`
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// ack reacts once to each person's comment that matches hold.ack while the run is
-// held, so its author knows it was seen. Not in manual mode, where every action
-// waits for me; not to my own comments, bots', or Jingles' (marked); not to
-// comments from before the agent first saw the subject or its last run.
+// ack acknowledges each person's message that matches hold.ack while the run is
+// held, so its author knows it was seen. Not to messages from before the agent
+// first saw the subject or its last run. The subject's source decides who counts
+// as a person, and whether its writes wait for me (GitHub's manual mode).
 func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) {
-	if a.Hold.Ack == nil || cfg.PostingMode(author(snap)) != config.ModeAuto {
+	if a.Hold.Ack == nil {
 		return
 	}
 	key := snap.Key()
@@ -437,36 +436,22 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if runs, err := e.d.Store.SubjectRuns(ctx, key, a.Name, 1); err == nil && len(runs) > 0 {
 		since = later(since, runs[0].CreatedAt)
 	}
-	if !timeField(snap.CEL(), "human_activity_at").After(since) {
+	if !timeField(snap.CEL(), "activity_at").After(since) {
 		return // nothing new from a person: no read needed
 	}
-	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", key.Repo, key.Number,
-		url.QueryEscape(since.UTC().Format(time.RFC3339)))
-	resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
-	if err != nil || resp.Status != http.StatusOK {
-		e.d.Log.Warn("reading comments for hold.ack", "subject", key, "err", err)
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
+	if err != nil {
 		return
 	}
-	var comments []comment
-	if err := json.Unmarshal(resp.Body, &comments); err != nil {
+	ack, ok := h.(adapter.Acknowledger)
+	if !ok {
 		return
 	}
-	for _, c := range comments {
-		if c.User == nil || c.User.Type == "Bot" || cfg.IsMine(c.User.Login) || !c.CreatedAt.After(since) {
-			continue
-		}
-		if _, marked := policy.TrailingMarker(c.Body); marked || !a.Hold.Ack.Match.MatchString(c.Body) {
-			continue
-		}
-		body, _ := json.Marshal(map[string]string{"content": a.Hold.Ack.Reaction})
-		resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPost, Body: body,
-			Path: fmt.Sprintf("/repos/%s/issues/comments/%d/reactions", key.Repo, c.ID)})
-		if err != nil || resp.Status/100 != 2 {
-			e.d.Log.Warn("hold.ack reaction", "subject", key, "comment", c.ID, "err", err)
-			continue
-		}
-		marks.AckedAt = later(marks.AckedAt, c.CreatedAt)
+	acked, err := ack.Acknowledge(ctx, snap, since, a.Hold.Ack.Match, a.Hold.Ack.Reaction)
+	if err != nil {
+		e.d.Log.Warn("hold.ack", "subject", key, "err", err)
 	}
+	marks.AckedAt = later(marks.AckedAt, acked)
 }
 
 func later(a, b time.Time) time.Time {

@@ -45,14 +45,14 @@ type ReviewDraft struct {
 	Updated  time.Time
 }
 
-const draftCols = `id, run_id, agent, repo, number, commit_id, event, body, comments, mode, status,
+const draftCols = `id, run_id, agent, subject, commit_id, event, body, comments, mode, status,
 	review_id, marker, error, created_at, updated_at`
 
 func scanDraft(row interface{ Scan(...any) error }) (*ReviewDraft, error) {
 	var d ReviewDraft
 	var comments, status string
 	var created, updated int64
-	err := row.Scan(&d.ID, &d.RunID, &d.Agent, &d.Subject.Repo, &d.Subject.Number, &d.CommitID, &d.Event,
+	err := row.Scan(&d.ID, &d.RunID, &d.Agent, &d.Subject, &d.CommitID, &d.Event,
 		&d.Body, &comments, &d.Mode, &status, &d.ReviewID, &d.Marker, &d.Error, &created, &updated)
 	if err != nil {
 		return nil, notFound(err)
@@ -68,10 +68,10 @@ func (s *Store) CreateReviewDraft(ctx context.Context, d *ReviewDraft) error {
 	if comments == "" {
 		comments = "[]"
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO review_drafts (run_id, agent, repo, number, commit_id,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO review_drafts (run_id, agent, subject, commit_id,
 		event, body, comments, mode, status, review_id, marker, error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.RunID, d.Agent, d.Subject.Repo, d.Subject.Number, d.CommitID, d.Event, d.Body, comments, d.Mode,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.RunID, d.Agent, d.Subject, d.CommitID, d.Event, d.Body, comments, d.Mode,
 		string(d.Status), d.ReviewID, d.Marker, d.Error, ts(d.Created), ts(d.Updated))
 	if err != nil {
 		return err
@@ -149,9 +149,9 @@ type ReviewFeedback struct {
 }
 
 func (s *Store) AddReviewFeedback(ctx context.Context, f *ReviewFeedback) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO review_feedback (agent, run_id, draft_id, repo, number,
-		path, line, finding, signal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.Agent, f.RunID, f.DraftID, f.Subject.Repo, f.Subject.Number, f.Path, f.Line, f.Finding, f.Signal, ts(f.Created))
+	res, err := s.db.ExecContext(ctx, `INSERT INTO review_feedback (agent, run_id, draft_id, subject,
+		path, line, finding, signal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.Agent, f.RunID, f.DraftID, f.Subject, f.Path, f.Line, f.Finding, f.Signal, ts(f.Created))
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (s *Store) AddReviewFeedback(ctx context.Context, f *ReviewFeedback) error 
 // ReviewFeedbackFor is an agent's feedback created at or after since, newest
 // first, for the context of its next run.
 func (s *Store) ReviewFeedbackFor(ctx context.Context, agent string, since time.Time) ([]*ReviewFeedback, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, agent, run_id, draft_id, repo, number, path, line,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, agent, run_id, draft_id, subject, path, line,
 		finding, signal, created_at FROM review_feedback WHERE agent = ? AND created_at >= ?
 		ORDER BY id DESC`, agent, ts(since))
 	if err != nil {
@@ -173,7 +173,7 @@ func (s *Store) ReviewFeedbackFor(ctx context.Context, agent string, since time.
 	for rows.Next() {
 		var f ReviewFeedback
 		var created int64
-		if err := rows.Scan(&f.ID, &f.Agent, &f.RunID, &f.DraftID, &f.Subject.Repo, &f.Subject.Number,
+		if err := rows.Scan(&f.ID, &f.Agent, &f.RunID, &f.DraftID, &f.Subject,
 			&f.Path, &f.Line, &f.Finding, &f.Signal, &created); err != nil {
 			return nil, err
 		}

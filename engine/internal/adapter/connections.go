@@ -1,0 +1,107 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"sync"
+)
+
+// Connections opens each connection once and holds its handle, so every
+// capability of a connection shares one handle (for GitHub, one client and its
+// listing state). A connection is opened again when what it is opened with
+// changes, such as config.yaml reloading with other repos. It is safe for
+// concurrent use.
+type Connections struct {
+	// Connection is what the connection named name is opened with, and the name
+	// of its adapter.
+	Connection func(name string) (adapter string, c Connection, err error)
+	// Open opens a connection; nil means the registered adapter's Info.Open.
+	// Tests replace it to open adapters over fakes.
+	Open func(ctx context.Context, adapter string, c Connection) (any, error)
+	// Hosted are the handles of built-ins the controller opens itself, over its
+	// own state (the jingles API over the store), by adapter name.
+	Hosted map[string]any
+
+	mu   sync.Mutex
+	open map[string]*opened
+}
+
+type opened struct {
+	adapter string
+	conn    Connection
+	handle  any
+}
+
+// Handle is the open handle of connection name.
+func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
+	adp, c, err := name, Connection{Name: name}, error(nil)
+	if !Builtin(name) {
+		if adp, c, err = cs.Connection(name); err != nil {
+			return nil, err
+		}
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if o := cs.open[name]; o != nil && o.adapter == adp && reflect.DeepEqual(o.conn, c) {
+		return o.handle, nil
+	}
+	h, err := cs.openOne(ctx, adp, c)
+	if err != nil {
+		return nil, fmt.Errorf("opening connection %s: %w", name, err)
+	}
+	if cs.open == nil {
+		cs.open = map[string]*opened{}
+	}
+	cs.open[name] = &opened{adapter: adp, conn: c, handle: h}
+	return h, nil
+}
+
+func (cs *Connections) openOne(ctx context.Context, adp string, c Connection) (any, error) {
+	if h, ok := cs.Hosted[adp]; ok && Builtin(adp) {
+		return h, nil
+	}
+	// A built-in has no outside system for a test to fake.
+	if cs.Open != nil && !Builtin(adp) {
+		return cs.Open(ctx, adp, c)
+	}
+	return Open(ctx, adp, c)
+}
+
+// Open opens c with the registered adapter adp's Info.Open.
+func Open(ctx context.Context, adp string, c Connection) (any, error) {
+	info, ok := Lookup(adp)
+	if !ok {
+		return nil, fmt.Errorf("unknown adapter %q", adp)
+	}
+	if info.Open == nil {
+		return nil, fmt.Errorf("adapter %s cannot be opened", adp)
+	}
+	return info.Open(ctx, c)
+}
+
+// Source is connection name's Source.
+func (cs *Connections) Source(ctx context.Context, name string) (Source, error) {
+	h, err := cs.Handle(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	src, ok := h.(Source)
+	if !ok {
+		return nil, fmt.Errorf("connection %s is not a source", name)
+	}
+	return src, nil
+}
+
+// Notifier is connection name's Notifier.
+func (cs *Connections) Notifier(ctx context.Context, name string) (Notifier, error) {
+	h, err := cs.Handle(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := h.(Notifier)
+	if !ok {
+		return nil, fmt.Errorf("connection %s cannot take alerts", name)
+	}
+	return n, nil
+}

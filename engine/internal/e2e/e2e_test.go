@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -27,16 +28,22 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/push"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
+	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
+	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
-	"github.com/jgchn/jingles/engine/internal/builtin/push"
-	"github.com/jgchn/jingles/engine/internal/builtin/review"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
-	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/runner"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -105,12 +112,18 @@ func TestMain(m *testing.M) {
 // merged into it, as deploy does.
 const clusterYAML = `
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  github:
+    adapter: github
+    repos: [inference-sim/inference-sim]
+    settings: { posting: { default: auto }, review: { include_team_requests: false, approve: true } }
+  github-alerts:
+    adapter: github
+    secrets: { write: jingles-github-alerts }
+    repos: [jgchn/jingles]
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
-posting: { my_prs: auto, others_prs: auto }
-review: { include_team_requests: false, approve: true }
-alerts: { sink: github, github_issue: "jgchn/jingles#1", quiet_hours: "" }
+alerts: { connection: github-alerts, issue: "jgchn/jingles#1", quiet_hours: "" }
 cluster: { data_dir: DATADIR }
 `
 
@@ -130,6 +143,7 @@ type world struct {
 	set     *agentfile.Set
 	eng     *engine.Engine
 	l       *launcher
+	digests digestPosts // what daily-digest posted to slack-digest
 }
 
 func newWorld(t *testing.T) *world {
@@ -183,41 +197,76 @@ func newWorld(t *testing.T) *world {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	conf := func() *config.Config { return w.cfg }
 
-	gh, err := github.New(github.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
-		Tokens: github.Tokens{Write: "write-token", Read: "read-token"},
+	gh, err := ghclient.New(ghclient.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
+		Tokens: ghclient.Tokens{Write: "write-token", Read: "read-token"},
 		Sleep:  func(context.Context, time.Duration) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	alertsGH, err := github.New(github.Options{Owner: owner, BaseURL: srv.URL, Tokens: github.Tokens{Write: "alerts-token"}})
+	// The alerts connection has its own token, as deploy's github-alerts does.
+	alertsGH, err := ghclient.New(ghclient.Options{Owner: owner, Origin: "github-alerts", BaseURL: srv.URL, Tokens: ghclient.Tokens{Write: "alerts-token"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mirrors := &mirror.Mirrors{DataDir: w.dataDir, Remote: "file://" + remotes}
-	sink := &alert.Sink{Config: conf, GitHub: alertsGH, Log: log}
 	reviews := &review.Delivery{Store: st, GitHub: gh, Clock: w.clock, Log: log}
+	host := ghadapter.Host{Store: st, Mirrors: mirrors, Clock: w.clock,
+		Reviews: func(ghadapter.API) adapter.Upkeep { return reviews }}
 	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: "write-token",
 		BranchPattern: func(r *core.Run) *regexp.Regexp {
 			// jingles-controller's: the implementer's jingles/issue-<n>.
-			if r.Kind != core.KindIssue {
+			if r.Subject.Kind != core.KindIssue {
 				return nil
 			}
-			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(r.Subject.Number) + `$`)
+			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(r.Subject).Number) + `$`)
 		}}
+	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
+	conns := &adapter.Connections{
+		Connection: func(name string) (string, adapter.Connection, error) {
+			adp, c, _ := w.cfg.AdapterConnection(name)
+			return adp, c, nil
+		},
+		Hosted: map[string]any{jingles.Name: jingles.New(st, w.clock)},
+		// The connection works through the test's client, which has the fake's
+		// tokens, and shares it with its API as jingles-controller does.
+		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			if c.Name == "slack-digest" {
+				c.Secrets = map[string][]byte{"digest": []byte(slack.WebhookPrefix + "services/test")}
+				return slack.Open(c, &http.Client{Transport: &w.digests})
+			}
+			if c.Name == "github-alerts" {
+				return ghadapter.New(c, alertsGH, ghadapter.Host{Store: st, Clock: w.clock})
+			}
+			conn, err := ghadapter.New(c, gh, host)
+			if err != nil {
+				return nil, err
+			}
+			return ghapi.NewConn(conn, ghapi.Deps{
+				Conn: c.Name, Store: st, GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Store: st, GitHub: gh, Config: conf},
+				Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf, AgentSets: agentSets,
+				Clock: w.clock, Log: log,
+			}), nil
+		},
+	}
+	sink := &alert.Sink{Config: conf, Notifier: conns.Notifier, Log: log}
 	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: conf},
-		Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf,
-		AgentSets: func(string) (*agentfile.Set, error) { return w.set, nil },
-		Clock:     w.clock, Log: log,
+		Store: st, Config: conf, AgentSets: agentSets, Clock: w.clock, Log: log,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			h, err := conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			return h.(adapter.API), nil
+		},
 	})
 	proxySrv := httptest.NewServer(px)
 	t.Cleanup(proxySrv.Close)
 
 	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
 	w.eng = engine.New(engine.Deps{
-		Store: st, GitHub: gh, Launcher: w.l, Agents: sets{w}, Config: conf,
-		SyncMirror: func(ctx context.Context, r string) error { return mirrors.Sync(ctx, r, "") },
-		Gate:       fakeLLM{}, Reviews: reviews, ReconcileProxy: px.Reconcile,
+		Store: st, Launcher: w.l, Agents: sets{w}, Config: conf,
+		Sources: conns,
+		Gate:    fakeLLM{}, ReconcileProxy: px.Reconcile,
 		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
 	})
 	if err := w.eng.Start(w.ctx); err != nil {
@@ -228,6 +277,21 @@ func newWorld(t *testing.T) *world {
 		w.writePlanFile(agent, "default", line)
 	}
 	return w
+}
+
+// digestPosts is the digest's Slack webhook: it keeps each message's text.
+type digestPosts struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (d *digestPosts) RoundTrip(r *http.Request) (*http.Response, error) {
+	var msg struct{ Text string }
+	_ = json.NewDecoder(r.Body).Decode(&msg)
+	d.mu.Lock()
+	d.texts = append(d.texts, msg.Text)
+	d.mu.Unlock()
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}, Request: r}, nil
 }
 
 // mergeGrants merges every config/agents/grants/*.yaml into cfg.
@@ -340,10 +404,16 @@ func (w *world) step() {
 // runs is the subject's runs, oldest first, as "agent/trigger/status/end".
 func (w *world) runs(n int) []string {
 	w.t.Helper()
-	rs, err := w.st.SubjectRuns(w.ctx, core.SubjectKey{Repo: repo, Number: n}, "", 100)
+	// GitHub numbers PRs and issues from one sequence, so only one kind has runs.
+	rs, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindPR, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	issueRuns, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), "", 100)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	rs = append(rs, issueRuns...)
 	var out []string
 	for i := len(rs) - 1; i >= 0; i-- {
 		r := rs[i]
@@ -380,14 +450,19 @@ func (w *world) logs() string {
 // any refused call.
 func (w *world) audit(n int, agent string) []string {
 	w.t.Helper()
-	es, err := w.st.SubjectAudit(w.ctx, core.SubjectKey{Repo: repo, Number: n}, agent, "")
+	es, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindPR, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
+	issueEs, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), agent, "")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	es = append(es, issueEs...)
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		a := w.cfg.Actions[e.Action]
+		a := w.cfg.Actions("github")[e.Action]
 		read := (a != nil && a.IsRead()) || e.Action == proxy.ActionStateRead
 		if !read || e.Outcome == core.AuditRefused {
 			out = append(out, e.Action+"/"+string(e.Outcome))
@@ -417,8 +492,9 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	}
 	ar := &runner.AgentRun{
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
-		WorktreeDir: runner.WorktreeDir(w.dataDir, spec.Run.Subject.Repo, spec.Run.Subject.Number),
-		Mirror:      runner.MirrorDir(w.dataDir, spec.Run.Subject.Repo), Model: spec.Model, Home: home,
+		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
+		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[runner.EnvMirror], CheckoutRef: spec.Env[runner.EnvCheckoutRef],
+		Model: spec.Model, Home: home,
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),

@@ -3,15 +3,17 @@ package alert
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -19,14 +21,17 @@ import (
 
 var ctx = context.Background()
 
-func testConfig(t *testing.T, sink string) *config.Config {
+func testConfig(t *testing.T, alerts string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections:
+  slack-alerts:
+    adapter: slack
+    secrets: { alerts: jingles-slack-alerts }
 llm: { base_url: http://litellm }
 images: { agent: a, sandbox: s }
-alerts: { sink: ` + sink + `, github_issue: "jgchn/jingles#1" }
+alerts: ` + alerts + `
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -34,86 +39,57 @@ alerts: { sink: ` + sink + `, github_issue: "jgchn/jingles#1" }
 	return cfg
 }
 
-func TestSlackPostsTheMessageAndRetries(t *testing.T) {
+// toServer sends every request to srv, whatever its URL says, so a real
+// hooks.slack.com webhook URL reaches the test's server.
+type toServer struct{ srv *httptest.Server }
+
+func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	u, _ := url.Parse(s.srv.URL)
+	r.URL.Scheme, r.URL.Host = u.Scheme, u.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// open opens Slack connection name of cfg as the controller does, with secrets.
+func open(t *testing.T, cfg *config.Config, name string, secrets map[string][]byte, client *http.Client) adapter.Notifier {
+	t.Helper()
+	adp, c, _ := cfg.AdapterConnection(name)
+	c.Secrets = secrets
+	if adp != slack.Name {
+		t.Fatalf("%s is a connection of %s", name, adp)
+	}
+	sc, err := slack.Open(c, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Sleep = func(context.Context, time.Duration) error { return nil }
+	return sc
+}
+
+func TestPingsGoThroughTheSlackConnection(t *testing.T) {
 	var got []string
-	status := []int{503, 429, 200}
+	status := []int{503, 200}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
-		got = append(got, body["message"])
-		code := status[0]
+		got = append(got, r.URL.Path+" "+body["message"])
+		w.WriteHeader(status[0])
 		status = status[1:]
-		if code == 429 {
-			w.Header().Set("Retry-After", "7")
-		}
-		w.WriteHeader(code)
 	}))
 	defer srv.Close()
-	var slept []time.Duration
-	cfg := testConfig(t, "slack")
-	s := &Sink{
-		Config:     func() *config.Config { return cfg },
-		WebhookURL: func() (string, error) { return srv.URL + "/triggers/secret", nil },
-		Sleep:      func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil },
-	}
+	cfg := testConfig(t, "{ connection: slack-alerts, webhook: alerts }")
+	n := open(t, cfg, "slack-alerts", map[string][]byte{"alerts": []byte("https://hooks.slack.com/triggers/secret\n")},
+		&http.Client{Transport: toServer{srv}})
+	s := &Sink{Config: func() *config.Config { return cfg }, Notifier: func(_ context.Context, conn string) (adapter.Notifier, error) {
+		if conn != "slack-alerts" {
+			t.Errorf("notified through %s", conn)
+		}
+		return n, nil
+	}}
 	if err := s.Send(ctx, core.Alert{Kind: "ready", Text: "Ready to merge", URL: "https://github.com/o/r/pull/1"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[0] != "Ready to merge https://github.com/o/r/pull/1" {
-		t.Errorf("messages = %q", got)
-	}
-	if len(slept) != 2 || slept[0] != backoff || slept[1] != 7*time.Second {
-		t.Errorf("slept = %v", slept)
-	}
-}
-
-func TestSlackErrorsNeverShowTheURL(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
-	defer srv.Close()
-	cfg := testConfig(t, "slack")
-	hook := srv.URL + "/triggers/T0/secretpath"
-	s := &Sink{Config: func() *config.Config { return cfg }, WebhookURL: func() (string, error) { return hook, nil }}
-	err := s.Send(ctx, core.Alert{Kind: "x", Text: "hi"})
-	if err == nil || strings.Contains(err.Error(), "secretpath") {
-		t.Errorf("404: %v", err)
-	}
-	// A transport error names the URL in net/http; it must not reach the message.
-	srv.Close()
-	s.Sleep = func(context.Context, time.Duration) error { return nil }
-	err = s.Send(ctx, core.Alert{Kind: "x", Text: "hi"})
-	if err == nil || strings.Contains(err.Error(), "secretpath") || strings.Contains(err.Error(), srv.URL) {
-		t.Errorf("transport error: %v", err)
-	}
-}
-
-type fakeGitHub struct {
-	reqs []core.RESTRequest
-}
-
-func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {
-	f.reqs = append(f.reqs, r)
-	return &core.Response{Status: 201}, nil
-}
-
-func (f *fakeGitHub) GraphQL(context.Context, core.GraphQLRequest) (*core.Response, error) {
-	return nil, errors.New("unused")
-}
-
-func TestGitHubCommentsOnTheIssue(t *testing.T) {
-	cfg := testConfig(t, "github")
-	gh := &fakeGitHub{}
-	s := &Sink{Config: func() *config.Config { return cfg }, GitHub: gh}
-	if err := s.Send(ctx, core.Alert{Kind: "blocked", Text: "Fixer blocked"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.reqs) != 1 || gh.reqs[0].Path != "/repos/jgchn/jingles/issues/1/comments" ||
-		gh.reqs[0].Token != core.TokenWrite || !strings.Contains(string(gh.reqs[0].Body), "Fixer blocked") {
-		t.Errorf("requests = %+v", gh.reqs)
-	}
-	// Without a token the alert is dropped, not an error.
-	s.GitHub = nil
-	if err := s.Send(ctx, core.Alert{Kind: "blocked", Text: "x"}); err != nil {
-		t.Errorf("no token: %v", err)
+	if want := "/triggers/secret Ready to merge https://github.com/o/r/pull/1"; len(got) != 2 || got[1] != want {
+		t.Errorf("posts = %q, want a retry and then %q", got, want)
 	}
 }
 
@@ -131,8 +107,8 @@ func TestFormatKeepsTheURL(t *testing.T) {
 	}
 }
 
-func TestNoneOnlyLogs(t *testing.T) {
-	cfg := testConfig(t, "none")
+func TestNoConnectionOnlyLogs(t *testing.T) {
+	cfg := testConfig(t, "{}")
 	s := &Sink{Config: func() *config.Config { return cfg }}
 	if err := s.Send(ctx, core.Alert{Kind: "x", Text: "y"}); err != nil {
 		t.Error(err)

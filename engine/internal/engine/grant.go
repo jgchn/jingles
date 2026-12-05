@@ -1,39 +1,33 @@
 package engine
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/proxy"
-	"github.com/jgchn/jingles/engine/internal/store"
 )
 
 // RenderGrant is the agent's grant as its prompt sees it (cluster-prompt.md's
 // $JINGLES_GRANT), so the agent knows what it may do without the agent file
-// repeating the grant.
-func RenderGrant(cfg *config.Config, agent string) string {
-	g := cfg.Agents[agent]
+// repeating the grant. It is the grant on conn, the subject's connection.
+func RenderGrant(cfg *config.Config, agent, conn string) string {
+	g := cfg.Grant(agent, conn)
 	if g == nil {
 		return "No grant: every call through api-proxy is refused."
 	}
 	var b strings.Builder
-	b.WriteString("What api-proxy lets this run do on GitHub, all on this run's subject unless an action says otherwise:\n")
+	fmt.Fprintf(&b, "What api-proxy lets this run do on %s, all on this run's subject unless an action says otherwise:\n", conn)
 	if !g.Subjects.IsZero() {
 		fmt.Fprintf(&b, "- Subjects: %s\n", strings.TrimSpace(g.Subjects.Source))
 	}
-	repos := cfg.GrantRepos(agent)
+	repos := cfg.GrantRepos(agent, conn)
 	fmt.Fprintf(&b, "- Repos: %s\n", strings.Join(repos, ", "))
 	if len(g.Read) > 0 {
 		var reads []string
 		for _, en := range g.Read {
 			var notes []string
-			if a := cfg.Actions[en.Action]; a != nil && a.Token == config.TokenPublic {
+			if a := cfg.Actions(conn)[en.Action]; a != nil && a.Token == config.TokenPublic {
 				notes = append(notes, "public repos outside the watched ones, any number")
 			} else if en.Target == config.TargetRepo {
 				notes = append(notes, "any number in the subject's repo")
@@ -67,39 +61,6 @@ func RenderGrant(cfg *config.Config, agent string) string {
 	}
 	b.WriteString("Anything else is refused with a reason; a refusal is an answer, not an error to retry.")
 	return b.String()
-}
-
-// SnapshotSource is the live snapshot reads api-proxy falls back to;
-// *github.Client is one.
-type SnapshotSource interface {
-	Snapshot(ctx context.Context, kind core.SubjectKind, key core.SubjectKey, opts github.SnapshotOptions) (core.Snapshot, error)
-	CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error)
-}
-
-// Snapshots implements proxy.Snapshots: the subject as the watch last stored it,
-// or a live read when the watch has not seen it, and CI read live, since scopes
-// such as when-green must see the head as it is now.
-type Snapshots struct {
-	Store  *store.Store
-	GitHub SnapshotSource
-	Config func() *config.Config
-}
-
-var _ proxy.Snapshots = (*Snapshots)(nil)
-
-func (s *Snapshots) Subject(ctx context.Context, kind core.SubjectKind, key core.SubjectKey) (core.Snapshot, error) {
-	snap, err := s.Store.GetSubject(ctx, key)
-	if err == nil && snap.Kind() == kind {
-		return snap, nil
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	return s.GitHub.Snapshot(ctx, kind, key, github.SnapshotOptions{IncludeTeams: s.Config().Review.IncludeTeamRequests})
-}
-
-func (s *Snapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (core.CI, error) {
-	return s.GitHub.CI(ctx, key, ignoreChecks)
 }
 
 func sortedKeys[V any](m map[string]V) []string {
