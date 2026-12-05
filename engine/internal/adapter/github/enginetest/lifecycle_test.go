@@ -11,8 +11,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 )
 

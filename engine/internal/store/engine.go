@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Accessors and tables the engine's watch and run loop need beyond the shared ones.

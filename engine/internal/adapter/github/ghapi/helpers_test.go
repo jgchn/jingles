@@ -18,11 +18,11 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/llm"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"

@@ -4,9 +4,9 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 
 ## Ground rules
 
-- **One module.** `engine/` is its own Go module (`github.com/jgchn/jingles/engine`), with its commands in `cmd/` and its packages in `internal/`. `make go-fmt-check go-vet go-test` must pass.
+- **Two modules.** `adapterkit/` (`github.com/jgchn/jingles/adapterkit`) holds what the engine and adapters share: the adapter boundary, `core`, `policy`, `yamlutil`, and the test adapter. `engine/` (`github.com/jgchn/jingles/engine`) is the controller and the run-pod tools, with its commands in `cmd/` and its packages in `internal/`; it requires adapterkit through a `replace` directive, and the root `go.work` lists both for editors. `make go-fmt-check go-vet go-test` must pass in every module.
 - **No agent in the engine.** Nothing under `engine/` may name an agent or branch on one. What an agent does lives in its agent file, its grant, and, for a script agent, its code file in `config/agents/`. A new agent that needs an engine change means the engine is missing a generic feature.
-- **`core` is the hub.** `internal/core` imports nothing else from the engine, so every package can depend on it; the interfaces between packages (below) live there.
+- **`core` is the hub.** `adapterkit/core` imports nothing else from this repo, so every package can depend on it; the interfaces between packages (below) live there.
 - **No real network or cluster in tests.** Packages take their dependencies as `core` interfaces and test against fakes (`core.FakeClock`, `httptest` servers for GitHub and api-proxy, a fake Kubernetes client). `internal/e2e` runs the real pieces together.
 - **Time.** Every stored time is UTC. Code reads the clock only through `core.Clock`, so tests control time; the configured time zone is only for quiet hours and display.
 - **The store only grows.** `internal/store/schema.go` is ordered migrations: never edit one that has shipped, append a new one.
@@ -20,10 +20,11 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/adapter/github/pod` (`sandbox-run` over `internal/runner`). |
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
-| `internal/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
+| `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
 | `internal/config` | `config.yaml`: settings, grants, the action vocabulary, and scopes, parsed and validated; secrets never live in it. |
 | `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; an agent set is one agents ConfigMap. |
-| `internal/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
+| `adapterkit/adapter` | The boundary between the core and an adapter: the four capability interfaces, the kind schema types, and the registry of compiled-in adapters. `internal/adapter` holds the controller's side, `Connections`. |
+| `adapterkit/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
 | `internal/engine` | The watch and run loop: snapshots, triggers, first sight, holds, gates, the queue under the shared policy (one active run per subject, the global cap, pause, timeout, rounds, dormancy, retries), ends (`next:`, `ping:`), pings, and the stale-approval hook. |
 | `internal/adapter/github/client` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
 | `internal/adapter/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |
@@ -42,15 +43,15 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/alert` | The alert sink: a Slack workflow webhook, a GitHub issue comment, or nowhere, with engine alerts rate-limited. |
 | `internal/store` | SQLite on the PVC (`modernc.org/sqlite`): runs, subjects and snapshots, holds, pings, the audit log, review drafts and feedback, script agents' state. |
 | `internal/adapter/github/loadtest` | Tests only: the design doc's GitHub config and agent file examples and the shipped `config/agents`, loaded by `config` and `agentfile` with the real adapters, and the GitHub adapter's settings checks at load. |
-| `internal/adapter/adaptertest` | Test helper only: a fake adapter (`fake`, kinds `item` and `note`, one end action) and its snapshot, so the core packages' tests load config and agent files and store subjects without a real adapter. |
+| `adapterkit/adaptertest` | Test helper only: a fake adapter (`fake`, kinds `item` and `note`, one end action) and its snapshot, so the core packages' tests load config and agent files and store subjects without a real adapter. |
 | `internal/adapter/github/scopetest` | Tests only: the shipped agent files and grants, loaded as deploy loads them, run through the real api-proxy against recorded GitHub answers. |
 | `internal/e2e` | Tests only: the real engine, api-proxy, store, shipped config and agent files, and in-pod runner with the real helpers, together in one process; only GitHub, the Job launcher, the LLM, and claude are fakes. |
-| `internal/yamlutil` | Strict YAML decoding, ordered maps, and durations shared by `config` and `agentfile`. |
+| `adapterkit/yamlutil` | Strict YAML decoding, ordered maps, and durations shared by `config` and `agentfile`. |
 | `deploy/configure` | The renderer behind `make engine-deploy-config`: `jingles.env`, `settings.yaml`, and `config/agents/` into the kustomize overlays in `engine/deploy/generated/`; client-side only. |
 
 ## Interfaces between packages
 
-All in `internal/core`:
+All in `adapterkit/core`:
 
 - `GitHub`: the transport every GitHub caller goes through (`REST`, `GraphQL`), with the token picked per request (`Token`: write, read, public). Implemented by `internal/adapter/github/client`, faked in tests.
 - `Launcher`: starts and stops run pods from a `LaunchSpec` and reports their `JobPhase`. Implemented by `internal/k8s`.

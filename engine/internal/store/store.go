@@ -15,7 +15,7 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Store is an open database.

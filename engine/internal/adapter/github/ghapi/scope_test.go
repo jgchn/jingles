@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 func marker(agent string, run int64) string {

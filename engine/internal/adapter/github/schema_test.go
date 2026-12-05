@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // The adapter's schemas, which agent files are checked against, list exactly the

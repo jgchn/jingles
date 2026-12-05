@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // A run whose subject is on github calling another connection, github-b: nothing

@@ -9,7 +9,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 
-	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/adapterkit/policy"
 )
 
 const markedFn = "@marked" // '@' keeps it out of reach of expression authors

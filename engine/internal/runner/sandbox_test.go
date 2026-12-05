@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // fakeSandbox is the sandbox API: it records requests and answers with respond.

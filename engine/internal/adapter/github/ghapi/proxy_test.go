@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 )
 

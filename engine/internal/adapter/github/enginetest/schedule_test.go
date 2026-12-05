@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 )
 

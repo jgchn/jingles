@@ -7,7 +7,7 @@
 // global config. That keeps the door open to running an adapter as its own
 // process, so one system's token never sits beside another's.
 //
-// The package imports only core, so any engine package can depend on it.
+// The package imports only core, so the engine and every adapter can depend on it.
 package adapter
 
 import (
@@ -16,7 +16,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Source lists an origin's subjects and gives each a snapshot for triggers.

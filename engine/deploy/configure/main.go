@@ -15,10 +15,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // maxAgentsBytes keeps the agents ConfigMap under Kubernetes' 1 MiB object limit,

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // reviewer is the design doc's reviewer (adapter/github/loadtest checks the

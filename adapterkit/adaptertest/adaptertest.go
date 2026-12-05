@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Name is the fake adapter's name, and so the name of its usual connection.

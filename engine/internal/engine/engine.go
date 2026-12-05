@@ -17,15 +17,15 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// Connections opens connections' handles; *adapter.Connections is one. The
-// engine finds a connection's other capabilities (Workspace, Upkeep, EndActor,
+// Connections opens connections' handles; internal/adapter's *Connections is one.
+// The engine finds a connection's other capabilities (Workspace, Upkeep, EndActor,
 // ...) by asserting them on its handle.
 type Connections interface {
 	Source(ctx context.Context, conn string) (adapter.Source, error)

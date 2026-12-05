@@ -22,8 +22,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/policy"
 )
 
 // Paths and environment variables.

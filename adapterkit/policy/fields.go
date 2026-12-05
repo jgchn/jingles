@@ -9,7 +9,7 @@ import (
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
 )
 
 // checkFields validates, against each variable's schema, every field selection

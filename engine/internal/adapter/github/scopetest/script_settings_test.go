@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // The scripts read their settings from the context the engine writes, and see the

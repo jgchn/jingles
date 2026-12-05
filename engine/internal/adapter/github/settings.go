@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Mode is a posting mode: in manual, every write on a PR but a review is

@@ -8,8 +8,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // scriptCluster is the least of config.yaml besides the shipped grants files.

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 func docReviewer(t *testing.T) string {

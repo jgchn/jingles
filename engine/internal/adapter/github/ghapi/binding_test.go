@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 // pr-reviewer.md's thread query, and assigner.py's DISCUSSION_QUERY.

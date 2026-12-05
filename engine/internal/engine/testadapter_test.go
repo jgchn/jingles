@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // fake is the adapter the engine's own tests run on: a Source of items and

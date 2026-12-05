@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 

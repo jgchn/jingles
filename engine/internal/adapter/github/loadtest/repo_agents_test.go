@@ -1,8 +1,8 @@
 package loadtest
 
 import (
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"slices"
 	"strings"
 	"testing"

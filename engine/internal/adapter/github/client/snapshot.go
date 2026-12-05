@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // TeamsTTL is how long my team memberships are cached.

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // fakeClaude records its env, argv, cwd, and token file in $FAKE_LOG, then prints

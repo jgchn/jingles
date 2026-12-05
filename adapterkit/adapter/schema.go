@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // TypeKind is the CEL type of a schema field.

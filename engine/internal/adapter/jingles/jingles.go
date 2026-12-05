@@ -26,8 +26,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Name is the API's name, and the first segment of its paths.

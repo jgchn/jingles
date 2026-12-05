@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	cel.dev/cel-go v0.32.0
+	github.com/jgchn/jingles/adapterkit v0.0.0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/vektah/gqlparser/v2 v2.5.27
 	go.yaml.in/yaml/v3 v3.0.4
@@ -70,3 +71,5 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+replace github.com/jgchn/jingles/adapterkit => ../adapterkit

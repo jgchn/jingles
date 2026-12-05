@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )

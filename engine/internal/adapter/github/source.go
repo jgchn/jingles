@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Client is the GitHub reads a Source makes; *github.Client is one.

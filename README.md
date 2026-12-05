@@ -28,6 +28,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, `/healthz` |
 | `engine/cmd/jingles-agent-run`, `jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run`, `jingles-llm-proxy` | What runs in a run pod: its entrypoint, the helpers an agent calls, and the LiteLLM sidecar |
 | `engine/internal/engine` | The generic watch and run loop: triggers, holds, runs, ends, pings |
+| `adapterkit/` | The Go module the engine and adapters share: the adapter interfaces and kind schemas, `core` types, the CEL environment, YAML helpers |
 | `engine/internal/proxy`, `engine/internal/adapter/github/ghapi`, `engine/internal/adapter/github/review`, `push` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
 | `engine/internal/adapter/github/client`, `store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`), settings, verify Jobs, `transcript.sh <run-id>` |
@@ -43,7 +44,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 Requires Go (the version in `engine/go.mod`) and Python 3.12 or newer.
 
 ```bash
-make go-test       # the engine's tests; no network, cluster, or real credentials needed
+make go-test       # every Go module's tests; no network, cluster, or real credentials needed
 make go-vet
 make go-fmt-check
 make test-agents   # the script agents' tests, in a .venv with pytest (make venv)

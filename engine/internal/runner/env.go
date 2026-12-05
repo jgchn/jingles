@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Environment variables beyond core's contract that the launcher sets, copied

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Listing is one cycle's look at a repo's open subjects of one kind (or, from

@@ -16,8 +16,8 @@ import (
 
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 func freePort(t *testing.T) int {

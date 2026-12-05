@@ -28,7 +28,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
@@ -41,7 +43,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -221,7 +222,7 @@ func newWorld(t *testing.T) *world {
 			return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(r.Subject).Number) + `$`)
 		}}
 	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
-	conns := &adapter.Connections{
+	conns := &engadapter.Connections{
 		Connection: func(name string) (string, adapter.Connection, error) {
 			adp, c, _ := w.cfg.AdapterConnection(name)
 			return adp, c, nil

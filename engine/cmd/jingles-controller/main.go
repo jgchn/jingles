@@ -30,7 +30,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
@@ -42,7 +44,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/llm"
@@ -105,7 +106,7 @@ func serve(ctx context.Context, o options) error {
 
 	// Alerts: pings go straight to the sink, through alerts.connection's
 	// Notifier; engine problems at most hourly per kind. conns is set below.
-	var conns *adapter.Connections
+	var conns *engadapter.Connections
 	sink := &alert.Sink{Config: cfg, Log: log, Notifier: func(ctx context.Context, conn string) (adapter.Notifier, error) {
 		return conns.Notifier(ctx, conn)
 	}}
@@ -123,7 +124,7 @@ func serve(ctx context.Context, o options) error {
 		Store: st, Mirrors: mirrors, Clock: clock,
 		Reviews: func(api ghadapter.API) adapter.Upkeep { return reviewDelivery(api, st, sendAlert, clock, log) },
 	}
-	conns = &adapter.Connections{
+	conns = &engadapter.Connections{
 		Connection: func(name string) (string, adapter.Connection, error) {
 			adp, c, ok := cfg().AdapterConnection(name)
 			if !ok {
@@ -176,7 +177,7 @@ func serve(ctx context.Context, o options) error {
 		if adp == ghadapter.Name {
 			return ghapi.Open(ctx, c, ghHost, apiDeps, pusher)
 		}
-		return adapter.Open(ctx, adp, c)
+		return engadapter.Open(ctx, adp, c)
 	}
 	px := proxy.New(proxy.Deps{
 		Store: st, Config: cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,

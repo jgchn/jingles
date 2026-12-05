@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 func TestMarkRunPushed(t *testing.T) {

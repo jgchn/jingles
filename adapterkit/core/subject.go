@@ -1,6 +1,6 @@
 // Package core holds the types shared across the engine and the small interfaces
-// between its packages. It imports nothing else from the engine, so every package
-// can depend on it.
+// between its packages. It imports nothing else from this repo, so the engine and
+// every adapter can depend on it.
 package core
 
 import (

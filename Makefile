@@ -29,15 +29,19 @@ fmt: venv
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
 
-# The Go engine in engine/, its own module.
+# Every Go module: adapterkit/, what the engine and adapters share, and the engine in
+# engine/. Each is checked against its own go.mod (GOWORK=off), as its image builds it;
+# the root go.work is for editors.
+GO_MODULES := adapterkit engine
+
 go-test:
-	cd engine && go test ./...
+	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go test ./...); done
 
 go-vet:
-	cd engine && go vet ./...
+	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go vet ./...); done
 
 go-fmt-check:
-	@out="$$(gofmt -l engine)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	@out="$$(gofmt -l $(GO_MODULES))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
 # applies nothing). engine/deploy/README.md says what to apply when.
@@ -50,7 +54,7 @@ DOCKER ?= docker
 ENGINE_IMAGE ?= jingles-engine:local
 
 engine-image:
-	$(DOCKER) build -t $(ENGINE_IMAGE) engine
+	$(DOCKER) build -t $(ENGINE_IMAGE) -f engine/Dockerfile .
 
 engine-image-check: engine-image
 	DOCKER=$(DOCKER) scripts/engine-image-check.sh $(ENGINE_IMAGE)

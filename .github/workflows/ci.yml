@@ -21,7 +21,7 @@ jobs:
       - run: make test-agents
       - run: make lint
 
-  # The Go engine (engine/).
+  # Every Go module: adapterkit/ and the engine (engine/).
   go:
     runs-on: ubuntu-latest
     steps:
@@ -29,7 +29,9 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.27.2"
-          cache-dependency-path: engine/go.sum
+          cache-dependency-path: |
+            adapterkit/go.sum
+            engine/go.sum
       - run: make go-fmt-check
       - run: make go-vet
       - run: make go-test

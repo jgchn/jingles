@@ -5,7 +5,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/yamlutil"
+	"github.com/jgchn/jingles/adapterkit/yamlutil"
 )
 
 // Duration and Named are the shared YAML forms.

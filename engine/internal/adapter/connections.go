@@ -1,3 +1,5 @@
+// Package adapter is the controller's side of the adapter boundary, which
+// adapterkit/adapter defines: the connections it opens and holds.
 package adapter
 
 import (
@@ -5,6 +7,8 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+
+	"github.com/jgchn/jingles/adapterkit/adapter"
 )
 
 // Connections opens each connection once and holds its handle, so every
@@ -15,10 +19,10 @@ import (
 type Connections struct {
 	// Connection is what the connection named name is opened with, and the name
 	// of its adapter.
-	Connection func(name string) (adapter string, c Connection, err error)
+	Connection func(name string) (adapter string, c adapter.Connection, err error)
 	// Open opens a connection; nil means the registered adapter's Info.Open.
 	// Tests replace it to open adapters over fakes.
-	Open func(ctx context.Context, adapter string, c Connection) (any, error)
+	Open func(ctx context.Context, adapter string, c adapter.Connection) (any, error)
 	// Hosted are the handles of built-ins the controller opens itself, over its
 	// own state (the jingles API over the store), by adapter name.
 	Hosted map[string]any
@@ -29,14 +33,14 @@ type Connections struct {
 
 type opened struct {
 	adapter string
-	conn    Connection
+	conn    adapter.Connection
 	handle  any
 }
 
 // Handle is the open handle of connection name.
 func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
-	adp, c, err := name, Connection{Name: name}, error(nil)
-	if !Builtin(name) {
+	adp, c, err := name, adapter.Connection{Name: name}, error(nil)
+	if !adapter.Builtin(name) {
 		if adp, c, err = cs.Connection(name); err != nil {
 			return nil, err
 		}
@@ -57,20 +61,20 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 	return h, nil
 }
 
-func (cs *Connections) openOne(ctx context.Context, adp string, c Connection) (any, error) {
-	if h, ok := cs.Hosted[adp]; ok && Builtin(adp) {
+func (cs *Connections) openOne(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+	if h, ok := cs.Hosted[adp]; ok && adapter.Builtin(adp) {
 		return h, nil
 	}
 	// A built-in has no outside system for a test to fake.
-	if cs.Open != nil && !Builtin(adp) {
+	if cs.Open != nil && !adapter.Builtin(adp) {
 		return cs.Open(ctx, adp, c)
 	}
 	return Open(ctx, adp, c)
 }
 
 // Open opens c with the registered adapter adp's Info.Open.
-func Open(ctx context.Context, adp string, c Connection) (any, error) {
-	info, ok := Lookup(adp)
+func Open(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+	info, ok := adapter.Lookup(adp)
 	if !ok {
 		return nil, fmt.Errorf("unknown adapter %q", adp)
 	}
@@ -81,12 +85,12 @@ func Open(ctx context.Context, adp string, c Connection) (any, error) {
 }
 
 // Source is connection name's Source.
-func (cs *Connections) Source(ctx context.Context, name string) (Source, error) {
+func (cs *Connections) Source(ctx context.Context, name string) (adapter.Source, error) {
 	h, err := cs.Handle(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	src, ok := h.(Source)
+	src, ok := h.(adapter.Source)
 	if !ok {
 		return nil, fmt.Errorf("connection %s is not a source", name)
 	}
@@ -94,12 +98,12 @@ func (cs *Connections) Source(ctx context.Context, name string) (Source, error) 
 }
 
 // Notifier is connection name's Notifier.
-func (cs *Connections) Notifier(ctx context.Context, name string) (Notifier, error) {
+func (cs *Connections) Notifier(ctx context.Context, name string) (adapter.Notifier, error) {
 	h, err := cs.Handle(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	n, ok := h.(Notifier)
+	n, ok := h.(adapter.Notifier)
 	if !ok {
 		return nil, fmt.Errorf("connection %s cannot take alerts", name)
 	}

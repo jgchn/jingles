@@ -39,7 +39,8 @@ on:
   pull_request:
     paths:
       - engine/Dockerfile
-      - engine/.dockerignore
+      - .dockerignore
+      - adapterkit/**
       - engine/go.mod
       - engine/go.sum
       - engine/cmd/**
@@ -70,7 +71,7 @@ jobs:
       - name: Key the image by its inputs
         id: inputs
         run: |
-          key=$(git ls-tree -r HEAD -- engine/Dockerfile engine/.dockerignore engine/go.mod \
+          key=$(git ls-tree -r HEAD -- engine/Dockerfile .dockerignore adapterkit engine/go.mod \
             engine/go.sum engine/cmd engine/internal engine/deploy/image \
             scripts/engine-image-check.sh .github/workflows/image.yml | git hash-object --stdin)
           echo "key=$key" >> "$GITHUB_OUTPUT"
@@ -101,13 +102,15 @@ jobs:
           path: ${{ runner.temp }}/image-check-gocache
           # v2: the cache since the check runs only the image-only tests, so it holds
           # just their packages rather than the whole suite's.
-          key: image-check-gocache-v2-${{ hashFiles('engine/go.sum', 'engine/Dockerfile') }}
+          key: image-check-gocache-v2-${{ hashFiles('adapterkit/go.sum', 'engine/go.sum', 'engine/Dockerfile') }}
           restore-keys: image-check-gocache-v2-
       - name: Build for the check
         if: steps.built.outputs.hit != 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: engine
+          # The repo root, so the build sees adapterkit/; .dockerignore keeps it to the inputs.
+          context: .
+          file: engine/Dockerfile
           platforms: linux/amd64
           load: true
           tags: jingles:check
@@ -127,7 +130,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/image-check-gocache
-          key: image-check-gocache-v2-${{ hashFiles('engine/go.sum', 'engine/Dockerfile') }}
+          key: image-check-gocache-v2-${{ hashFiles('adapterkit/go.sum', 'engine/go.sum', 'engine/Dockerfile') }}
 
       # The checked image itself, by tag: <sha> first, then inputs-<key> and main.
       - name: Push the checked image

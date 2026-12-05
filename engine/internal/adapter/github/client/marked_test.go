@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 func TestFindMarked(t *testing.T) {

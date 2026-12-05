@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // A request that carries the run's own token anywhere but its Authorization

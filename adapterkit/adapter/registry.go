@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Capability is one of the four interfaces an adapter may implement.

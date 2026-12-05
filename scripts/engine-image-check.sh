@@ -73,7 +73,7 @@ run 8g '
   # A copy this UID owns: git refuses to work in a checkout another user owns, which
   # the cluster never asks of it.
   mkdir -p /tmp/repo
-  cp -r /src/engine /src/config /tmp/repo/
+  cp -r /src/adapterkit /src/engine /src/config /tmp/repo/
   export GOPATH=/tmp/go GOCACHE=/tmp/gocache GOFLAGS=-mod=readonly
   if [ -d /gocache ]; then mkdir -p "$GOCACHE" && cp -r --preserve=timestamps /gocache/. "$GOCACHE"/; fi
   (cd /tmp/repo/engine && go test -count=1 ./internal/sandbox/... ./internal/adapter/github/mirror/...)

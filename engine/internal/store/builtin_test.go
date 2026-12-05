@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 func reviewerRun(t *testing.T, s *Store) *core.Run {

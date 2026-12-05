@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Snapshot types: GitHub's PRs and issues, as the store keeps them.

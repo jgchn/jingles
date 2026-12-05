@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Every claude CLI flag lives here (verified against Claude Code 2.1.x).

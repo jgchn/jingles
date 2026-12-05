@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -107,7 +108,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	}
 	h.deps = Deps{
 		Store: st, Launcher: h.l, Agents: &fakeSets{set: set},
-		Sources: &adapter.Connections{
+		Sources: &engadapter.Connections{
 			Connection: func(name string) (string, adapter.Connection, error) {
 				adp, c, ok := h.cfg.AdapterConnection(name)
 				if !ok {

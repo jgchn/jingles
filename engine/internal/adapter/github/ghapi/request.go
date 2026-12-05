@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"slices"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Request is a call after classification: what `when:` predicates, scopes, and the

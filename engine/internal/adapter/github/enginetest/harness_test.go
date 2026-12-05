@@ -21,13 +21,14 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -184,7 +185,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	h.mirrors = &fakeMirrors{dataDir: dataDir}
 	h.deps = engine.Deps{
 		Store: st, Launcher: h.l, Agents: h.sets,
-		Sources: &adapter.Connections{
+		Sources: &engadapter.Connections{
 			Connection: func(name string) (string, adapter.Connection, error) {
 				adp, c, ok := h.cfg.AdapterConnection(name)
 				if !ok {

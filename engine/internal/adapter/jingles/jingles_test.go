@@ -11,11 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -56,7 +57,7 @@ func TestRunsThroughProxy(t *testing.T) {
 	}
 	defer st.Close()
 	clock := core.NewFakeClock(t0)
-	conns := &adapter.Connections{
+	conns := &engadapter.Connections{
 		Connection: func(string) (string, adapter.Connection, error) { return "", adapter.Connection{}, fmt.Errorf("none") },
 		Hosted:     map[string]any{jingles.Name: jingles.New(st, clock)},
 	}

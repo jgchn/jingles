@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // A marker settles a post only when I wrote the item it is on: anyone can paste

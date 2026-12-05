@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/adapterkit/policy"
 )
 
 const sha = "0123456789abcdef0123456789abcdef01234567"

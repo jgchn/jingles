@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Accessors the built-ins need: review delivery's drafts and the feedback its
