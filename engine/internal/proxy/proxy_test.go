@@ -278,7 +278,7 @@ func TestUnknownOutcome(t *testing.T) {
 			token, run := h.newRun("tester")
 			mk := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 			if tt.listed {
-				h.gh.on(list, 200, []any{map[string]any{"id": 9, "html_url": "https://github.com/c/9", "body": "Done.\n\n" + mk.String()}})
+				h.gh.on(list, 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "html_url": "https://github.com/c/9", "body": "Done.\n\n" + mk.String()}})
 			} else {
 				h.gh.on(list, 200, empty)
 			}
@@ -318,7 +318,7 @@ func TestReconcile(t *testing.T) {
 	_, run := h.newRun("tester")
 	landed := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 	lost := policy.Marker{Agent: "tester", Run: run.ID, Call: 2, SHA: head}
-	h.gh.on("GET "+issueComments+"?per_page=100", 200, []any{map[string]any{"id": 9, "body": "Done.\n\n" + landed.String()}})
+	h.gh.on("GET "+issueComments+"?per_page=100", 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "body": "Done.\n\n" + landed.String()}})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/comments?per_page=100", 200, []any{})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/reviews?per_page=100", 200, []any{})
 	seed := []core.AuditEntry{

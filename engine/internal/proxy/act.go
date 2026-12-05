@@ -231,7 +231,7 @@ func (p *Proxy) settle(ctx context.Context, w http.ResponseWriter, c *call, resp
 		c.entry.ResponseID, c.entry.ResponseURL = created(resp.Body)
 	}
 	if c.entry.Outcome == core.AuditUnknown && posts && c.entry.Marker != "" {
-		found, ferr := p.findMarker(ctx, c.run, c.entry.Marker)
+		found, ferr := p.findMarker(ctx, c.run, c.cfg.Owner, c.entry.Marker)
 		switch {
 		case ferr != nil:
 			c.entry.Reason += "; cannot look for its marker yet: " + ferr.Error()

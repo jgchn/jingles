@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
@@ -14,8 +15,10 @@ import (
 const markerPages = 30
 
 // findMarker looks for a body ending in marker among the subject's comments and
-// reviews, and returns that item, or nil when it is not there.
-func (p *Proxy) findMarker(ctx context.Context, run *core.Run, marker string) (map[string]any, error) {
+// reviews that owner wrote, and returns that item, or nil when it is not there.
+// Jingles posts as the owner; a marker in anyone else's text is pasted, as
+// marked() in scopes holds.
+func (p *Proxy) findMarker(ctx context.Context, run *core.Run, owner, marker string) (map[string]any, error) {
 	want, ok := policy.ParseMarker(marker)
 	if !ok {
 		return nil, fmt.Errorf("%q is not a marker", marker)
@@ -36,12 +39,24 @@ func (p *Proxy) findMarker(ctx context.Context, run *core.Run, marker string) (m
 		for i := len(items) - 1; i >= 0; i-- {
 			it, _ := items[i].(map[string]any)
 			body, _ := it["body"].(string)
-			if m, ok := policy.TrailingMarker(body); ok && m == want {
+			if m, ok := policy.TrailingMarker(body); ok && m == want && authoredBy(it, owner) {
 				return it, nil
 			}
 		}
 	}
 	return nil, nil
+}
+
+// authoredBy reports whether a REST item (user.login) or GraphQL one
+// (author.login) is owner's; GitHub logins ignore case.
+func authoredBy(item map[string]any, owner string) bool {
+	for _, k := range []string{"user", "author"} {
+		u, _ := item[k].(map[string]any)
+		if login, _ := u["login"].(string); login != "" {
+			return owner != "" && strings.EqualFold(login, owner)
+		}
+	}
+	return false
 }
 
 // alreadyPosted reports whether this agent posted the same normalized body as
@@ -65,7 +80,7 @@ func (p *Proxy) alreadyPosted(ctx context.Context, c *call, action, body string)
 			if err != nil {
 				return false, err
 			}
-			landed, err := p.settleByMarker(ctx, run, e)
+			landed, err := p.settleByMarker(ctx, run, c.cfg.Owner, e)
 			if err != nil || landed {
 				return landed, err
 			}
@@ -78,8 +93,8 @@ func (p *Proxy) alreadyPosted(ctx context.Context, c *call, action, body string)
 // missing from the subject is failed. A post elsewhere in the repo (target: repo)
 // stays unknown, since its absence from the subject proves nothing; it still
 // blocks the same post at this head.
-func (p *Proxy) settleByMarker(ctx context.Context, run *core.Run, e *core.AuditEntry) (bool, error) {
-	found, err := p.findMarker(ctx, run, e.Marker)
+func (p *Proxy) settleByMarker(ctx context.Context, run *core.Run, owner string, e *core.AuditEntry) (bool, error) {
+	found, err := p.findMarker(ctx, run, owner, e.Marker)
 	if err != nil {
 		return false, err
 	}
@@ -118,7 +133,7 @@ func (p *Proxy) Reconcile(ctx context.Context) error {
 		default:
 			run, err := p.d.Store.GetRun(ctx, e.RunID)
 			if err == nil {
-				_, err = p.settleByMarker(ctx, run, e)
+				_, err = p.settleByMarker(ctx, run, cfg.Owner, e)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("run %d call %d: %w", e.RunID, e.Seq, err))
