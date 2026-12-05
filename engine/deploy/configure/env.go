@@ -18,7 +18,7 @@ var (
 		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
 		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
 	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
-		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN", "PYTHON_PVC"}
+		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
@@ -34,6 +34,7 @@ var (
 		"ALLOWED_USER":              "the status page is gone",
 		"IDENTITY_HEADER":           "the status page is gone",
 		"OAUTH_PROXY_COOKIE_SECRET": "the status page is gone",
+		"PYTHON_PVC":                "the cutover import is gone",
 	}
 	// Python switches whose meaning is now a grant: ignoring one would turn an agent
 	// on, so they are refused.
@@ -57,7 +58,6 @@ type values struct {
 	issuesBackfill              bool
 	alertSink                   string
 	disabled                    []string
-	pythonPVC                   string
 }
 
 func (v *values) get(k string) string { return v.env[k] }
@@ -216,13 +216,6 @@ func check(env map[string]string) (*values, error) {
 			bad("DISABLE_AGENTS: %q is not an agent name", a)
 		}
 		v.disabled = append(v.disabled, a)
-	}
-	v.pythonPVC = env["PYTHON_PVC"]
-	if v.pythonPVC == "" {
-		v.pythonPVC = "jingles-data"
-	}
-	if !dnsSubdomainRE.MatchString(v.pythonPVC) {
-		bad("PYTHON_PVC %q is not a PersistentVolumeClaim name", v.pythonPVC)
 	}
 	return v, errors.Join(errs...)
 }

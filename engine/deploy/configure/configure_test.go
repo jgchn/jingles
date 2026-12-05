@@ -357,15 +357,6 @@ func TestKustomize(t *testing.T) {
 	if get(verify, "spec", "template", "spec", "containers", 0, "env", 0, "value") != "https://litellm.example.internal" {
 		t.Errorf("verify env: %v", get(verify, "spec", "template", "spec", "containers", 0, "env"))
 	}
-	plan := find(t, kustomize(t, filepath.Join(out, "cutover", "plan")), "Job", "jingles-import-plan")
-	cmd := get(plan, "spec", "template", "spec", "containers", 0, "command").([]any)
-	if cmd[len(cmd)-1] != "--dry-run" || get(plan, "spec", "template", "spec", "volumes", 1, "persistentVolumeClaim", "claimName") != "jingles-data" {
-		t.Errorf("plan Job: %v", get(plan, "spec", "template", "spec"))
-	}
-	imp := find(t, kustomize(t, filepath.Join(out, "cutover", "run")), "Job", "jingles-import")
-	if c := get(imp, "spec", "template", "spec", "containers", 0, "command").([]any); slices.Contains(c, any("--dry-run")) {
-		t.Error("the import Job is a dry run")
-	}
 }
 
 // The repo's own agent files and grants render, once their grants have landed.
