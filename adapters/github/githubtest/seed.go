@@ -16,11 +16,20 @@ type Seed struct {
 // SeedPR is a PR to open; with a bare repo its branch is made there if it is
 // not yet.
 type SeedPR struct {
-	Author    string   `json:"author"`
-	Title     string   `json:"title"`
-	Body      string   `json:"body"`
-	Branch    string   `json:"branch"`
-	Requested []string `json:"requested"` // logins asked to review
+	Author    string       `json:"author"`
+	Title     string       `json:"title"`
+	Body      string       `json:"body"`
+	Branch    string       `json:"branch"`
+	Requested []string     `json:"requested"` // logins asked to review
+	Reviews   []SeedReview `json:"reviews"`   // reviews of mine, as AddReview posts them
+}
+
+// SeedReview is a review of mine on a seeded PR: a marked approval of an older
+// commit, say, for an end action to dismiss.
+type SeedReview struct {
+	State  string `json:"state"`  // APPROVED, say
+	Commit string `json:"commit"` // the commit reviewed; empty means the PR's head
+	Body   string `json:"body"`
 }
 
 // SeedIssue is an issue to open.
@@ -48,6 +57,13 @@ func (f *Fake) Apply(s Seed) ([]int, error) {
 				s.RequestReview(l, f.o.Now())
 			}
 		})
+		for _, r := range p.Reviews {
+			commit := r.Commit
+			if commit == "" {
+				commit = f.Head(n)
+			}
+			f.AddReview(n, r.State, commit, r.Body)
+		}
 		out = append(out, n)
 	}
 	for _, i := range s.Issues {

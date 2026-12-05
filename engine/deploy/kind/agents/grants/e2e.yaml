@@ -1,0 +1,10 @@
+# e2e-commenter's grant (scripts/kind-e2e.sh): its read, its one comment, and the end
+# action's dismissal. pr.review.request stays ungranted, so api-proxy refuses it.
+agents:
+  e2e-commenter:
+    github:
+      subjects: subject.author.lowerAscii() != me.lowerAscii()
+      read: [pr.read]
+      act:
+        - pr.comment: { max: 1 }
+        - pr.review.dismiss: own-approval

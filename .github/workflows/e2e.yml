@@ -1,0 +1,72 @@
+name: End to end
+
+# scripts/kind-e2e.sh in a kind cluster: the controller, the adapter runtime, and every
+# adapter wired to its mock connection, an agent run through real triggers, proxy calls,
+# and end actions, then an adapter-only change that must leave the controller alone.
+# The images build here from main's layer caches (image.yml's and runtime-image.yml's),
+# which this workflow only reads, and are loaded into kind, never pushed.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - engine/**
+      - runtime/**
+      - adapterkit/**
+      - adapters/**
+      - .dockerignore
+      - scripts/kind-e2e.sh
+      - .github/workflows/e2e.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.2"
+          cache-dependency-path: |
+            adapterkit/go.sum
+            adapters/*/go.sum
+            engine/go.sum
+            engine/deploy/configure/go.sum
+      # kind and kubectl only; the script makes its own cluster.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: Build the engine image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: engine/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: localhost/jingles:${{ github.sha }}
+          cache-from: type=gha
+      - name: Build the runtime image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: runtime/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: localhost/jingles-adapter-runtime:${{ github.sha }}
+          cache-from: type=gha,scope=runtime
+      - name: Deploy on kind and run the checks
+        env:
+          SKIP_BUILD: "1"
+          ENGINE_IMAGE: localhost/jingles:${{ github.sha }}
+          RUNTIME_IMAGE: localhost/jingles-adapter-runtime:${{ github.sha }}
+        run: scripts/kind-e2e.sh run

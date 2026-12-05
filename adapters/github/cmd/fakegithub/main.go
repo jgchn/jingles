@@ -1,9 +1,9 @@
 // Command fakegithub serves the fake GitHub (githubtest) for the end-to-end
 // job: GitHub's API over one repo at /, its git remote at /git, GET
 // /_fake/calls listing the calls it answered, and POST /_fake/seed opening
-// more PRs and issues (a githubtest.Seed as JSON; it answers their numbers). The GitHub adapter reaches
-// it with wire.EnvAPIURL set to this server's URL and wire.EnvGitURL to it
-// with /git.
+// more PRs and issues (a githubtest.Seed as JSON, reviews of mine included; it
+// answers their numbers). The GitHub adapter reaches it with wire.EnvAPIURL
+// set to this server's URL and wire.EnvGitURL to it with /git.
 package main
 
 import (

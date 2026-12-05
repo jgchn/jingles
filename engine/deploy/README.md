@@ -7,6 +7,8 @@ Every value specific to one install, secrets included, goes in one file, `engine
 | `../Dockerfile` | One image for the controller, run pods, their LLM sidecar, and sandbox, deps, and verify Jobs |
 | `../../runtime/Dockerfile` | The adapter runtime image: Go and the supervisor that builds and runs a connection's adapter from its ConfigMap; no adapter code |
 | `../../.github/workflows/image.yml` | Builds and checks the image on every push to `main`, then pushes `ghcr.io/jgchn/jingles:<sha>` and `:main` |
+| `../../.github/workflows/runtime-image.yml` | The same for `runtime/Dockerfile`: `ghcr.io/jgchn/jingles-adapter-runtime:<sha>` and `:main` |
+| `kind/` | The kind end-to-end deploy (`scripts/kind-e2e.sh`, run by `e2e.yml`): its `jingles.env`, the mock connections, a hostPath volume as the RWX PVC, and a script agent |
 | `image/requirements-repos.txt` | Hash-pinned Python test deps of the reviewed repos, for the sandbox |
 | `jingles.env.example` | Every deploy value with its meaning; copy to `jingles.env` (gitignored) |
 | `settings.yaml` | The settings half of `config.yaml`, with nothing per install in it |
@@ -39,7 +41,9 @@ Agent pods hold no GitHub token and have no route to GitHub: they reach GitHub t
 
 `.github/workflows/image.yml` builds `engine/Dockerfile` for `linux/amd64` on every push to `main`, runs `scripts/engine-image-check.sh` in it as the cluster runs pods, and pushes `ghcr.io/jgchn/jingles:<full commit sha>` and `:main`. Pin a sha tag in `IMAGE`, so a later push can't change what the cluster runs. The package must be public, since the cluster pulls without credentials: after the first workflow run, open the package settings on GitHub (your profile, **Packages**, `jingles`, **Package settings**) and confirm **Change visibility** shows **Public**. To build by hand: `podman build --platform linux/amd64 -t "$IMAGE" -f engine/Dockerfile .` from the repo root (`make engine-image` builds for the local platform).
 
-`RUNTIME_IMAGE` is the adapter runtime, built the same way from `runtime/Dockerfile` (`make runtime-image`; `make runtime-image-check` checks it as the cluster runs adapter pods, the GitHub mirror's memory included). Pin it to a sha tag or digest too. It holds no adapter code, so it changes only with Go or the supervisor.
+`RUNTIME_IMAGE` is the adapter runtime, built the same way from `runtime/Dockerfile` (`make runtime-image`; `make runtime-image-check` checks it as the cluster runs adapter pods, the GitHub mirror's memory included). `.github/workflows/runtime-image.yml` builds, checks, and pushes it as `image.yml` does the engine's, to `ghcr.io/jgchn/jingles-adapter-runtime:<sha>` (make that package public too). Pin it to a sha tag or digest too. It holds no adapter code, so it changes only with Go or the supervisor.
+
+`e2e.yml` deploys both on kind, with every adapter wired to its mock connection, on each change to the code they hold (`scripts/kind-e2e.sh`, which also runs locally with kind and docker or podman; the top README.md says how).
 
 ## 2. Tokens
 

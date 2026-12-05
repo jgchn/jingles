@@ -34,6 +34,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `adapters/github/client`, `engine/internal/store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
 | `engine/adaptertests/` | The tests that run the engine with the real adapters, each over the RPC (a Go module of its own) |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`, which also packs each adapter's source and renders its pods), settings, verify Jobs, `transcript.sh <run-id>` |
+| `engine/deploy/kind/` | The kind end-to-end deploy `scripts/kind-e2e.sh` applies: its `jingles.env`, the mock connections, and a script agent that needs no LLM |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |
 | `runtime/` | The adapter runtime: the supervisor that builds and runs a connection's adapter from its ConfigMap, and its image (`make runtime-image`) |
 | `config/agents/` | The agent files, the script agents' code (`assigner.py`, `ci_approver.py`, `handoff.py`), `CLAUDE.md`, `cluster-prompt.md` |
@@ -54,8 +55,13 @@ make test-agents   # the script agents' tests, in a .venv with pytest (make venv
 make lint          # ruff check and ruff format --check over the script agents and their tests
 make fmt           # auto-fix lint and formatting
 make test          # go-test and test-agents
+make adapter-test ADAPTER=github   # one adapter: its unit tests and the conformance suite against its mock connection
 ```
 
 The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/adaptertests/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/adaptertests/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
 
 The controller only runs in-cluster; `make engine-deploy-config` renders the manifests to deploy it, and `make engine-image-check` builds the image and checks it as the cluster runs pods, as described in [engine/deploy/README.md](engine/deploy/README.md).
+
+`scripts/kind-e2e.sh` deploys everything in a kind cluster, with each adapter wired to its mock connection (`fakegithub`, `fakeslack`), runs a script agent through a real trigger, api-proxy, a ping, and an end action, then checks that an adapter-only change leaves the controller alone. It needs kind, kubectl, Go, Python, and docker (or `DOCKER=podman`), and network for the adapters' module downloads; `scripts/kind-e2e.sh render` only renders its overlay (`engine/deploy/kind/`). `KEEP=1` keeps the cluster.
+
+CI runs only what a change can affect: `ci.yml` runs the Python checks always, every Go module on a change to `engine/`, `runtime/`, or `adapterkit/`, and `make adapter-test` for each adapter changed under `adapters/` (all of them on an `adapterkit/` change); `image.yml` builds the engine image on a change to its inputs in `engine/` or `adapterkit/`, `runtime-image.yml` the runtime image on `runtime/` or `adapterkit/`, and `e2e.yml` runs the kind job on a change to any of `engine/`, `runtime/`, `adapterkit/`, or `adapters/`. Main always builds both images, retagging an unchanged one.

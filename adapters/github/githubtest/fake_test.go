@@ -19,7 +19,8 @@ func TestApply(t *testing.T) {
 	bare := InitRepo(remotes, "o/r")
 	f := New(Options{Repo: "o/r", Owner: "me", Remotes: remotes})
 	got, err := f.Apply(Seed{
-		PRs:    []SeedPR{{Author: "alice", Title: "Fix", Branch: "fix", Requested: []string{"me"}}},
+		PRs: []SeedPR{{Author: "alice", Title: "Fix", Branch: "fix", Requested: []string{"me"},
+			Reviews: []SeedReview{{State: "APPROVED", Commit: "0123", Body: "Old."}, {State: "COMMENTED", Body: "Now."}}}},
 		Issues: []SeedIssue{{Author: "bob", Title: "Crash", Assignees: []string{"me"}}},
 	})
 	if err != nil || !slices.Equal(got, []int{1, 2}) {
@@ -30,6 +31,9 @@ func TestApply(t *testing.T) {
 	}
 	if s := f.Subject(1); !slices.Equal(s.Requested, []string{"me"}) {
 		t.Errorf("PR 1 = %+v", s)
+	}
+	if rv := f.Reviews(1); len(rv) != 2 || rv[0]["commit_id"] != "0123" || rv[1]["commit_id"] != f.Head(1) || rv[1]["state"] != "COMMENTED" {
+		t.Errorf("PR 1's reviews = %v", rv)
 	}
 	if s := f.Subject(2); s.PR || !slices.Equal(s.Assignees, []string{"me"}) {
 		t.Errorf("issue 2 = %+v", s)
