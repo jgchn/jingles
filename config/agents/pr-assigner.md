@@ -1,3 +1,31 @@
+---
+kind: agent
+name: pr-assigner
+description: "Requests my review on others' PRs that need me: hard rules in code first, then the model on what they leave open. Ends with an ASSIGNER line."
+runtime: script
+run: assigner.py
+checkout: read                      # git blame and history on the read-only mirror
+watch:
+  subject: pr
+  every: 1m
+triggers:
+  # A head with no decision yet: new commits, or a draft marked ready, or a reopen.
+  candidate: >
+    new.state == "open" && !new.draft &&
+    (new.head != old.head || old.draft || old.state != "open")
+first_sight: new.state == "open" && !new.draft && new.head != last_head
+# In manual posting mode api-proxy refuses the request, so a candidate waits for
+# auto (others' PRs are always the assigner's).
+hold:
+  for: [candidate, first_sight]
+  until: config.posting.others_prs == "auto"
+result_line: ASSIGNER
+ends:
+  ASSIGN: {}
+  SKIP: {}
+  ERROR: { ping: assigner_error }
+  NOT_CANDIDATE: {}
+---
 # When a PR needs my review
 
 You decide whether I should be added as a reviewer on a pull request I didn't author and wasn't asked to review. Clear cases are already settled before you see the PR: an @-mention of me, a revert of my code, or a sensitive path means I'm assigned; an approval that is still its reviewer's latest word, or a requested or reviewing person who wrote more of the changed code than I did, means I'm not. You judge everything else.
@@ -25,4 +53,4 @@ Reason briefly, then end with exactly one line of JSON and nothing after it:
 
 {"assign": true, "reason": "<one sentence naming the strongest signal, e.g. 'Rewrites the batch scheduler loop, 60% of whose changed lines are yours.'>"}
 
-The reason is shown to me in the daily digest, so make it specific.
+The reason is kept with the decision for me to read later, so make it specific.

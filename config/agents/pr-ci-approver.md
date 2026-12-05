@@ -1,3 +1,41 @@
+---
+kind: agent
+name: pr-ci-approver
+description: "Lets outside contributors' held CI run: hard rules in code first, then the model on what they leave open. Ends with a CI_APPROVER line."
+runtime: script
+run: ci_approver.py
+checkout: read                      # the head's diff and files on the read-only mirror
+watch:
+  subject: pr
+  every: 1m
+triggers:
+  # A head whose pull_request runs wait for a maintainer, newly or after a push.
+  held: >
+    new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
+    (old.ci.state != "awaiting_approval" || new.head != old.head || old.draft || old.state != "open")
+  # My decision on this head was left to me, and its runs left the hold: I approved
+  # them on GitHub, which the script records for the author's later PRs. last_end is
+  # "" on a head jingles-import seeded from Python's decision, which had no run here.
+  released: >
+    old.ci.state == "awaiting_approval" && new.ci.state != "awaiting_approval" &&
+    new.head == old.head && new.head == last_head &&
+    last_end in ["LOOKS_SAFE", "NEEDS_LOOK", "APPROVE_FAILED", ""]
+first_sight: >
+  new.ci.state == "awaiting_approval" && new.state == "open" && !new.draft &&
+  new.head != last_head
+# In auto mode an approval is a write, which api-proxy refuses in manual posting mode,
+# so a held head waits for auto. Suggest mode writes nothing and never waits.
+hold:
+  for: [held, first_sight]
+  until: config.ci_approver.mode != "auto" || config.posting.others_prs == "auto"
+result_line: CI_APPROVER
+ends:
+  APPROVED: {}
+  LOOKS_SAFE: { ping: ci_looks_safe }
+  NEEDS_LOOK: { ping: ci_needs_look }
+  APPROVE_FAILED: { ping: ci_approve_failed }
+  NOT_CANDIDATE: {}
+---
 # When a PR's CI can run
 
 GitHub holds the CI of outside contributors' pull requests until a maintainer approves it. You decide whether this PR's code is safe to run in CI. This is not a review of the PR: a bad idea, a bug, or messy code is fine to run. The only question is whether the code, if its author were hostile, could do something on the CI runners beyond building and testing itself.
@@ -32,4 +70,4 @@ Reason briefly, then end with exactly one line of JSON and nothing after it:
 
 {"approve": true, "reason": "<one sentence on why it's safe or what needs a look>", "concerns": ["<path:line: what it does>", ...]}
 
-`concerns` lists the specific places the owner should look; leave it empty when you approve. The reason and concerns go to the owner in Slack, so make them specific.
+`concerns` lists the specific places the owner should look; leave it empty when you approve. The reason and concerns go to the owner in a ping, so make them specific.

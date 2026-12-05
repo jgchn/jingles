@@ -1,0 +1,100 @@
+# NetworkPolicies for jingles pods. Policies are additive: any other policy in the
+# namespace that selects these pods and allows traffic widens them, so check
+# `oc get networkpolicy` (../README.md, "Review").
+# DNS rules name OpenShift's DNS namespace (its pods listen on 5353; the Service maps
+# 53 to it).
+#
+# Sandbox pods (sandbox, copy, and verify Jobs): no ingress, no egress at all, not even
+# DNS. They run untrusted PR code.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-sandbox-deny-all
+spec:
+  podSelector:
+    matchLabels:
+      jingles.io/role: sandbox
+  policyTypes: ["Ingress", "Egress"]
+---
+# Agent pods, claude and script runs alike: no ingress; egress only to DNS, the
+# controller (sandbox API and api-proxy), and, from the LLM sidecar, the LiteLLM proxy,
+# whose rule the overlay appends. No GitHub: api-proxy reads and writes for them, so no
+# token and no route to GitHub is in the pod. No package registries: deps Jobs fetch.
+# DNS stays open, so a prompt-injected agent could leak data in DNS queries; an accepted
+# risk unless the cluster has an egress proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-agent-egress
+spec:
+  podSelector:
+    matchLabels:
+      jingles.io/role: agent
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 5353 }
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jingles
+              jingles.io/role: controller
+      ports:
+        - { protocol: TCP, port: 8081 }  # sandbox-run
+        - { protocol: TCP, port: 8082 }  # api-proxy
+---
+# Deps Jobs (one per run, before its first sandbox): `go mod download` and
+# `npm ci --ignore-scripts` into the run's cache. They hold no secrets and run no PR
+# code. Egress only to DNS and, by the rule the overlay appends, HTTPS on the registry
+# ranges.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-deps-egress
+spec:
+  podSelector:
+    matchLabels:
+      jingles.io/role: deps
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - { protocol: UDP, port: 5353 }
+        - { protocol: TCP, port: 5353 }
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# Controller: the sandbox API and api-proxy, from agent pods only. The kubelet probes on
+# 8080 come from the pod's own node, which OVN-Kubernetes and OpenShift SDN always
+# admit, so they need no rule; on a CNI that applies policies to node traffic, allow the
+# node CIDR to 8080. Egress is not restricted: the controller talks to GitHub, Slack,
+# LiteLLM, and the API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jingles-controller-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: jingles
+      jingles.io/role: controller
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jingles
+              jingles.io/role: agent
+      ports:
+        - { protocol: TCP, port: 8081 }
+        - { protocol: TCP, port: 8082 }

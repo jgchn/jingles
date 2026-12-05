@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import REPO_ROOT
+from conftest import PYTHON_AGENTS
 from jingles.config import Config
 from jingles.jobs import claude_config
 from jingles.jobs.claude_config import ClaudeConfigSync, ConfigError, current_sha, validate
@@ -40,7 +40,7 @@ def src(tmp_path: Path) -> Path:
     """A local repo holding a copy of this repo's config/agents/."""
     repo = tmp_path / "src"
     _git(tmp_path, "init", "-q", "-b", "main", str(repo))
-    shutil.copytree(REPO_ROOT / AGENTS, repo / AGENTS)
+    shutil.copytree(PYTHON_AGENTS, repo / AGENTS)
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "init")
     return repo
@@ -152,11 +152,11 @@ def test_tool_outside_the_allowlist_is_rejected(cfg: Config, src: Path, alerts_s
 
 
 def test_validate_accepts_the_repo_config_and_tool_lists() -> None:
-    validate(REPO_ROOT / AGENTS)
+    validate(PYTHON_AGENTS)
 
 
 def test_validate_rejects_web_tools(tmp_path: Path) -> None:
-    shutil.copytree(REPO_ROOT / AGENTS, tmp_path / "v")
+    shutil.copytree(PYTHON_AGENTS, tmp_path / "v")
     path = tmp_path / "v" / "pr-fixer.md"
     path.write_text(path.read_text().replace("tools: Bash, Read,", "tools: WebFetch, Bash, Read,"))
     with pytest.raises(ConfigError, match="WebFetch"):
@@ -165,7 +165,7 @@ def test_validate_rejects_web_tools(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("key", ["hooks", "mcpServers", "permissionMode", "color"])
 def test_validate_rejects_frontmatter_outside_the_allowlist(tmp_path: Path, key: str) -> None:
-    shutil.copytree(REPO_ROOT / AGENTS, tmp_path / "v")
+    shutil.copytree(PYTHON_AGENTS, tmp_path / "v")
     path = tmp_path / "v" / "pr-reviewer.md"
     path.write_text(path.read_text().replace("model: inherit\n", f"model: inherit\n{key}: x\n"))
     with pytest.raises(ConfigError, match=f"frontmatter keys not allowed: {key}"):
@@ -177,7 +177,7 @@ def test_validate_rejects_frontmatter_outside_the_allowlist(tmp_path: Path, key:
 )
 @pytest.mark.parametrize("line", ["@/dev/shm/jingles-x/run", "  @~/.ssh/id_rsa", "@./notes.md"])
 def test_validate_rejects_import_lines(tmp_path: Path, name: str, line: str) -> None:
-    shutil.copytree(REPO_ROOT / AGENTS, tmp_path / "v")
+    shutil.copytree(PYTHON_AGENTS, tmp_path / "v")
     path = tmp_path / "v" / name
     path.write_text(f"{path.read_text()}\n{line}\n")
     with pytest.raises(ConfigError, match=f"{name}:[0-9]+: @ imports are not allowed"):
@@ -185,7 +185,7 @@ def test_validate_rejects_import_lines(tmp_path: Path, name: str, line: str) -> 
 
 
 def test_validate_allows_an_at_sign_inside_a_line(tmp_path: Path) -> None:
-    shutil.copytree(REPO_ROOT / AGENTS, tmp_path / "v")
+    shutil.copytree(PYTHON_AGENTS, tmp_path / "v")
     path = tmp_path / "v" / "CLAUDE.md"
     path.write_text(f"{path.read_text()}\nMention me as jgchn@ or email a@b.c.\n")
     validate(tmp_path / "v")

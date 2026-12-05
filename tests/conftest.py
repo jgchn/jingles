@@ -36,6 +36,9 @@ from jingles.types import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# The agent files as the Python controller validates them. config/agents/ now holds the
+# Go engine's versions, whose frontmatter the Python validator rejects by design.
+PYTHON_AGENTS = REPO_ROOT / "tests" / "fixtures" / "python-agents"
 NOW = datetime(2026, 12, 2, 13, 0, tzinfo=UTC)
 OWNER = "jgchn"
 REPO = "inference-sim/inference-sim"
@@ -60,9 +63,9 @@ CONFIG_SHA = "c0f1" * 10
 
 
 def install_agent_config(cfg: Config, sha: str = CONFIG_SHA) -> Path:
-    """Activate this repo's config/agents/ as agent config version sha, as a sync would."""
+    """Activate the Python-era agent files as agent config version sha, as a sync would."""
     root = cfg.cluster.claude_config_dir
-    shutil.copytree(REPO_ROOT / "config" / "agents", root / sha)
+    shutil.copytree(PYTHON_AGENTS, root / sha)
     (root / "current").unlink(missing_ok=True)
     (root / "current").symlink_to(sha)
     return root / sha

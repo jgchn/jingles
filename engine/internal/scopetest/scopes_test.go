@@ -1,0 +1,745 @@
+package scopetest
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/policy"
+)
+
+const (
+	r       = "/repos/" + repo
+	prPath  = r + "/pulls/42"
+	isPath  = r + "/issues/7"
+	resolve = `mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }`
+)
+
+// threadComment is a GraphQL review comment; a Jingles one sits in a marked review.
+func threadComment(id int, login, body string, jingles bool) map[string]any {
+	review := "LGTM"
+	if jingles {
+		review = marked("Review", "pr-reviewer")
+	}
+	return map[string]any{"databaseId": id, "author": map[string]any{"login": login}, "body": body,
+		"pullRequestReview": map[string]any{"body": review}}
+}
+
+func page(nodes ...any) map[string]any {
+	if nodes == nil {
+		nodes = []any{}
+	}
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+}
+
+func TestScopeOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		jingles bool
+		moved   bool
+		refused string
+	}{
+		{"a Jingles thread", true, false, ""},
+		{"a person's thread", false, false, "scope own does not allow"},
+		{"the head moved", true, true, "scope own does not allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.node("T_1", "PullRequestReviewThread", prNum)
+			h.gh.onGraphQL("comments(first:1)", map[string]any{"node": map[string]any{
+				"comments": page(threadComment(1, owner, "**Blocking** x", tc.jingles))}})
+			h.gh.onGraphQL("resolveReviewThread", map[string]any{"resolveReviewThread": map[string]any{"thread": map[string]any{"isResolved": true}}})
+			token, _ := h.run("pr-reviewer")
+			if tc.moved {
+				h.pr("alice").HeadSHA = head2
+			}
+			res := h.gql(token, resolve, map[string]any{"id": "T_1"})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeReactable(t *testing.T) {
+	// Thread 1 is Jingles': alice (the PR author) replied in it with comment 3.
+	thread := map[string]any{"comments": page(threadComment(1, owner, "**Should fix** y", true), threadComment(3, "alice", "Fixed", false))}
+	comment := func(id int, login, typ, body string) map[string]any {
+		return map[string]any{"id": id, "user": map[string]any{"login": login, "type": typ}, "body": body,
+			"pull_request_url": "https://api.github.com/repos/" + repo + "/pulls/42",
+			"issue_url":        "https://api.github.com/repos/" + repo + "/issues/42"}
+	}
+	for _, tc := range []struct {
+		name, route string
+		comment     map[string]any
+		content     string
+		refused     string
+	}{
+		{"the author's reply in a Jingles thread", "pulls", comment(3, "alice", "User", "Fixed"), "+1", ""},
+		{"another reviewer's comment", "issues", comment(4, "bob", "User", "Agree"), "+1", ""},
+		{"eyes", "issues", comment(4, "bob", "User", "PTAL"), "eyes", ""},
+		{"the author's comment elsewhere", "issues", comment(5, "alice", "User", "Thoughts?"), "+1", "scope reactable"},
+		{"a thumbs-down", "issues", comment(4, "bob", "User", "Agree"), "-1", "scope reactable"},
+		{"a bot", "issues", comment(6, "ci-bot[bot]", "Bot", "Coverage"), "+1", "scope reactable"},
+		{"my own comment", "issues", comment(7, owner, "User", "Note"), "+1", "scope reactable"},
+		{"Jingles' comment", "pulls", comment(1, owner, "User", marked("x", "pr-reviewer")), "+1", "scope reactable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			id := tc.comment["id"].(int)
+			path := r + "/" + tc.route + "/comments/" + strconv.Itoa(id)
+			h.gh.on("GET "+path, tc.comment)
+			h.gh.on("POST "+path+"/reactions", map[string]any{"id": 1, "content": tc.content})
+			h.gh.onGraphQL("reviewThreads(first:100){ pageInfo", map[string]any{"node": map[string]any{"reviewThreads": page(thread)}})
+			token, _ := h.run("pr-reviewer")
+			res := h.do(token, "POST", path+"/reactions", map[string]any{"content": tc.content})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeWhenGreen(t *testing.T) {
+	thread := func(resolved bool, body string) map[string]any {
+		return map[string]any{"isResolved": resolved, "comments": page(threadComment(1, owner, body, true))}
+	}
+	for _, tc := range []struct {
+		name      string
+		author    string
+		ci        string
+		mergeable string
+		threads   []any
+		approved  []any
+		edit      func(string) string
+		refused   string
+	}{
+		{name: "green and clean"},
+		{name: "no checks", ci: core.CINone},
+		{name: "an open nit", threads: []any{thread(false, "**Nit (optional)** z"), thread(true, "**Blocking** x")}},
+		{name: "an open finding", threads: []any{thread(false, "**Should fix** y")}, refused: "scope when-green"},
+		{name: "runs awaiting approval", ci: core.CIAwaitingApproval, refused: "scope when-green"},
+		{name: "red CI", ci: core.CIFailure, refused: "scope when-green"},
+		{name: "a conflict", mergeable: "CONFLICTING", refused: "scope when-green"},
+		{name: "my own PR", author: owner, refused: "scope when-green"},
+		{name: "already approved", approved: []any{map[string]any{"author": map[string]any{"login": owner},
+			"body": marked("Ready", "pr-reviewer"), "commit": map[string]any{"oid": head}}}, refused: "scope when-green"},
+		{name: "approvals off", edit: func(s string) string { return strings.Replace(s, "approve: true", "approve: false", 1) }, refused: "scope when-green"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits []func(string) string
+			if tc.edit != nil {
+				edits = append(edits, tc.edit)
+			}
+			h := newHarness(t, edits...)
+			author := or(tc.author, "alice")
+			h.pr(author)
+			if tc.ci != "" {
+				h.snaps.ci = core.CI{State: tc.ci}
+			}
+			h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+				"headRefOid": head, "mergeable": or(tc.mergeable, "MERGEABLE"), "author": map[string]any{"login": author},
+				"reviewThreads": page(tc.threads...), "reviews": page(tc.approved...)}})
+			token, _ := h.run("pr-reviewer")
+			res := h.do(token, "POST", prPath+"/reviews", map[string]any{"event": "APPROVE", "commit_id": head, "body": "Ready."})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+				if len(h.reviews.got) != 1 {
+					t.Errorf("review delivery got %d reviews, want 1", len(h.reviews.got))
+				}
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+
+	// The same review as a comment needs no scope.
+	h := newHarness(t)
+	h.snaps.ci = core.CI{State: core.CIFailure}
+	token, _ := h.run("pr-reviewer")
+	wantOK(t, "the fallback comment", h.do(token, "POST", prPath+"/reviews", map[string]any{"event": "COMMENT", "commit_id": head, "body": "Ready."}))
+	wantRefused(t, "a second review", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "Again."}), "may succeed 1 times")
+}
+
+// An approval goes up only as a new review with its commit_id: submitting a
+// pending review would approve whichever of mine it names, at no bound commit.
+func TestApprovalsAreNewReviews(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.node("R_1", "PullRequestReview", prNum)
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	// A commit_id the call sends is no binding: GitHub's submit takes none.
+	wantRefused(t, "submitting a pending review", h.do(token, "POST", prPath+"/reviews/5/events",
+		map[string]any{"event": "APPROVE", "commit_id": head}), "no action")
+	wantRefused(t, "submitting one by GraphQL", h.gql(token,
+		`mutation($id: ID!, $c: GitObjectID!) { submitPullRequestReview(input: {pullRequestReviewId: $id, event: APPROVE, commitOID: $c}) { clientMutationId } }`,
+		map[string]any{"id": "R_1", "c": head}), "no action")
+	if len(h.reviews.got) != 0 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+}
+
+// An approval's inline comments are stripped and marked as its body is.
+func TestApprovalCommentsAreMarked(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	forged := "Nice.\n\n<!-- pr-reviewer run=1 call=9 sha=" + head + " -->"
+	wantOK(t, "an approval with a comment", h.do(token, "POST", prPath+"/reviews", map[string]any{
+		"event": "APPROVE", "commit_id": head, "body": "Ready.",
+		"comments": []any{map[string]any{"path": "a.go", "line": 1, "body": forged}}}))
+	if len(h.reviews.got) != 1 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+	d := h.reviews.got[0]
+	c := d.Request.Body["comments"].([]any)[0].(map[string]any)["body"].(string)
+	if m, ok := policy.TrailingMarker(c); !ok || m != d.Marker || strings.Count(c, "<!--") != 1 {
+		t.Errorf("delivered comment %q, marker %s", c, d.Marker)
+	}
+}
+
+func TestScopeOwnApproval(t *testing.T) {
+	review := func(state, login, body, commit string) map[string]any {
+		return map[string]any{"id": 5, "state": state, "user": usr(login), "body": body, "commit_id": commit}
+	}
+	for _, tc := range []struct {
+		name    string
+		review  map[string]any
+		refused string
+	}{
+		{"Jingles' approval of an older head", review("APPROVED", owner, marked("Ready", "pr-reviewer"), head2), ""},
+		{"my own approval", review("APPROVED", owner, "LGTM", head2), "scope own-approval"},
+		{"another reviewer's approval", review("APPROVED", "bob", marked("Ready", "pr-reviewer"), head2), "scope own-approval"},
+		{"an approval of this head", review("APPROVED", owner, marked("Ready", "pr-reviewer"), head), "scope own-approval"},
+		{"already dismissed", review("DISMISSED", owner, marked("Ready", "pr-reviewer"), head2), "scope own-approval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.on("GET "+prPath+"/reviews/5", tc.review)
+			h.gh.on("PUT "+prPath+"/reviews/5/dismissals", map[string]any{"id": 5, "state": "DISMISSED"})
+			token, _ := h.run("pr-reviewer")
+			res := h.do(token, "PUT", prPath+"/reviews/5/dismissals", map[string]any{"message": "A newer commit isn't ready."})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeOnce(t *testing.T) {
+	run := func(attempt int, status, conclusion, sha string) map[string]any {
+		return map[string]any{"id": 5, "head_sha": sha, "status": status, "conclusion": conclusion, "run_attempt": attempt}
+	}
+	for _, tc := range []struct {
+		name    string
+		wr      map[string]any
+		pushed  bool
+		edit    func(string) string
+		refused string
+	}{
+		{name: "a failed first attempt", wr: run(1, "completed", "failure", head)},
+		{name: "a timeout", wr: run(1, "completed", "timed_out", head)},
+		{name: "re-run once already", wr: run(2, "completed", "failure", head), refused: "scope once"},
+		{name: "still running", wr: run(1, "in_progress", "", head), refused: "scope once"},
+		{name: "it passed", wr: run(1, "completed", "success", head), refused: "scope once"},
+		{name: "after a push", wr: run(1, "completed", "failure", head), pushed: true, refused: "scope once"},
+		{name: "re-runs off", wr: run(1, "completed", "failure", head), refused: "scope once",
+			edit: func(s string) string { return s + "fixer: { rerun_flaky_once: false }\n" }},
+		{name: "another head", wr: run(1, "completed", "failure", head2), refused: "not this run's head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits []func(string) string
+			if tc.edit != nil {
+				edits = append(edits, tc.edit)
+			}
+			h := newHarness(t, edits...)
+			h.pr(owner)
+			h.gh.on("GET "+r+"/actions/runs/5", tc.wr)
+			h.gh.on("POST "+r+"/actions/runs/5/rerun-failed-jobs", map[string]any{})
+			token, rn := h.run("pr-fixer")
+			if tc.pushed {
+				if err := h.st.MarkRunPushed(context.Background(), rn.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := h.do(token, "POST", r+"/actions/runs/5/rerun-failed-jobs", nil)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+// The script agents' reads, as assigner.py and ci_approver.py make them: the
+// discussion query on a watched repo, a search with repo:, and the repo-less user
+// reads, which need target: repo in their grant entries.
+func TestScriptAgentsReads(t *testing.T) {
+	const discussion = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename
+    ... on Issue { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } }
+    ... on PullRequest { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } } } } }`
+	h := newHarness(t)
+	h.pr("alice").RequestedEver = false
+	h.gh.onGraphQL("issueOrPullRequest", map[string]any{"repository": map[string]any{"issueOrPullRequest": map[string]any{"__typename": "Issue"}}})
+	h.gh.on("GET /search/issues", map[string]any{"items": []any{}})
+	h.gh.on("GET /user/teams", []any{})
+	h.gh.on("GET /users/alice", map[string]any{"login": "alice"})
+	token, _ := h.run("pr-assigner")
+	owner, name, _ := strings.Cut(repo, "/")
+	wantOK(t, "the discussion query", h.gql(token, discussion, map[string]any{"owner": owner, "name": name, "number": 7}))
+	wantOK(t, "the reviewed-by search", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("repo:"+repo+" is:pr reviewed-by:"+owner)+"&per_page=100", nil))
+	wantRefused(t, "a search of every repo", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("is:pr reviewed-by:"+owner), nil), "repo:")
+
+	for _, tc := range []struct{ agent, action, path string }{
+		{"pr-assigner", "user.teams.read", "/user/teams"},
+		{"pr-ci-approver", "user.read", "/users/alice"},
+	} {
+		h.snaps.snap.(*core.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
+		token, _ := h.run(tc.agent)
+		if e := h.cfg.Agents[tc.agent].ReadEntry(tc.action); e.Target != config.TargetRepo {
+			// Until assigner-ci-approver.yaml gives the entry target: repo, the
+			// read is refused, as a read naming no repo must be.
+			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
+			e.Target = config.TargetRepo
+		}
+		wantOK(t, tc.path, h.do(token, "GET", tc.path, nil))
+	}
+}
+
+// The fixer acts only on my PRs, and the reviewer only reviews.
+func TestGrantsBindAgents(t *testing.T) {
+	h := newHarness(t)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "the fixer on alice's PR", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "hi"}), "outside pr-fixer's grant")
+
+	h = newHarness(t)
+	h.pr(owner)
+	h.gh.on("POST "+r+"/issues/42/comments", map[string]any{"id": 9})
+	token, _ = h.run("pr-fixer")
+	wantOK(t, "the fixer's PR comment", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "Done."}))
+	wantRefused(t, "a second PR comment", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "Again."}), "may succeed 1 times")
+	wantRefused(t, "the fixer reviewing", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "b"}), "not granted")
+
+	h = newHarness(t)
+	token, _ = h.run("pr-reviewer")
+	wantRefused(t, "the reviewer commenting", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "not granted")
+	wantRefused(t, "the reviewer pushing", h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2}), "not granted")
+
+	h = newHarness(t)
+	h.issue("frank")
+	token, _ = h.run("issue-implementer")
+	wantRefused(t, "the implementer on an issue I'm not assigned", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "outside issue-implementer's grant")
+
+	h = newHarness(t)
+	h.issue("frank").Labels = []string{"wontfix"}
+	token, _ = h.run("issue-reviewer")
+	wantRefused(t, "the reviewer on a skipped label", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "outside issue-reviewer's grant")
+}
+
+// The issue agents read other issues and PRs of the repo by number, and public
+// repos outside the watched ones within their budget, as today's gh_get.py lets
+// them; the PR agents read neither.
+func TestIssueAgentsReadByNumberAndPublicRepos(t *testing.T) {
+	for _, agent := range []string{"issue-reviewer", "issue-implementer"} {
+		h := newHarness(t)
+		h.issue("frank", owner)
+		h.gh.on("GET "+r+"/issues/3", map[string]any{"number": 3, "user": map[string]any{"login": "erin"}, "state": "open"})
+		h.gh.on("GET "+r+"/pulls/4", map[string]any{"number": 4})
+		h.gh.on("GET /repos/vllm-project/vllm/issues/9", map[string]any{"number": 9})
+		token, _ := h.run(agent)
+		wantOK(t, agent+" reading another issue", h.do(token, "GET", r+"/issues/3", nil))
+		wantOK(t, agent+" reading a PR", h.do(token, "GET", r+"/pulls/4", nil))
+		vllm := "/repos/vllm-project/vllm/issues/9"
+		for i := 0; i < 30; i++ {
+			wantOK(t, agent+" reading vLLM", h.do(token, "GET", vllm, nil))
+		}
+		wantRefused(t, agent+" over its public reads", h.do(token, "GET", vllm, nil), "may succeed 30 times")
+	}
+	h := newHarness(t)
+	h.gh.on("GET "+r+"/pulls/4", map[string]any{"number": 4})
+	token, _ := h.run("pr-reviewer")
+	wantRefused(t, "the reviewer reading another PR", h.do(token, "GET", r+"/pulls/4", nil), "not this run's subject")
+	wantRefused(t, "the reviewer reading vLLM", h.do(token, "GET", "/repos/vllm-project/vllm/issues/9", nil), "not granted")
+}
+
+func TestScopeFewMentions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    map[string]any
+		refused string
+	}{
+		{"three mentions", map[string]any{"body": "@a, @b, and @c wrote this; mail x@y.z or see `@d`."}, ""},
+		{"four mentions", map[string]any{"body": "@a @b @c @d"}, "scope few-mentions"},
+		{"four on lines", map[string]any{"body": "cc\n@a\n@b\n@c\n@d"}, "scope few-mentions"},
+		{"another field", map[string]any{"body": "hi", "title": "x"}, "scope few-mentions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank")
+			h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+			token, _ := h.run("issue-reviewer")
+			res := h.do(token, "POST", isPath+"/comments", tc.body)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeStale(t *testing.T) {
+	reopen := map[string]any{"event": "reopened", "actor": usr("frank")}
+	for _, tc := range []struct {
+		name     string
+		comment  bool
+		timeline []any
+		body     map[string]any
+		refused  string
+	}{
+		{"closed with evidence", true, []any{reopen}, map[string]any{"state": "closed", "state_reason": "completed"}, ""},
+		{"not planned", true, nil, map[string]any{"state": "closed", "state_reason": "not_planned"}, ""},
+		{"no comment first", false, nil, map[string]any{"state": "closed", "state_reason": "completed"}, "scope stale"},
+		{"reopened twice", true, []any{reopen, reopen}, map[string]any{"state": "closed", "state_reason": "completed"}, "scope stale"},
+		{"Jingles' own reopen does not count", true, []any{reopen, map[string]any{"event": "reopened", "actor": usr(owner)}},
+			map[string]any{"state": "closed", "state_reason": "completed"}, ""},
+		{"no reason", true, nil, map[string]any{"state": "closed"}, "scope stale"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank")
+			h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+			h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			h.gh.on("PATCH "+isPath, map[string]any{"state": "closed"})
+			token, _ := h.run("issue-reviewer")
+			if tc.comment {
+				wantOK(t, "the comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Fixed by #12."}))
+			}
+			res := h.do(token, "PATCH", isPath, tc.body)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	// The comment must be this run's, not an earlier one's.
+	h := newHarness(t)
+	h.issue("frank")
+	h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+	h.gh.on("GET "+isPath+"/timeline", []any{})
+	token, _ := h.run("issue-reviewer")
+	wantOK(t, "an earlier run's comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Looking."}))
+	token, _ = h.run("issue-reviewer")
+	wantRefused(t, "a close after it", h.do(token, "PATCH", isPath, map[string]any{"state": "closed", "state_reason": "completed"}), "scope stale")
+}
+
+// issue_actions: Jingles reopens only an issue it closed that nobody reopened
+// since, and only after this run's comment.
+func TestScopeJinglesClosed(t *testing.T) {
+	reopenedLater := map[string]any{"event": "reopened", "actor": usr("frank"), "created_at": "2030-01-01T00:00:00Z"}
+	reopenedBefore := map[string]any{"event": "reopened", "actor": usr("frank"), "created_at": "2020-01-01T00:00:00Z"}
+	for _, tc := range []struct {
+		name            string
+		closedByJingles bool
+		comment         bool
+		timeline        []any
+		refused         string
+	}{
+		{"a close of mine, asked to reopen", true, true, []any{reopenedBefore}, ""},
+		{"no comment first", true, false, nil, "scope jingles-closed"},
+		{"someone else closed it", false, true, nil, "scope jingles-closed"},
+		{"people reopened it since", true, true, []any{reopenedLater}, "scope jingles-closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			is := h.issue("frank")
+			h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+			h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			h.gh.on("PATCH "+isPath, map[string]any{"state": "open"})
+			if tc.closedByJingles {
+				token, _ := h.run("issue-reviewer")
+				h.gh.on("GET "+isPath+"/timeline", []any{})
+				wantOK(t, "the close's comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Fixed by #12."}))
+				wantOK(t, "the close", h.do(token, "PATCH", isPath, map[string]any{"state": "closed", "state_reason": "completed"}))
+				h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			}
+			is.State = "closed"
+			token, _ := h.run("issue-reviewer")
+			if tc.comment {
+				wantOK(t, "the comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Reopened, thanks."}))
+			}
+			res := h.do(token, "PATCH", isPath, map[string]any{"state": "open"})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	// Never an open issue, and never the implementer.
+	h := newHarness(t)
+	h.issue("frank", owner)
+	token, _ := h.run("issue-implementer")
+	wantRefused(t, "the implementer reopening", h.do(token, "PATCH", isPath, map[string]any{"state": "open"}), "not granted")
+}
+
+func TestScopeUnowned(t *testing.T) {
+	linked := map[string]any{"event": "cross-referenced", "source": map[string]any{"type": "issue",
+		"issue": map[string]any{"number": 9, "state": "open", "pull_request": map[string]any{"url": "u"}}}}
+	closedPR := map[string]any{"event": "cross-referenced", "source": map[string]any{"type": "issue",
+		"issue": map[string]any{"number": 9, "state": "closed", "pull_request": map[string]any{"url": "u"}}}}
+	mention := map[string]any{"event": "cross-referenced", "source": map[string]any{"type": "issue",
+		"issue": map[string]any{"number": 8, "state": "open"}}}
+	for _, tc := range []struct {
+		name      string
+		assignees []any
+		timeline  []any
+		refused   string
+	}{
+		{"unowned", nil, []any{closedPR, mention, map[string]any{"event": "labeled"}}, ""},
+		{"already mine", []any{usr(owner)}, nil, ""},
+		{"someone else's", []any{usr("erin")}, nil, "scope unowned"},
+		{"an open PR", nil, []any{linked}, "scope unowned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank")
+			h.gh.on("GET "+isPath, map[string]any{"state": "open", "assignees": orList(tc.assignees)})
+			h.gh.on("GET "+isPath+"/timeline", orList(tc.timeline))
+			h.gh.on("POST "+isPath+"/assignees", map[string]any{"assignees": []any{usr(owner)}})
+			token, _ := h.run("issue-reviewer")
+			res := h.do(token, "POST", isPath+"/assignees", map[string]any{"assignees": []string{owner}})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeConsented(t *testing.T) {
+	reaction := func(login, content string) map[string]any {
+		return map[string]any{"user": usr(login), "content": content}
+	}
+	reply := func(id int, login, at string) map[string]any {
+		return map[string]any{"id": id, "user": usr(login), "body": "Sure!", "created_at": at}
+	}
+	after, before := "2026-12-04T16:00:00Z", "2026-12-04T14:00:00Z"
+	for _, tc := range []struct {
+		name      string
+		ask       string
+		reactions []any
+		replies   []any
+		refused   string
+	}{
+		{"a thumbs-up", "Could I assign this to you, @erin?", []any{reaction("erin", "+1")}, nil, ""},
+		{"a heart", "Could I assign this to you, @Erin?", []any{reaction("ERIN", "heart")}, nil, ""},
+		{"a yes reply", "Could I assign this to you, @erin?", nil, []any{reply(56, "erin", after)}, ""},
+		{"someone else's thumbs-up", "Could I assign this to you, @erin?", []any{reaction("gus", "+1")}, nil, "scope consented"},
+		{"a thumbs-down", "Could I assign this to you, @erin?", []any{reaction("erin", "-1")}, nil, "scope consented"},
+		{"someone else's reply", "Could I assign this to you, @erin?", nil, []any{reply(56, "gus", after)}, "scope consented"},
+		{"a reply from before the ask", "Could I assign this to you, @erin?", nil, []any{reply(56, "erin", before)}, "scope consented"},
+		{"never asked", "Could I assign this to you, @gus?", []any{reaction("erin", "+1")}, nil, "fetch reactions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank")
+			h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 55})
+			h.gh.on("GET "+r+"/issues/comments/55/reactions", orList(tc.reactions))
+			h.gh.on("GET "+isPath+"/comments", append(orList(tc.replies), map[string]any{"id": 55, "user": usr(owner), "body": tc.ask, "created_at": "2026-12-04T15:00:00Z"}))
+			h.gh.on("POST "+isPath+"/assignees", map[string]any{"assignees": []any{usr("erin")}})
+			token, _ := h.run("issue-reviewer")
+			wantOK(t, "the ask", h.do(token, "POST", isPath+"/comments", map[string]any{"body": tc.ask}))
+			token, _ = h.run("issue-reviewer")
+			res := h.do(token, "POST", isPath+"/assignees", map[string]any{"assignees": []string{"erin"}})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+func TestScopeIssueBranch(t *testing.T) {
+	for _, tc := range []struct{ branch, refused string }{
+		{"jingles/issue-7", ""},
+		{"jingles/issue-70", "scope issue-branch"},
+		{"main", "scope issue-branch"},
+	} {
+		h := newHarness(t)
+		h.issue("frank", owner)
+		token, _ := h.run("issue-implementer")
+		res := h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2, "create": true, "branch": tc.branch})
+		if tc.refused == "" {
+			wantOK(t, tc.branch, res)
+		} else {
+			wantRefused(t, tc.branch, res, tc.refused)
+		}
+	}
+	// It may not push to an existing PR's branch.
+	h := newHarness(t)
+	h.issue("frank", owner)
+	token, _ := h.run("issue-implementer")
+	wantRefused(t, "pr.push", h.do(token, http.MethodPost, core.ProxyPushPath, map[string]any{"commit": head2}), "not granted")
+}
+
+func TestScopeIssueDraft(t *testing.T) {
+	good := func() map[string]any {
+		return map[string]any{"title": "Fix the crash", "body": "Streams the workload.\n\nFixes #7",
+			"head": "jingles/issue-7", "base": "main", "draft": true}
+	}
+	for _, tc := range []struct {
+		name      string
+		edit      func(map[string]any)
+		assignees []any
+		state     string
+		refused   string
+	}{
+		{name: "a draft that fixes the issue"},
+		{name: "not a draft", edit: func(b map[string]any) { b["draft"] = false }, refused: "scope issue-draft"},
+		{name: "no draft flag", edit: func(b map[string]any) { delete(b, "draft") }, refused: "scope issue-draft"},
+		{name: "another branch", edit: func(b map[string]any) { b["head"] = "jingles/issue-8" }, refused: "scope issue-draft"},
+		{name: "another base", edit: func(b map[string]any) { b["base"] = "release" }, refused: "scope issue-draft"},
+		{name: "fixes another issue", edit: func(b map[string]any) { b["body"] = "Fixes #70" }, refused: "scope issue-draft"},
+		{name: "fixes nothing", edit: func(b map[string]any) { b["body"] = "Streams it." }, refused: "scope issue-draft"},
+		{name: "another field", edit: func(b map[string]any) { b["maintainer_can_modify"] = true }, refused: "scope issue-draft"},
+		{name: "unassigned since", assignees: []any{usr("erin")}, refused: "scope issue-draft"},
+		{name: "closed since", state: "closed", refused: "scope issue-draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank", owner)
+			assignees := tc.assignees
+			if assignees == nil {
+				assignees = []any{usr(owner)}
+			}
+			h.gh.on("GET "+isPath, map[string]any{"state": or(tc.state, "open"), "assignees": assignees})
+			h.gh.on("GET "+r, map[string]any{"default_branch": "main"})
+			h.gh.on("POST "+r+"/pulls", map[string]any{"id": 77, "html_url": "https://github.com/" + repo + "/pull/77"})
+			token, _ := h.run("issue-implementer")
+			body := good()
+			if tc.edit != nil {
+				tc.edit(body)
+			}
+			res := h.do(token, "POST", r+"/pulls", body)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
+// handoff.py: only the implementer's open draft of mine is marked ready, and only
+// people other than me and bots are requested on it.
+func TestScopeHandOff(t *testing.T) {
+	pull := func(edit func(map[string]any)) map[string]any {
+		p := map[string]any{"state": "open", "draft": true, "user": usr(owner),
+			"body": "Streams it.\n\nFixes #7\n\n<!-- issue-implementer run=3 call=2 -->",
+			"head": map[string]any{"ref": "jingles/issue-7", "repo": map[string]any{"full_name": repo}}}
+		if edit != nil {
+			edit(p)
+		}
+		return p
+	}
+	ready := `mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }`
+	for _, tc := range []struct {
+		name    string
+		edit    func(map[string]any)
+		refused string
+	}{
+		{name: "the implementer's draft"},
+		{name: "not a draft", edit: func(p map[string]any) { p["draft"] = false }, refused: "scope implementer-draft"},
+		{name: "not the implementer's", edit: func(p map[string]any) { p["body"] = "Mine." }, refused: "scope implementer-draft"},
+		{name: "another branch", edit: func(p map[string]any) { p["head"].(map[string]any)["ref"] = "fix" }, refused: "scope implementer-draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.pr(owner)
+			p.HeadRef, p.HeadRepo, p.Draft = "jingles/issue-7", repo, true
+			h.gh.node("PR_42", "PullRequest", prNum)
+			h.gh.on("GET "+prPath, pull(tc.edit))
+			h.gh.onGraphQL("markPullRequestReadyForReview", map[string]any{"markPullRequestReadyForReview": map[string]any{}})
+			token, _ := h.run("pr-handoff")
+			res := h.gql(token, ready, map[string]any{"id": "PR_42"})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	h := newHarness(t)
+	p := h.pr(owner)
+	p.HeadRef, p.HeadRepo = "jingles/issue-7", repo
+	h.gh.on("GET "+prPath, pull(func(p map[string]any) { p["draft"] = false }))
+	h.gh.on("POST "+prPath+"/requested_reviewers", map[string]any{"number": prNum})
+	token, _ := h.run("pr-handoff")
+	wantOK(t, "erin", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}))
+	for name, who := range map[string][]string{"me": {owner}, "a bot": {"dependabot[bot]"}, "two": {"erin", "gus"}} {
+		wantRefused(t, name, h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": who}), "scope handoff-reviewer")
+	}
+	// Someone else's PR is outside the grant.
+	h = newHarness(t)
+	h.pr("alice")
+	token, _ = h.run("pr-handoff")
+	wantRefused(t, "alice's PR", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}), "outside pr-handoff's grant")
+}
+
+// In manual mode only a review goes up on a PR: every other write is refused
+// first. Posting modes are about PRs, so the issue agents still act.
+func TestManualModeRefusesActs(t *testing.T) {
+	manual := func(s string) string {
+		return strings.Replace(s, "{ my_prs: auto, others_prs: auto }", "{ my_prs: manual, others_prs: manual }", 1)
+	}
+	h := newHarness(t, manual)
+	h.pr(owner)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "a PR comment in manual mode", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "manual posting mode")
+	if n := h.gh.writes(); n != 0 {
+		t.Errorf("%d writes reached GitHub", n)
+	}
+
+	h = newHarness(t, manual)
+	h.issue("frank")
+	h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 1})
+	token, _ = h.run("issue-reviewer")
+	wantOK(t, "an issue comment in manual mode", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}))
+}
+
+func or(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func orList(l []any) []any {
+	if l == nil {
+		return []any{}
+	}
+	return l
+}

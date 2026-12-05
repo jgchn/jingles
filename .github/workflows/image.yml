@@ -1,7 +1,9 @@
 name: Image
 
-# Build the image, run the tests inside it under cluster-like conditions
-# (scripts/image-check.sh), and push it to ghcr only if they pass, and only from main.
+# Build the Go engine's image (engine/Dockerfile), run its checks inside it under
+# cluster-like conditions (scripts/engine-image-check.sh), and push it to ghcr only if
+# they pass, and only from main. The Python controller's image is no longer built here:
+# its deploy pins an older sha until the cutover (engine/deploy/README.md).
 # Pull requests build and check without pushing. Branch pushes run only through their
 # pull request, so each PR commit is built once, not twice.
 
@@ -24,7 +26,7 @@ jobs:
       - name: Build for the check
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: .
+          context: engine
           platforms: linux/amd64
           load: true
           tags: jingles:check
@@ -34,7 +36,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Check the image as the cluster runs it
-        run: scripts/image-check.sh jingles:check
+        run: scripts/engine-image-check.sh jingles:check
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -45,7 +47,7 @@ jobs:
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: .
+          context: engine
           platforms: linux/amd64
           push: true
           cache-from: type=gha

@@ -13,3 +13,5 @@ config.yaml
 .env
 deploy/jingles.env
 deploy/generated/
+engine/deploy/jingles.env
+engine/deploy/generated/
