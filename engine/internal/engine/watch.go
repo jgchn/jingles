@@ -80,6 +80,7 @@ func (e *Engine) watchKind(ctx context.Context, cfg *config.Config, p pinned, ki
 			}
 			snap = e.keepMergeable(ctx, snap)
 			if err := e.d.Store.PutSubject(ctx, snap, e.now()); err != nil {
+				e.d.GitHub.Recheck(kind, key)
 				e.d.Log.Error("storing a snapshot", "subject", key, "err", err)
 				continue
 			}
@@ -113,6 +114,20 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 	if err != nil {
 		return nil, err
 	}
+	keys, err := e.alsoSnapshot(ctx, cfg, kind, repo, agents, listing)
+	if err != nil {
+		// The listings counted their changes as seen; look again next cycle.
+		for _, k := range keys {
+			e.d.GitHub.Recheck(kind, k)
+		}
+		return nil, err
+	}
+	return keys, nil
+}
+
+// alsoSnapshot adds to what the listing says changed the subjects toSnapshot
+// looks at without a change. On an error it returns what it gathered so far.
+func (e *Engine) alsoSnapshot(ctx context.Context, cfg *config.Config, kind core.SubjectKind, repo string, agents []*agentfile.Agent, listing *github.Listing) ([]core.SubjectKey, error) {
 	keys := slices.Clone(listing.Changed)
 	add := func(k core.SubjectKey) {
 		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
@@ -124,7 +139,7 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 	if d := closedWithin(agents); d > 0 {
 		closed, err := e.d.GitHub.ListClosed(ctx, kind, repo, e.now().Add(-d))
 		if err != nil {
-			return nil, err
+			return keys, err
 		}
 		for _, k := range closed.Changed {
 			if !slices.Contains(keys, k) {
@@ -135,7 +150,7 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 	for _, a := range agents {
 		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
 		if err != nil {
-			return nil, err
+			return keys, err
 		}
 		for _, k := range held {
 			add(k)
@@ -143,7 +158,7 @@ func (e *Engine) toSnapshot(ctx context.Context, cfg *config.Config, kind core.S
 	}
 	stored, err := e.d.Store.RepoSnapshots(ctx, repo, kind)
 	if err != nil {
-		return nil, err
+		return keys, err
 	}
 	for _, s := range stored {
 		if pr, ok := s.(*core.PR); ok {

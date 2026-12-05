@@ -335,18 +335,19 @@ var (
 // Fakes.
 
 type fakeGitHub struct {
-	mu       sync.Mutex
-	prs      map[int]*core.PR
-	issues   map[int]*core.Issue
-	version  map[int]int
-	listed   map[int]int
-	marked   map[int][]github.Posted
-	rest     []core.RESTRequest
-	restResp map[string]*core.Response // "METHOD path-without-query"
-	snapOpts []github.SnapshotOptions
-	snapErr  map[int]error
-	listErr  map[string]error // by repo
-	rechecks []core.SubjectKey
+	mu        sync.Mutex
+	prs       map[int]*core.PR
+	issues    map[int]*core.Issue
+	version   map[int]int
+	listed    map[int]int
+	marked    map[int][]github.Posted
+	rest      []core.RESTRequest
+	restResp  map[string]*core.Response // "METHOD path-without-query"
+	snapOpts  []github.SnapshotOptions
+	snapErr   map[int]error
+	listErr   map[string]error // by repo
+	closedErr error
+	rechecks  []core.SubjectKey
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -411,6 +412,9 @@ func (f *fakeGitHub) ListIssues(_ context.Context, r string) (*github.Listing, e
 // ListClosed lists nothing: the fake's open listings already report every change,
 // closed or not.
 func (f *fakeGitHub) ListClosed(context.Context, core.SubjectKind, string, time.Time) (*github.Listing, error) {
+	if f.closedErr != nil {
+		return nil, f.closedErr
+	}
 	return &github.Listing{}, nil
 }
 

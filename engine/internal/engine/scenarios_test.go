@@ -647,6 +647,21 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			name: "a watch that fails after its listing looks at the changes again",
+			run: func(t *testing.T, h *harness) {
+				h.gh.closedErr = errors.New("boom")
+				h.gh.setIssue(issue(5))
+				h.step()
+				h.wantRuns(5)
+				if !slices.Contains(h.gh.rechecks, key(5)) {
+					t.Errorf("rechecks = %v", h.gh.rechecks)
+				}
+				h.gh.closedErr = nil
+				h.step()
+				h.wantRuns(5, "issue-reviewer/first_sight/running/-")
+			},
+		},
+		{
 			// test_mergeable_unknown_keeps_last_known_value
 			name: "a conflict that flickers through UNKNOWN wakes the fixer once",
 			run: func(t *testing.T, h *harness) {
