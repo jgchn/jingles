@@ -409,6 +409,15 @@ func TestHostRoundTrip(t *testing.T) {
 	if recs, err := h.ListRecords(ctx, "drafts"); err != nil || len(recs) != 1 {
 		t.Errorf("list %+v, %v", recs, err)
 	}
+	if recs, err := h.FindRecords(ctx, "drafts", "a", 1); err != nil || len(recs) != 1 || recs[0].ID != "1" {
+		t.Errorf("find %+v, %v", recs, err)
+	}
+	if recs, err := h.FindRecords(ctx, "drafts", "a", "1"); err != nil || len(recs) != 0 {
+		t.Errorf("find by another type %+v, %v", recs, err)
+	}
+	if _, err := h.FindRecords(ctx, "drafts", "a.b", 1); err == nil {
+		t.Error("find by a path: no error")
+	}
 	if err := h.DeleteRecord(ctx, "drafts", "1", 0); !errors.Is(err, adapter.ErrConflict) {
 		t.Errorf("stale delete: %v", err)
 	}

@@ -176,6 +176,7 @@ func TestConnectionRoundTrip(t *testing.T) {
 		Secrets: map[string][]byte{"write": []byte("token")},
 		Grants:  map[string]adapter.Grant{"bot": {Agent: "bot", Repos: []string{"o/r"}}},
 		Actions: map[string]json.RawMessage{"pr.read": json.RawMessage(`{"rest":[{"method":"GET"}]}`)},
+		DataDir: "/data/adapters/github", RunsDir: "/data/runs",
 	}
 	b, err := rpc.EncodeConnection(c)
 	if err != nil {

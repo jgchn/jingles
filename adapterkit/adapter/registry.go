@@ -48,6 +48,14 @@ type Connection struct {
 	// checked them at load.
 	Actions map[string]json.RawMessage
 	Scopes  map[string]json.RawMessage
+	// DataDir is the connection's own directory on the controller's volume, for
+	// files it keeps (GitHub's mirrors). Workspace mounts and verify sources are
+	// paths under it, and it has the same path wherever the adapter runs.
+	DataDir string
+	// RunsDir holds each run's directory, RunsDir/<run id>, where a run's pod
+	// leaves files for the adapter (GitHub's push bundle); the adapter only reads
+	// it.
+	RunsDir string
 	// Host is the controller's services for this connection; nil where the
 	// adapter's code still reaches them some other way.
 	Host Host `json:"-"`

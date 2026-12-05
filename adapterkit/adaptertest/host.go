@@ -3,7 +3,9 @@ package adaptertest
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -217,6 +219,36 @@ func (h *Host) ListRecords(_ context.Context, collection string) ([]adapter.Reco
 	}
 	slices.SortFunc(out, func(a, b adapter.Record) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
+}
+
+// FindRecords compares field and value as JSON decodes them, numbers as float64.
+func (h *Host) FindRecords(ctx context.Context, collection, field string, value any) ([]adapter.Record, error) {
+	if !adapter.ValidRecordField(field) {
+		return nil, fmt.Errorf("record field %q", field)
+	}
+	want, err := jsonValue(value)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := h.ListRecords(ctx, collection)
+	out := []adapter.Record{}
+	for _, r := range all {
+		var v map[string]any
+		if json.Unmarshal(r.Value, &v) == nil && v[field] != nil && reflect.DeepEqual(v[field], want) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func jsonValue(v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	err = json.Unmarshal(b, &out)
+	return out, err
 }
 
 func (h *Host) Alert(_ context.Context, kind, text string) error {

@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -124,6 +126,17 @@ func hostRoutes(mux *http.ServeMux) {
 	})
 	hostRoute(mux, rpc.PathListRecords, func(ctx context.Context, h adapter.Host, req *rpc.RecordRequest) (rpc.RecordsResponse, error) {
 		recs, err := h.ListRecords(ctx, req.Collection)
+		return rpc.RecordsResponse{Records: recs}, err
+	})
+	hostRoute(mux, rpc.PathFindRecords, func(ctx context.Context, h adapter.Host, req *rpc.RecordRequest) (rpc.RecordsResponse, error) {
+		// Numbers stay json.Number, so an int64 is not rounded through float64.
+		dec := json.NewDecoder(bytes.NewReader(req.Value))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return rpc.RecordsResponse{}, fmt.Errorf("%w: value: %v", rpc.ErrBadRequest, err)
+		}
+		recs, err := h.FindRecords(ctx, req.Collection, req.Field, v)
 		return rpc.RecordsResponse{Records: recs}, err
 	})
 	hostRoute(mux, rpc.PathAlert, func(ctx context.Context, h adapter.Host, req *rpc.AlertRequest) (rpc.Empty, error) {

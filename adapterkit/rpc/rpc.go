@@ -68,6 +68,7 @@ const (
 	PathPutRecord     = "/v1/host/records/put"
 	PathDeleteRecord  = "/v1/host/records/delete"
 	PathListRecords   = "/v1/host/records/list"
+	PathFindRecords   = "/v1/host/records/find"
 	PathAlert         = "/v1/host/alert"
 )
 
@@ -480,11 +481,14 @@ type SubjectRequest struct {
 	Key core.SubjectKey `json:"key"`
 }
 
-// RecordRequest names a record, or with no ID a collection to list.
+// RecordRequest names a record, or with no ID a collection to list, or to find
+// in by Field and Value (JSON).
 type RecordRequest struct {
-	Collection string `json:"collection"`
-	ID         string `json:"id,omitempty"`
-	Revision   int64  `json:"revision,omitempty"`
+	Collection string          `json:"collection"`
+	ID         string          `json:"id,omitempty"`
+	Revision   int64           `json:"revision,omitempty"`
+	Field      string          `json:"field,omitempty"`
+	Value      json.RawMessage `json:"value,omitempty"`
 }
 
 // RecordResponse is one record.

@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -144,6 +145,16 @@ func (h *host) DeleteRecord(ctx context.Context, collection, id string, revision
 func (h *host) ListRecords(ctx context.Context, collection string) ([]adapter.Record, error) {
 	var resp rpc.RecordsResponse
 	err := h.call(ctx, rpc.PathListRecords, rpc.RecordRequest{Collection: collection}, &resp)
+	return resp.Records, err
+}
+
+func (h *host) FindRecords(ctx context.Context, collection, field string, value any) ([]adapter.Record, error) {
+	v, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var resp rpc.RecordsResponse
+	err = h.call(ctx, rpc.PathFindRecords, rpc.RecordRequest{Collection: collection, Field: field, Value: v}, &resp)
 	return resp.Records, err
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -61,7 +62,16 @@ type Records interface {
 	DeleteRecord(ctx context.Context, collection, id string, revision int64) error
 	// ListRecords is every record of collection, by id.
 	ListRecords(ctx context.Context, collection string) ([]Record, error)
+	// FindRecords is the records of collection whose value is an object with
+	// field (a top-level key, letters, digits, and _) equal to value (a string,
+	// number, or bool), by id.
+	FindRecords(ctx context.Context, collection, field string, value any) ([]Record, error)
 }
+
+var recordFieldRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidRecordField reports whether field may name FindRecords' field.
+func ValidRecordField(field string) bool { return recordFieldRE.MatchString(field) }
 
 // Record is one document of Records.
 type Record struct {
@@ -69,6 +79,20 @@ type Record struct {
 	ID         string          `json:"id"`
 	Value      json.RawMessage `json:"value"`
 	Revision   int64           `json:"revision"`
+}
+
+// FeedbackCollection is the collection of Records the core reads back: each
+// record's value is a Feedback (it may carry more fields of the adapter's own),
+// and the agent's next runs get it in their context, as RunContext.Feedback.
+// GitHub's review feedback is one.
+const FeedbackCollection = "feedback"
+
+// Feedback is a record of FeedbackCollection: one signal about an agent's
+// work, such as one of its review comments I deleted or edited.
+type Feedback struct {
+	Agent string `json:"agent"`
+	RunID int64  `json:"run_id"`
+	core.Feedback
 }
 
 // StoreReader is the bounded, read-only window on the engine's runs and audit
