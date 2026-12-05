@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // sandbox-run [--timeout SECONDS] [--] CMD [ARGS...]: runs a command on a copy of

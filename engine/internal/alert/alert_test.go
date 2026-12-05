@@ -2,20 +2,15 @@ package alert
 
 import (
 	"context"
-	"encoding/json"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/adapter/slack"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -39,46 +34,19 @@ alerts: ` + alerts + `
 	return cfg
 }
 
-// toServer sends every request to srv, whatever its URL says, so a real
-// hooks.slack.com webhook URL reaches the test's server.
-type toServer struct{ srv *httptest.Server }
+// notifier records what it is sent.
+type notifier struct{ got []string }
 
-func (s toServer) RoundTrip(r *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(s.srv.URL)
-	r.URL.Scheme, r.URL.Host = u.Scheme, u.Host
-	return http.DefaultTransport.RoundTrip(r)
+func (n *notifier) Notify(_ context.Context, to, text string) error {
+	n.got = append(n.got, to+" "+text)
+	return nil
 }
 
-// open opens Slack connection name of cfg as the controller does, with secrets.
-func open(t *testing.T, cfg *config.Config, name string, secrets map[string][]byte, client *http.Client) adapter.Notifier {
-	t.Helper()
-	adp, c, _ := cfg.AdapterConnection(name)
-	c.Secrets = secrets
-	if adp != slack.Name {
-		t.Fatalf("%s is a connection of %s", name, adp)
-	}
-	sc, err := slack.Open(c, client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sc.Sleep = func(context.Context, time.Duration) error { return nil }
-	return sc
-}
-
+// An alert goes to the alerts connection's Notifier, to the webhook alerts:
+// names. Slack's own tests check what it posts.
 func TestPingsGoThroughTheSlackConnection(t *testing.T) {
-	var got []string
-	status := []int{503, 200}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
-		json.NewDecoder(r.Body).Decode(&body)
-		got = append(got, r.URL.Path+" "+body["message"])
-		w.WriteHeader(status[0])
-		status = status[1:]
-	}))
-	defer srv.Close()
 	cfg := testConfig(t, "{ connection: slack-alerts, webhook: alerts }")
-	n := open(t, cfg, "slack-alerts", map[string][]byte{"alerts": []byte("https://hooks.slack.com/triggers/secret\n")},
-		&http.Client{Transport: toServer{srv}})
+	n := &notifier{}
 	s := &Sink{Config: func() *config.Config { return cfg }, Notifier: func(_ context.Context, conn string) (adapter.Notifier, error) {
 		if conn != "slack-alerts" {
 			t.Errorf("notified through %s", conn)
@@ -88,8 +56,8 @@ func TestPingsGoThroughTheSlackConnection(t *testing.T) {
 	if err := s.Send(ctx, core.Alert{Kind: "ready", Text: "Ready to merge", URL: "https://github.com/o/r/pull/1"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "/triggers/secret Ready to merge https://github.com/o/r/pull/1"; len(got) != 2 || got[1] != want {
-		t.Errorf("posts = %q, want a retry and then %q", got, want)
+	if want := "alerts Ready to merge https://github.com/o/r/pull/1"; len(n.got) != 1 || n.got[0] != want {
+		t.Errorf("notified %q, want %q", n.got, want)
 	}
 }
 

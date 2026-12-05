@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 var placeholderRE = regexp.MustCompile(`\$(?:(\$)|([_A-Za-z][_A-Za-z0-9]*)|\{([_A-Za-z][_A-Za-z0-9]*)\})`)

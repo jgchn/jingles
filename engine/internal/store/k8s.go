@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // PinnedConfigMaps are the agents ConfigMaps that queued or running runs pinned,

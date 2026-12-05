@@ -8,7 +8,11 @@ __pycache__/
 *.db-shm
 .env
 engine/deploy/jingles.env
+# the key configure derives the adapter tokens from
+engine/deploy/adapter-tokens.key
 engine/deploy/generated/
+# scripts/kind-e2e.sh's render
+engine/deploy/kind/generated/
 # go build output of the engine's cmds and deploy/configure, run from engine/
 /engine/configure
 /engine/jingles-*

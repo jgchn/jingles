@@ -2,152 +2,201 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 )
 
-// Capability is one of the four interfaces an adapter may implement.
-type Capability string
+// Builtins are the built-in adapters' connections, each named after its
+// adapter: config.yaml has no connection of them, and they always run.
+var Builtins = []string{"jingles", "schedule"}
 
-const (
-	CapSource    Capability = "source"
-	CapAPI       Capability = "api"
-	CapWorkspace Capability = "workspace"
-	CapUpkeep    Capability = "upkeep"
-)
+// Builtin reports whether name is a built-in adapter's connection.
+func Builtin(name string) bool { return slices.Contains(Builtins, name) }
 
-// Connection is everything one connection of an adapter is opened with: its own
-// settings, secrets, and each agent's grant slice for it, nothing global.
-type Connection struct {
-	Name     string
-	Settings map[string]any
-	Secrets  map[string][]byte // by role, such as write and read
-	Grants   map[string]Grant  // by agent
-	// Actions are the settings of each action the adapter declares itself
-	// (Info.Actions), as it returned them at load; nil for config-defined ones.
-	Actions map[string]map[string]any
+// ErrNotReported is an adapter no connection of which has reported itself yet.
+var ErrNotReported = errors.New("has not reported itself yet")
+
+// Registry is what each adapter reported of itself (/v1/info), by adapter
+// name, as Connections.Discover fills it: what agent files are checked
+// against, and the schemas stored snapshots are read with. An adapter keeps
+// what it last reported while it is down, so its agents stay checked. It is
+// safe for concurrent use; the zero value is empty.
+type Registry struct {
+	mu       sync.Mutex
+	adapters map[string]*reported
+	gen      uint64
 }
 
-// ActionSpec is an action an adapter declares itself rather than config
-// defining it by REST or GraphQL routes, as Info.Actions returns it.
-type ActionSpec struct {
-	Read bool // granted under read:; otherwise act:
-	// Target, when set, says what the action reaches by its own settings (a
-	// Slack post, its webhooks), so a grant off the subject's connection may
-	// name it without a scope.
-	Target string
-	// Settings are the action's settings with defaults filled in, as Open sees
-	// them in Connection.Actions.
-	Settings map[string]any
+type reported struct {
+	info   rpc.Info
+	client *remote.Client // a connection's, which answers /v1/options
+	// options are Info.Options' answers by request, which hold while info does.
+	options map[string]optionsAnswer
+	// retry says an Options call found the adapter unavailable, so what was
+	// checked is checked again once it reports.
+	retry bool
 }
 
-// EndAction is an action an agent file's ends: do: may name, carried out by the
-// adapter on the run's subject. The grant must list Grant under act:.
-type EndAction struct {
-	Kind  core.SubjectKind // the source kind it applies to
-	Grant string
+type optionsAnswer struct {
+	options map[string]any
+	err     error
 }
 
-// Info describes a compiled-in adapter. Adapters are compiled in, not loaded from
-// config, because their code runs next to their connection's secrets.
-type Info struct {
-	Name         string
-	Capabilities []Capability
-	// Kinds is what its Source's Kinds returns, available without opening a
-	// connection, so agent files type-check at load. Their order is the order
-	// queued runs start in, the first kind's ahead of the rest.
-	Kinds []KindSchema
-	// EndActions are keyed by their full name, <adapter>.<action>.
-	EndActions map[string]EndAction
-	// Settings checks a connection's settings when config.yaml loads: the
-	// connection's settings: block, keyed as there, with its repos: at "repos".
-	// It returns them with defaults filled in, as CEL's config and Open see
-	// them; an error fails the load. Nil means the adapter takes them as written.
-	Settings func(settings map[string]any) (map[string]any, error)
-	// Actions, when set, means the adapter declares its connections' actions
-	// itself: it gets each action's settings as written in actions: and the
-	// connection's secret roles, and returns every action's spec; an error fails
-	// the load. Nil means config's GitHub-shaped routes (rest, graphql, builtin).
-	Actions func(actions map[string]map[string]any, secrets []string) (map[string]ActionSpec, error)
-	// Open starts one connection. Its result implements the interface of each
-	// capability listed. Nil while the adapter's code still lives elsewhere.
-	Open func(ctx context.Context, c Connection) (any, error)
-	// Builtin marks an adapter with nothing outside to reach and no secret (the
-	// schedule): config.yaml has no connection of it. It is its subjects' origin
-	// under its own name, opened once with an empty Connection, and an agent
-	// needs no grant entry on it.
-	Builtin bool
-}
+// optionsTimeout bounds an agent file's /v1/options call.
+const optionsTimeout = 30 * time.Second
 
-var (
-	mu       sync.RWMutex
-	registry = map[string]*Info{}
-)
-
-// Register adds an adapter; it is meant for init functions, and panics on a
-// duplicate or malformed Info since that is a build mistake.
-func Register(info Info) {
-	if !core.ValidOrigin(info.Name) {
-		panic(fmt.Sprintf("adapter: bad name %q", info.Name))
+// NewRegistry is a registry of infos, which a client answers nothing for:
+// for tests that check against schemas alone.
+func NewRegistry(infos ...rpc.Info) *Registry {
+	r := &Registry{}
+	for _, info := range infos {
+		r.set(info, nil)
 	}
-	if slices.Contains(info.Capabilities, CapSource) != (len(info.Kinds) > 0) {
-		panic(fmt.Sprintf("adapter %s: a source must publish kinds, and only a source", info.Name))
+	return r
+}
+
+// Generation changes whenever an adapter reports something new, so what was
+// checked against the registry is checked again.
+func (r *Registry) Generation() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gen
+}
+
+// set records what adapter info.Name reported through client, and reports
+// whether it changed.
+func (r *Registry) set(info rpc.Info, client *remote.Client) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.adapters == nil {
+		r.adapters = map[string]*reported{}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if registry[info.Name] != nil {
-		panic(fmt.Sprintf("adapter %s registered twice", info.Name))
+	old := r.adapters[info.Name]
+	if old != nil && reflect.DeepEqual(old.info, info) {
+		old.client = client
+		if !old.retry {
+			return false
+		}
+		old.retry = false
+		r.gen++
+		return true
 	}
-	registry[info.Name] = &info
+	r.adapters[info.Name] = &reported{info: info, client: client, options: map[string]optionsAnswer{}}
+	r.gen++
+	return true
 }
 
-// Builtin reports whether name is a built-in adapter, and so an origin no
-// config.yaml connection defines.
-func Builtin(name string) bool {
-	info, ok := Lookup(name)
-	return ok && info.Builtin
+// Info is what adapter name reported.
+func (r *Registry) Info(name string) (rpc.Info, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a := r.adapters[name]; a != nil {
+		return a.info, true
+	}
+	return rpc.Info{}, false
 }
 
-// Lookup returns the adapter named name.
-func Lookup(name string) (*Info, bool) {
-	mu.RLock()
-	defer mu.RUnlock()
-	info, ok := registry[name]
-	return info, ok
-}
-
-// Names lists the registered adapters, sorted.
-func Names() []string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return slices.Sorted(maps.Keys(registry))
-}
-
-// Kind returns the schema of one kind of an adapter's source.
-func (info *Info) Kind(kind core.SubjectKind) (KindSchema, bool) {
-	for _, k := range info.Kinds {
-		if k.Kind == kind {
-			return k, true
+// Adapter is adapter name as agent files see it: its reported Info, whose
+// Options asks the adapter (each answer kept while the Info holds).
+func (r *Registry) Adapter(name string) (*adapter.Info, error) {
+	info, ok := r.Info(name)
+	if !ok {
+		return nil, fmt.Errorf("adapter %s %w", name, ErrNotReported)
+	}
+	out := info.Adapter()
+	if info.ChecksOptions {
+		out.Options = func(kind core.SubjectKind, every time.Duration, options map[string]any) (map[string]any, error) {
+			return r.options(name, rpc.OptionsRequest{Kind: kind, Every: every, Options: options})
 		}
 	}
-	return KindSchema{}, false
+	return &out, nil
 }
 
-// ForConnection is the adapter a connection's name implies: a connection is named
-// after its adapter, alone or with a -suffix (github, github-jgchn), so agent
-// files find a source's adapter without config.yaml. "" when none matches; the
-// longest adapter name wins.
-func ForConnection(conn string) string {
+func (r *Registry) options(name string, req rpc.OptionsRequest) (map[string]any, error) {
+	key, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	a := r.adapters[name]
+	var ans optionsAnswer
+	ok := a != nil
+	if ok {
+		ans, ok = a.options[string(key)]
+	}
+	r.mu.Unlock()
+	switch {
+	case a == nil:
+		return nil, fmt.Errorf("adapter %s %w", name, ErrNotReported)
+	case ok:
+		return ans.options, ans.err
+	}
+	if a.client == nil {
+		return nil, fmt.Errorf("adapter %s: no connection to ask", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), optionsTimeout)
+	defer cancel()
+	opts, err := a.client.Options(ctx, req)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if Unavailable(err) || ctx.Err() != nil {
+		a.retry = true
+		return nil, fmt.Errorf("adapter %s: %w", name, err)
+	}
+	a.options[string(key)] = optionsAnswer{opts, err}
+	return opts, err
+}
+
+// Names are the adapters that reported, sorted.
+func (r *Registry) Names() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.adapters))
+}
+
+// ForConnection is the adapter a connection's name implies: a connection is
+// named after its adapter, alone or with a -suffix (github, github-jgchn), so
+// agent files and stored snapshots find a connection's adapter without
+// config.yaml. "" when no adapter that reported matches; the longest name wins.
+func (r *Registry) ForConnection(conn string) string {
 	best := ""
-	for _, name := range Names() {
+	for _, name := range r.Names() {
 		if (conn == name || strings.HasPrefix(conn, name+"-")) && len(name) > len(best) {
 			best = name
 		}
 	}
 	return best
+}
+
+// Kinds are the kinds of the adapter of connection conn, in the order it
+// lists them; nil before it reported.
+func (r *Registry) Kinds(conn string) []adapter.KindSchema {
+	info, _ := r.Info(r.ForConnection(conn))
+	return info.Kinds
+}
+
+// Schema is the schema of key's kind, from its origin's adapter.
+func (r *Registry) Schema(key core.SubjectKey) (adapter.KindSchema, error) {
+	name := r.ForConnection(key.Origin)
+	info, ok := r.Info(name)
+	if !ok {
+		return adapter.KindSchema{}, fmt.Errorf("subject %s: no adapter of origin %s %w", key, key.Origin, ErrNotReported)
+	}
+	schema, ok := info.Kind(key.Kind)
+	if !ok {
+		return adapter.KindSchema{}, fmt.Errorf("subject %s: adapter %s has no kind %s", key, name, key.Kind)
+	}
+	return schema, nil
 }

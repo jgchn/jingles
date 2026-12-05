@@ -1,0 +1,9 @@
+# The adapter pods alone, wired to the mocks: what an adapter-only change applies on
+# kind (scripts/kind-e2e.sh), as generated/adapters is on a real cluster.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../generated/adapters
+patches:
+  - path: env.yaml
+    target: { kind: Deployment, name: "jingles-adapter-.*" }

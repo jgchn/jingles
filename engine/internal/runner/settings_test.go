@@ -18,7 +18,7 @@ func agentText(name, tools, checkout string) string {
 
 func parseAgent(t *testing.T, tools, checkout string) *agentfile.Agent {
 	t.Helper()
-	a, err := agentfile.Parse("a.md", agentText("pr-test", tools, checkout))
+	a, err := agentfile.Parse("a.md", agentText("pr-test", tools, checkout), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestWriteOnlyToTheRunDirAndEditOnlyWithAWriteCheckout(t *testing.T) {
 		t.Errorf("fixer writes %v", got)
 	}
 	// Edit without a write checkout never parses, so it never reaches the renderer.
-	if _, err := agentfile.Parse("a.md", agentText("pr-test", "Edit", "read")); err == nil {
+	if _, err := agentfile.Parse("a.md", agentText("pr-test", "Edit", "read"), nil); err == nil {
 		t.Error("Edit with checkout: read parsed")
 	}
 }

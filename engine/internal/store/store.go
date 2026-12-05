@@ -15,12 +15,16 @@ import (
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Store is an open database.
 type Store struct {
 	db *sql.DB
+	// Schemas give the schema of a stored snapshot's kind, from its origin's
+	// adapter (engadapter.Registry.Schema), to read it with; nil reads none.
+	Schemas func(key core.SubjectKey) (adapter.KindSchema, error)
 }
 
 // Open opens (creating if needed) the database at path and applies migrations.
@@ -216,13 +220,6 @@ func (s *Store) queryRuns(ctx context.Context, query string, args ...any) ([]*co
 	return out, rows.Err()
 }
 
-// Snapshots are stored as core.EncodeSnapshot writes them, so they come back
-// typed; their generic fields are columns too, so retention and listings never
-// read the JSON.
-func encodeSnapshot(snap core.Snapshot) (string, error) { return core.EncodeSnapshot(snap) }
-
-func decodeSnapshot(s string) (core.Snapshot, error) { return core.DecodeSnapshot(s) }
-
 // PutSubject stores a subject's newest snapshot.
 func (s *Store) PutSubject(ctx context.Context, snap core.Snapshot, at time.Time) error {
 	js, err := encodeSnapshot(snap)
@@ -247,7 +244,7 @@ func (s *Store) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snaps
 	if err != nil {
 		return nil, notFound(err)
 	}
-	return decodeSnapshot(js)
+	return s.decodeSnapshot(js)
 }
 
 // AgentSubject is one agent's state on one subject.
@@ -282,7 +279,7 @@ func (s *Store) GetAgentSubject(ctx context.Context, agent string, key core.Subj
 	if err != nil {
 		return nil, notFound(err)
 	}
-	if a.Snapshot, err = decodeSnapshot(js); err != nil {
+	if a.Snapshot, err = s.decodeSnapshot(js); err != nil {
 		return nil, err
 	}
 	a.FirstSeen, a.HoldSince, a.UpdatedAt = fromTS(first), fromTS(holdSince), fromTS(updated)
@@ -363,12 +360,12 @@ func (s *Store) RunAudit(ctx context.Context, runID int64) ([]*core.AuditEntry, 
 }
 
 // SubjectAudit is an agent's calls of one action on a subject, newest first;
-// action "" means every action. Scopes' audit fetches and the idempotency check
-// read it.
+// agent or action "" means every one. Scopes' audit fetches and the idempotency
+// check read it.
 func (s *Store) SubjectAudit(ctx context.Context, key core.SubjectKey, agent, action string) ([]*core.AuditEntry, error) {
 	return s.queryAudit(ctx, "SELECT "+auditCols+` FROM audit WHERE subject = ?
-		AND agent = ? AND (? = '' OR action = ?) ORDER BY at DESC, run_id DESC, seq DESC`,
-		key, agent, action, action)
+		AND (? = '' OR agent = ?) AND (? = '' OR action = ?) ORDER BY at DESC, run_id DESC, seq DESC`,
+		key, agent, agent, action, action)
 }
 
 // UnsettledAudit are calls still pending or unknown, which startup settles by
@@ -410,6 +407,12 @@ func (s *Store) RecordPing(ctx context.Context, kind string, key core.SubjectKey
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ForgetPing undoes RecordPing, for a ping that could not go out after all.
+func (s *Store) ForgetPing(ctx context.Context, kind string, key core.SubjectKey, version string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM pings WHERE kind = ? AND subject = ? AND version = ?", kind, key, version)
+	return err
 }
 
 // GetScriptState returns a script agent's stored decision for a subject's

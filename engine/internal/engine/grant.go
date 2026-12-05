@@ -27,8 +27,8 @@ func RenderGrant(cfg *config.Config, agent, conn string) string {
 		var reads []string
 		for _, en := range g.Read {
 			var notes []string
-			if a := cfg.Actions(conn)[en.Action]; a != nil && a.Token == config.TokenPublic {
-				notes = append(notes, "public repos outside the watched ones, any number")
+			if reach := cfg.Actions(conn)[en.Action].Reach; reach != "" {
+				notes = append(notes, reach)
 			} else if en.Target == config.TargetRepo {
 				notes = append(notes, "any number in the subject's repo")
 			}

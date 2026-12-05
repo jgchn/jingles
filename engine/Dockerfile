@@ -1,11 +1,12 @@
 # One image for the Go controller, run pods and their LLM sidecar, and the sandbox,
-# deps, copy, and verify Jobs (images.agent and images.sandbox). Built from engine/ as
-# its context.
+# deps, copy, and verify Jobs (images.agent and images.sandbox). Built with the repo root
+# as its context (`-f engine/Dockerfile`), of which it copies only adapterkit/ and engine/.
+# They lay out as in the repo, so engine/go.mod's replace of adapterkit resolves.
 #
 # Toolchains match the reviewed repos so their tests run offline in the sandbox:
 #   Go 1.27.2         inference-sim/go.mod (`go 1.27.2`); GOTOOLCHAIN=local, no toolchain downloads
 #   golangci-lint     v2.14.0 built from source with that Go, as inference-sim's CI does
-#   Python 3.12       blis-config-search CI, its test deps from deploy/image/requirements-repos.txt;
+#   Python 3.12       blis-config-search CI, its test deps from engine/deploy/image/requirements-repos.txt;
 #                     also runs the script agents (config/agents/*.py, stdlib only)
 #   Node 22           the web tests of accuracy-dashboard and blis-config-search; also runs Claude Code
 #
@@ -14,14 +15,15 @@
 #
 # Layers are ordered for the cache, so a change to the engine's code rebuilds only what it
 # must. The `base` stage holds the toolchains and pinned packages and depends on nothing but
-# their versions and deploy/image/; the engine's binaries go on top of it in the last layer.
-# They compile against a Go build cache of the standard library and the third-party
+# their versions and engine/deploy/image/; the engine's binaries go on top of it in the last
+# layer. They compile against a Go build cache of the standard library and the third-party
 # packages they import (`deps`), which is rebuilt only when that list of packages, go.sum,
-# or Go itself changes, so a code change compiles only the engine's own packages.
+# or Go itself changes, so a code change compiles only the engine's and adapterkit's
+# packages.
 
 FROM docker.io/library/golang:1.27.2-trixie AS go
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath
-WORKDIR /src
+ENV GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOFLAGS=-trimpath
+WORKDIR /src/engine
 
 # golangci-lint, built with its caches mounted so they stay out of the layer.
 FROM go AS golangci-lint
@@ -32,15 +34,18 @@ RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/g
 
 FROM go AS modules
 RUN go build std
-COPY go.mod go.sum ./
+COPY adapterkit/go.mod adapterkit/go.sum ../adapterkit/
+COPY engine/go.mod engine/go.sum ./
 RUN go mod download
 
-# The third-party packages the binaries import. COPY --from is cached by content, so `deps`
-# below is reused for as long as this list stays the same, whatever the code change.
+# The third-party packages the binaries import, not adapterkit's own (a replaced module).
+# COPY --from is cached by content, so `deps` below is reused for as long as this list
+# stays the same, whatever the code change.
 FROM modules AS deps-list
-COPY cmd ./cmd
-COPY internal ./internal
-RUN go list -deps -f '{{if and .Module (not .Module.Main)}}{{.ImportPath}}{{end}}' ./cmd/... \
+COPY adapterkit ../adapterkit
+COPY engine/cmd ./cmd
+COPY engine/internal ./internal
+RUN go list -deps -f '{{if and .Module (not .Module.Main) (not .Module.Replace)}}{{.ImportPath}}{{end}}' ./cmd/... \
     | grep . > /deps.txt
 
 FROM modules AS deps
@@ -50,8 +55,9 @@ RUN xargs go build < /deps.txt
 # The engine's binaries, static. The build cache is mounted from `deps` and what this run
 # adds to it is discarded, so the layer holds only the binaries.
 FROM modules AS bin
-COPY cmd ./cmd
-COPY internal ./internal
+COPY adapterkit ../adapterkit
+COPY engine/cmd ./cmd
+COPY engine/internal ./internal
 RUN --mount=type=bind,from=deps,source=/root/.cache/go-build,target=/root/.cache/go-build,rw \
     GOBIN=/out/bin go install -ldflags="-s -w" ./cmd/... \
     && ls /out/bin
@@ -93,7 +99,7 @@ ENV PATH=/usr/local/go/bin:${PATH} \
     PYTHONDONTWRITEBYTECODE=1
 
 # Test dependencies of accuracy-dashboard and blis-config-search, hash-checked.
-COPY deploy/image/requirements-repos.txt /tmp/pip/
+COPY engine/deploy/image/requirements-repos.txt /tmp/pip/
 RUN pip install --require-hashes -r /tmp/pip/requirements-repos.txt && rm -rf /tmp/pip
 
 # Non-root user; any UID in group 0 can write HOME (run pods mount an emptyDir over it).

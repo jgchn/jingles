@@ -21,15 +21,94 @@ jobs:
       - run: make test-agents
       - run: make lint
 
-  # The Go engine (engine/).
+  # What changed decides the Go jobs below: the engine's modules, or only the adapters
+  # whose directories changed (every adapter on a change to adapterkit/, which they all
+  # build with). A change to this file or to what the Go targets run counts as both.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists a PR's files through the API
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      adapters: ${{ steps.adapters.outputs.list }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          list-files: json
+          filters: |
+            go:
+              - adapterkit/**
+              - adapters/**
+              - engine/**
+              - runtime/**
+              - go.work
+              - Makefile
+              - scripts/go-deps-check.sh
+              - .github/workflows/ci.yml
+            all_adapters:
+              - adapterkit/**
+              - Makefile
+              - scripts/go-deps-check.sh
+              - .github/workflows/ci.yml
+            adapters:
+              - adapters/**
+      - name: The adapters to test
+        id: adapters
+        env:
+          ALL: ${{ steps.filter.outputs.all_adapters }}
+          FILES: ${{ steps.filter.outputs.adapters_files }}
+        run: |
+          if [ "$ALL" = true ]; then
+            names=$(ls adapters)
+          else
+            names=$(echo "${FILES:-[]}" | jq -r '.[]' | cut -d/ -f2 | sort -u)
+          fi
+          # Only directories that are still adapter modules (a deleted one is not).
+          list=$(for n in $names; do if [ -f "adapters/$n/go.mod" ]; then echo "$n"; fi; done | jq -Rnc '[inputs]')
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "adapters: $list"
+
+  # Every Go module (the Makefile's GO_MODULES), and the boundaries between them.
   go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.27.2"
-          cache-dependency-path: engine/go.sum
+          cache-dependency-path: |
+            adapterkit/go.sum
+            adapters/*/go.sum
+            engine/go.sum
+            engine/adaptertests/go.sum
+            engine/deploy/configure/go.sum
       - run: make go-fmt-check
       - run: make go-vet
       - run: make go-test
+
+  # One adapter's module: gofmt, vet, its unit tests and conformance suite against its
+  # mock connection, and the module boundaries (make adapter-test).
+  adapter:
+    needs: changes
+    if: needs.changes.outputs.adapters != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: ${{ fromJSON(needs.changes.outputs.adapters) }}
+    name: adapter (${{ matrix.adapter }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.2"
+          # go.* since an adapter with no third-party module has no go.sum.
+          cache-dependency-path: |
+            adapterkit/go.sum
+            adapters/${{ matrix.adapter }}/go.*
+      - run: make adapter-test ADAPTER=${{ matrix.adapter }}

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // RetryBackoff is how long the engine waits before it reruns a failed run, by how

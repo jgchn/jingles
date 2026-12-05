@@ -1,7 +1,10 @@
 // Package config is config.yaml: the engine's settings, the connections (each
 // with its repos, settings, action vocabulary, and scopes), and the agents'
-// grants, grouped by connection. Secrets never live in it; they come from the
-// environment variables populated from the jingles-* Secrets.
+// grants, grouped by connection. A connection's actions and scopes are its
+// adapter's to parse and check (Info.Actions); config keeps them as written and
+// holds the vocabulary the adapter returned, which grants are checked against.
+// Secrets never live in it; they come from the environment variables populated
+// from the jingles-* Secrets.
 //
 // YAML library: yaml.v3 at go.yaml.in/yaml/v3, its maintained home (the same
 // code as the archived gopkg.in/yaml.v3, and already a dependency of cel-go),
@@ -15,29 +18,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the image is static and may have no zoneinfo
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
-	"github.com/jgchn/jingles/engine/internal/policy"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/policy"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Paths and environment variables.
 const (
 	EnvConfig         = "JINGLES_CONFIG" // path to config.yaml
 	DefaultConfigPath = "/etc/jingles/config.yaml"
-	EnvGitHubToken    = "GITHUB_TOKEN"      // jingles-github; api-proxy only
-	EnvGitHubRead     = "GITHUB_READ_TOKEN" // jingles-github-read; api-proxy only
-	EnvGitHubPublic   = "GITHUB_PUBLIC_TOKEN"
 	EnvLiteLLMKey     = "LITELLM_KEY"
-	// ConnectionSecretsDir holds each connection's Secrets in the controller, one
-	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
-	// mounts them; run pods never do.
-	ConnectionSecretsDir = "/var/run/jingles/connections"
+	// AdapterTokensDir holds each connection's adapter token in the controller:
+	// <dir>/<connection>/token, the key of its Secret jingles-adapter-<connection>.
+	// The token is how the host API tells which connection calls it.
+	AdapterTokensDir = "/var/run/jingles/adapters"
 )
 
 // Config is config.yaml after defaults and validation.
@@ -72,26 +76,27 @@ type Config struct {
 	// connValues is values as seen from each connection: its repos and settings
 	// added at the top, so config.review.approve keeps reading as before.
 	connValues map[string]map[string]any
+	// checks is what its adapters said of it (Checked); nil before.
+	checks *checks
+	kinds  map[string][]adapter.KindSchema // each origin's, as its adapter reported them
 }
-
-// ConnGitHub is the connection whose tokens api-proxy, review delivery, and
-// pushes still use until that code moves behind the GitHub adapter; every
-// connection's agents are watched.
-const ConnGitHub = "github"
 
 // Connection is one configured use of an adapter: its Secrets, repos, settings,
 // action vocabulary, and scopes.
 type Connection struct {
 	Adapter string `yaml:"adapter"`
 	// Secrets maps a role (write, read) to the Kubernetes Secret holding it,
-	// mounted under ConnectionSecretsDir.
+	// which only the connection's adapter pod mounts.
 	Secrets map[string]string `yaml:"secrets"`
 	Repos   []string          `yaml:"repos"`
 	// Settings are the adapter's, which only it reads: as written, and once
-	// config.yaml loads, as its Info.Settings returned them (with defaults).
-	Settings map[string]any     `yaml:"settings"`
-	Actions  map[string]*Action `yaml:"actions"`
-	Scopes   map[string]*Scope  `yaml:"scopes"`
+	// its adapter checked them (Checked), as it returned them (with defaults).
+	Settings map[string]any `yaml:"settings"`
+	// Actions and Scopes are as written, for the adapter to parse.
+	Actions Definitions `yaml:"actions"`
+	Scopes  Definitions `yaml:"scopes"`
+	// Vocabulary is what the adapter's check returned for them (Checked).
+	Vocabulary adapter.Vocabulary `yaml:"-"`
 }
 
 // AgentGrants is one agent's grant, by connection name.
@@ -199,20 +204,24 @@ type Resources struct {
 
 // Cluster is deployment wiring shared by the controller, its Jobs, and deploy/.
 type Cluster struct {
-	PVC                   string    `yaml:"pvc"`
-	DataDir               string    `yaml:"data_dir"`
-	AgentServiceAccount   string    `yaml:"agent_service_account"`
-	ControllerInternalURL string    `yaml:"controller_internal_url"`
-	HealthPort            int       `yaml:"health_port"`
-	SandboxAPIPort        int       `yaml:"sandbox_api_port"`
-	APIProxyPort          int       `yaml:"api_proxy_port"`
-	JobTTL                Duration  `yaml:"job_ttl"`
-	ConfigMap             string    `yaml:"config_map"`   // jingles-config, mounted at /etc/jingles
-	AgentsLabel           string    `yaml:"agents_label"` // marks the agents ConfigMaps
-	AgentsKept            int       `yaml:"agents_kept"`  // newest agents ConfigMaps kept besides pinned ones
-	AgentResources        Resources `yaml:"agent_resources"`
-	SandboxResources      Resources `yaml:"sandbox_resources"`
-	SandboxWorktreeSize   string    `yaml:"sandbox_worktree_size"`
+	PVC                   string `yaml:"pvc"`
+	DataDir               string `yaml:"data_dir"`
+	AgentServiceAccount   string `yaml:"agent_service_account"`
+	ControllerInternalURL string `yaml:"controller_internal_url"`
+	HealthPort            int    `yaml:"health_port"`
+	SandboxAPIPort        int    `yaml:"sandbox_api_port"`
+	APIProxyPort          int    `yaml:"api_proxy_port"`
+	HostAPIPort           int    `yaml:"host_api_port"` // adapters' calls back to the controller
+	// AdapterURL is where each connection's adapter is reached, with
+	// {connection} for the connection's name.
+	AdapterURL          string    `yaml:"adapter_url"`
+	JobTTL              Duration  `yaml:"job_ttl"`
+	ConfigMap           string    `yaml:"config_map"`   // jingles-config, mounted at /etc/jingles
+	AgentsLabel         string    `yaml:"agents_label"` // marks the agents ConfigMaps
+	AgentsKept          int       `yaml:"agents_kept"`  // newest agents ConfigMaps kept besides pinned ones
+	AgentResources      Resources `yaml:"agent_resources"`
+	SandboxResources    Resources `yaml:"sandbox_resources"`
+	SandboxWorktreeSize string    `yaml:"sandbox_worktree_size"`
 	// RunCacheSize caps a run's dependency cache on the PVC: a deps Job that
 	// fills more empties it and stops, and the run's tests go without.
 	RunCacheSize string `yaml:"run_cache_size"`
@@ -256,9 +265,10 @@ func defaults() Config {
 		Cluster: Cluster{
 			PVC: "jingles-data", DataDir: "/data", AgentServiceAccount: "jingles-agent",
 			ControllerInternalURL: "http://jingles-controller-internal:8081",
-			HealthPort:            8080, SandboxAPIPort: 8081, APIProxyPort: 8082,
-			JobTTL:    Duration(time.Hour),
-			ConfigMap: "jingles-config", AgentsLabel: "jingles.io/agents", AgentsKept: 5,
+			HealthPort:            8080, SandboxAPIPort: 8081, APIProxyPort: 8082, HostAPIPort: 8083,
+			AdapterURL: "http://jingles-adapter-{connection}:8090",
+			JobTTL:     Duration(time.Hour),
+			ConfigMap:  "jingles-config", AgentsLabel: "jingles.io/agents", AgentsKept: 5,
 			AgentResources: Resources{
 				Requests: map[string]string{"cpu": "500m", "memory": "1Gi"},
 				Limits:   map[string]string{"cpu": "2", "memory": "4Gi"},
@@ -315,13 +325,37 @@ func Parse(b []byte) (*Config, error) {
 // Location is the configured time zone.
 func (c *Config) Location() *time.Location { return c.loc }
 
-// Settings is connection conn's settings, as its adapter returned them at load;
-// nil when conn is not configured.
+// Settings is connection conn's settings, as its adapter's check returned
+// them; nil when conn is not configured.
 func (c *Config) Settings(conn string) map[string]any {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Settings
 	}
 	return nil
+}
+
+// Origins are what subjects may come from, and what adapters run for: the
+// connections, sorted, then the built-in adapters.
+func (c *Config) Origins() []string {
+	return append(slices.Sorted(maps.Keys(c.Connections)), engadapter.Builtins...)
+}
+
+// Adapters are the origins' adapters, by origin: each connection's, and each
+// built-in its own.
+func (c *Config) Adapters() map[string]string {
+	out := map[string]string{}
+	for name, cn := range c.Connections {
+		out[name] = cn.Adapter
+	}
+	for _, name := range engadapter.Builtins {
+		out[name] = name
+	}
+	return out
+}
+
+// AdapterURL is where connection conn's adapter is reached.
+func (c *Config) AdapterURL(conn string) string {
+	return strings.ReplaceAll(c.Cluster.AdapterURL, "{connection}", conn)
 }
 
 // Repos is connection conn's repos.
@@ -336,36 +370,21 @@ func (c *Config) Repos(conn string) []string {
 func (c *Config) Grant(agent, conn string) *Grant { return c.Agents[agent][conn] }
 
 // Actions is connection conn's action vocabulary, or a built-in API's (the
-// jingles API), which has no connection.
-func (c *Config) Actions(conn string) map[string]*Action {
+// jingles API), which has no connection, as their adapters' checks returned it.
+func (c *Config) Actions(conn string) map[string]adapter.ActionSpec {
 	if cn := c.Connections[conn]; cn != nil {
-		return cn.Actions
+		return cn.Vocabulary.Actions
 	}
-	return builtinActions(conn)
-}
-
-// builtinActions are the actions a built-in API declares, as a connection of it
-// would hold them; nil for anything else. Its actions take no settings.
-func builtinActions(name string) map[string]*Action {
-	info, ok := adapter.Lookup(name)
-	if !ok || !info.Builtin || info.Actions == nil {
-		return nil
+	if c.checks != nil {
+		return c.checks.builtins[conn].Actions
 	}
-	specs, err := info.Actions(map[string]map[string]any{}, nil)
-	if err != nil {
-		return nil
-	}
-	out := map[string]*Action{}
-	for an, spec := range specs {
-		out[an] = &Action{Spec: &spec}
-	}
-	return out
+	return nil
 }
 
 // Scopes is connection conn's scopes.
-func (c *Config) Scopes(conn string) map[string]*Scope {
+func (c *Config) Scopes(conn string) map[string]adapter.ScopeSpec {
 	if cn := c.Connections[conn]; cn != nil {
-		return cn.Scopes
+		return cn.Vocabulary.Scopes
 	}
 	return nil
 }
@@ -398,24 +417,18 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 }
 
 // AdapterConnection is what connection name is opened with, apart from its
-// secrets, which the controller reads from their mounts: its settings keyed as
-// in config.yaml, with its repos and the owner beside them, and each agent's
-// grant on it. ok is false when there is no such connection.
+// secrets, which the controller reads from their mounts: the owner, its repos,
+// settings, CEL values, actions and scopes as written, and each agent's grant
+// on it. ok is false when there is no such connection.
 func (c *Config) AdapterConnection(name string) (adapterName string, conn adapter.Connection, ok bool) {
 	cn := c.Connections[name]
 	if cn == nil {
 		return "", adapter.Connection{}, false
 	}
-	settings := connSettings(cn)
-	settings["owner"] = c.Owner
-	conn = adapter.Connection{Name: name, Settings: settings, Grants: map[string]adapter.Grant{}}
-	for an, a := range cn.Actions {
-		if a != nil && a.Spec != nil {
-			if conn.Actions == nil {
-				conn.Actions = map[string]map[string]any{}
-			}
-			conn.Actions[an] = a.Spec.Settings
-		}
+	conn = adapter.Connection{
+		Name: name, Owner: c.Owner, Repos: cn.Repos, Values: c.Values(name),
+		Settings: toCEL(reflect.ValueOf(cn.Settings)).(map[string]any),
+		Actions:  cn.Actions, Scopes: cn.Scopes, Grants: map[string]adapter.Grant{},
 	}
 	for agent, grants := range c.Agents {
 		if grants[name] != nil {
@@ -525,8 +538,8 @@ func (g *Grant) RepoWide() bool {
 // there is no subject to bind to, so an entry must name its reach: a read
 // target: repo (the connection's repos), a write a scope with a target.
 const (
-	TargetSubject = "subject" // the default: only the run's subject
-	TargetRepo    = "repo"    // the subject's repo, or off its connection the connection's repos
+	TargetSubject = adapter.TargetSubject // the default: only the run's subject
+	TargetRepo    = adapter.TargetRepo    // the subject's repo, or off its connection the connection's repos
 )
 
 // GrantEntry is one read: or act: entry, written as `action`, `action: scope`, or
@@ -537,138 +550,3 @@ type GrantEntry struct {
 	Max    int    // 0 means Limits.CallsPerRun
 	Target string // TargetSubject or TargetRepo
 }
-
-// Action is one resource.action of the vocabulary.
-type Action struct {
-	REST       []RESTRoute    `yaml:"rest"`
-	GraphQL    []GraphQLRoute `yaml:"graphql"`
-	BodyFields []string       `yaml:"body_fields"` // fields that get markers, e.g. comments[].body
-	Builtin    string         `yaml:"builtin"`     // review-delivery, push, or create-ref
-	// RedirectHosts are hosts a read may follow redirects to (Actions logs).
-	RedirectHosts []string `yaml:"redirect_hosts"`
-	// Token public makes a read go out with the public token (anonymous when none
-	// is configured) to a repo outside the watched ones, any number in it: public
-	// data, which no write and no read of a watched repo ever reaches this way.
-	Token string `yaml:"token"`
-	// Settings are any other keys, which only an adapter that declares its own
-	// actions (adapter.Info.Actions, such as Slack's webhook:) may have.
-	Settings map[string]any `yaml:",inline"`
-	// Spec is the adapter's account of an action it declares itself; nil for a
-	// config-defined one.
-	Spec *adapter.ActionSpec `yaml:"-"`
-}
-
-// TokenPublic is the one value of an action's token:.
-const TokenPublic = "public"
-
-// Built-ins: the two hardened engine paths.
-const (
-	BuiltinReviewDelivery = "review-delivery"
-	BuiltinPush           = "push"
-	BuiltinCreateRef      = "create-ref"
-)
-
-// IsRead reports whether the action only reads: GETs and GraphQL queries, no
-// built-in. Reads go in a grant's read:, everything else in act:.
-func (a *Action) IsRead() bool {
-	if a.Spec != nil {
-		return a.Spec.Read
-	}
-	if a.Builtin != "" || (len(a.REST) == 0 && len(a.GraphQL) == 0) {
-		return false
-	}
-	for _, r := range a.REST {
-		if r.Method != "GET" {
-			return false
-		}
-	}
-	for _, g := range a.GraphQL {
-		if g.Query == "" {
-			return false
-		}
-	}
-	return true
-}
-
-// RESTRoute matches REST requests by method, path, and a predicate over the body.
-type RESTRoute struct {
-	Method  string      `yaml:"method"`
-	Path    string      `yaml:"path"` // with {repo}, {number}, {id} placeholders
-	When    policy.Expr `yaml:"when"`
-	Require []string    `yaml:"require"` // body fields that must be present
-}
-
-// GraphQLRoute matches one top-level mutation (or, for reads, query) field.
-type GraphQLRoute struct {
-	Mutation string      `yaml:"mutation"`
-	Query    string      `yaml:"query"`
-	When     policy.Expr `yaml:"when"`
-	// Node maps input variables holding node ids to the type they must resolve to.
-	Node map[string]string `yaml:"node"`
-}
-
-// Scope narrows an action: read-only fetches, then CEL over them and the request.
-type Scope struct {
-	Fetch  Named[Fetch]       `yaml:"fetch"` // in order; each may use the ones before it
-	Let    Named[policy.Expr] `yaml:"let"`   // in order, after the fetches
-	Allow  policy.Expr        `yaml:"allow"`
-	Judge  *Judge             `yaml:"judge"`
-	Inputs map[string]string  `yaml:"inputs"` // name to shape, for verify
-	Verify *Verify            `yaml:"verify"`
-	// Target is what calls under this scope may reach when the grant is off the
-	// subject's connection (repo); without it, such a write is refused at load.
-	Target string `yaml:"target"`
-}
-
-// Fetch is one read: exactly one of GraphQL, REST, Audit, or Snapshot.
-type Fetch struct {
-	GraphQL string `yaml:"graphql"`
-	// REST is "GET /path", whose {placeholders} are CEL over what came before.
-	REST     string      `yaml:"rest"`
-	Audit    *AuditFetch `yaml:"audit"`
-	Snapshot string      `yaml:"snapshot"` // ci or subject
-	// IgnoreChecks names a config key listing checks the ci snapshot leaves out.
-	IgnoreChecks string                 `yaml:"ignore_checks"`
-	Vars         map[string]policy.Expr `yaml:"vars"`
-	Paginate     Paginate               `yaml:"paginate"`
-	RetryWhile   *RetryWhile            `yaml:"retry_while"`
-}
-
-// Snapshot fetch kinds.
-const (
-	SnapshotCI      = "ci"
-	SnapshotSubject = "subject"
-)
-
-// AuditFetch reads the engine's audit log, for example the agent's own latest
-// comment that mentioned someone.
-type AuditFetch struct {
-	Agent    policy.Expr `yaml:"agent"`
-	Action   string      `yaml:"action"`
-	Mentions policy.Expr `yaml:"mentions"`
-	Latest   bool        `yaml:"latest"`
-}
-
-// RetryWhile re-runs a fetch while Expr holds, for lazily computed fields like
-// mergeable.
-type RetryWhile struct {
-	Expr  policy.Expr `yaml:"expr"`
-	Times int         `yaml:"times"`
-	Every Duration    `yaml:"every"`
-}
-
-// Judge is one LLM call with no tools, run only after allow holds.
-type Judge struct {
-	SkipIf   policy.Expr `yaml:"skip_if"`
-	Criteria string      `yaml:"criteria"` // a criteria file in the agents ConfigMap
-	Input    policy.Expr `yaml:"input"`
-}
-
-// Verify runs a script in a sandbox pod; its exit code is the answer.
-type Verify struct {
-	Image  string `yaml:"image"` // a key of images:
-	Script string `yaml:"script"`
-}
-
-// Verify input shapes: values are passed as env vars only after they match.
-var InputShapes = map[string]bool{"sha": true, "int": true, "login": true}

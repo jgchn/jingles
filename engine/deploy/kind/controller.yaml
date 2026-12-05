@@ -1,0 +1,16 @@
+# The controller on kind steps every second and is probed every second, so the job's
+# checks wait on what they check rather than on the loop's 5s tick or a 10s probe. The
+# startup probe still allows 5 minutes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jingles-controller
+spec:
+  template:
+    spec:
+      containers:
+        - name: controller
+          env:
+            - { name: JINGLES_TICK, value: 1s }
+          startupProbe: { periodSeconds: 1, failureThreshold: 300 }
+          readinessProbe: { periodSeconds: 1 }

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/adaptertest"
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 func TestPinnedConfigMaps(t *testing.T) {

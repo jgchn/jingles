@@ -15,10 +15,11 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -143,7 +144,7 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	}
 	if a != nil && a.Checkout != core.CheckoutNone {
 		if h, err := e.d.Sources.Handle(ctx, r.Subject.Origin); err == nil {
-			if ws, ok := h.(adapter.Workspace); ok {
+			if ws, ok := adapter.As[adapter.Workspace](h); ok {
 				if err := ws.Cleanup(ctx, adapterRun(cfg, a, r)); err != nil {
 					e.d.Log.Warn("cleaning up a run's workspace", "run", r.ID, "err", err)
 				}
@@ -158,7 +159,12 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	if r.CostUSD == 0 && a.Runtime == core.RuntimeClaude {
 		e.costUnknown(ctx, cfg, r)
 	}
-	e.applyRunEnd(ctx, cfg, p, a, r)
+	// Its end reads the subject, which a connection not connected since a
+	// restart may not have migrated: it waits for the connection
+	// (applyWaitingEnds).
+	if e.ready[r.Subject.Origin] {
+		e.applyRunEnd(ctx, cfg, p, a, r)
+	}
 }
 
 // applyRunEnd carries out a succeeded run's end and records that it did. An end
@@ -173,13 +179,17 @@ func (e *Engine) applyRunEnd(ctx context.Context, cfg *config.Config, p pinned, 
 	}
 }
 
-// applyMissedEnds carries out the ends of succeeded runs a crash left undone.
+// applyMissedEnds carries out the ends of succeeded runs a crash left undone,
+// or that waited for their connection, once it is ready.
 func (e *Engine) applyMissedEnds(ctx context.Context, cfg *config.Config) error {
 	runs, err := e.d.Store.EndsToApply(ctx)
 	if err != nil {
 		return err
 	}
 	for _, r := range runs {
+		if !e.ready[r.Subject.Origin] {
+			continue
+		}
 		p := e.setFor(r)
 		var a *agentfile.Agent
 		if p.set != nil {
@@ -324,19 +334,20 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		if r.Status == core.RunRunning {
 			busy[r.Subject] = true
 			free--
-			if isBackfill(r) {
+			if e.isBackfill(r) {
 				firstSight--
 			}
 		}
 	}
-	slices.SortStableFunc(runs, func(a, b *core.Run) int { return startRank(a) - startRank(b) })
+	slices.SortStableFunc(runs, func(a, b *core.Run) int { return e.startRank(a) - e.startRank(b) })
 	failed := map[string]bool{}
 	for _, r := range runs {
 		if free <= 0 {
 			return
 		}
-		backfill := isBackfill(r)
-		if r.Status != core.RunQueued || busy[r.Subject] || (backfill && firstSight <= 0) {
+		backfill := e.isBackfill(r)
+		// A connection that is not ready keeps its runs queued.
+		if r.Status != core.RunQueued || busy[r.Subject] || (backfill && firstSight <= 0) || !e.ready[r.Subject.Origin] {
 			continue
 		}
 		if f, ok := e.launchFails[r.ID]; ok && e.now().Before(f.next) {
@@ -358,15 +369,15 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 
 // isBackfill reports whether r is a first-sight run on a kind after its
 // adapter's first (GitHub's issues), which shares half the slots at most.
-func isBackfill(r *core.Run) bool {
-	return kindRank(r.Subject) > 0 && r.Trigger == agentfile.FirstSight
+func (e *Engine) isBackfill(r *core.Run) bool {
+	return e.kindRank(r.Subject) > 0 && r.Trigger == agentfile.FirstSight
 }
 
 // startRank orders queued runs: by kind in the order their adapter lists them
 // (GitHub's PRs before issues), and a first-sight run after the other runs of
 // its kind.
-func startRank(r *core.Run) int {
-	rank := 2 * kindRank(r.Subject)
+func (e *Engine) startRank(r *core.Run) int {
+	rank := 2 * e.kindRank(r.Subject)
 	if r.Trigger == agentfile.FirstSight {
 		rank++
 	}
@@ -375,17 +386,14 @@ func startRank(r *core.Run) int {
 
 // kindRank is key's kind's place in its adapter's Info.Kinds, where an adapter
 // lists first the kind whose runs go first.
-func kindRank(key core.SubjectKey) int {
-	info, ok := adapter.Lookup(adapter.ForConnection(key.Origin))
-	if !ok {
-		return 0
-	}
-	for i, k := range info.Kinds {
+func (e *Engine) kindRank(key core.SubjectKey) int {
+	kinds := e.d.Registry.Kinds(key.Origin)
+	for i, k := range kinds {
 		if k.Kind == key.Kind {
 			return i
 		}
 	}
-	return len(info.Kinds)
+	return len(kinds)
 }
 
 // start launches one queued run. It reports whether the run started, and whether
@@ -522,11 +530,14 @@ func imageKey(a *agentfile.Agent) string {
 func (e *Engine) prepare(ctx context.Context, cfg *config.Config, a *agentfile.Agent, r *core.Run) (adapter.PodPatch, bool) {
 	key := r.Subject
 	h, err := e.d.Sources.Handle(ctx, key.Origin)
+	if engadapter.Unavailable(err) {
+		return adapter.PodPatch{}, false // the outage is alerted where it is found
+	}
 	if err != nil {
 		e.alert(ctx, "config", fmt.Sprintf("Preparing %s run %d on %s: %v", r.Agent, r.ID, key, err), &key)
 		return adapter.PodPatch{}, false
 	}
-	ws, ok := h.(adapter.Workspace)
+	ws, ok := adapter.As[adapter.Workspace](h)
 	if !ok {
 		e.alert(ctx, "config", fmt.Sprintf("%s checks out code, but connection %s has no workspace; run %d waits", r.Agent, key.Origin, r.ID), &key)
 		return adapter.PodPatch{}, false
@@ -545,7 +556,7 @@ func (e *Engine) runVars(ctx context.Context, snap core.Snapshot) map[string]str
 	if err != nil {
 		return nil
 	}
-	if rv, ok := h.(adapter.RunVars); ok {
+	if rv, ok := adapter.As[adapter.RunVars](h); ok {
 		return rv.RunVars(snap)
 	}
 	return nil
@@ -578,7 +589,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 	if rc.Earlier, err = e.earlier(ctx, r); err != nil {
 		return err
 	}
-	fb, err := e.d.Store.ReviewFeedbackFor(ctx, a.Name, e.now().Add(-FeedbackWindow))
+	fb, err := e.d.Store.FeedbackFor(ctx, a.Name, e.now().Add(-FeedbackWindow))
 	if err != nil {
 		return err
 	}
@@ -586,9 +597,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 		if i == maxFeedback {
 			break
 		}
-		rc.Feedback = append(rc.Feedback, core.Feedback{
-			Subject: f.Subject, Path: f.Path, Line: f.Line, Finding: f.Finding, Signal: f.Signal, At: f.Created,
-		})
+		rc.Feedback = append(rc.Feedback, f.Feedback)
 	}
 	dir := k8s.RunDir(cfg.Cluster.DataDir, r.ID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

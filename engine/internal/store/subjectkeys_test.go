@@ -3,13 +3,15 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // The subject key migration on a database as the engine left it before: the one
@@ -69,6 +71,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Schemas = testSchemas
 	defer s.Close()
 	pr1 := ghKey(core.KindPR, "o/r#1")
 	issue2 := ghKey(core.KindIssue, "o/r#2")
@@ -88,9 +91,19 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("next run id = %d, %v", next.ID, err)
 	}
 
+	// Its snapshots are in the old form until the adapter migrates them.
+	if _, err := s.GetSubject(ctx, pr1); !errors.Is(err, ErrLegacySnapshot) {
+		t.Errorf("an old snapshot reads as %v", err)
+	}
+	if n := migrateLegacy(t, s, "github"); n != 4 {
+		t.Errorf("%d old snapshots, want 4", n)
+	}
 	snap, err := s.GetSubject(ctx, pr1)
-	if p, ok := snap.(*ghRow); err != nil || !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" {
-		t.Errorf("PR snapshot = %+v, %v", snap, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" || snap.CEL()["author"] != "jgchn" {
+		t.Errorf("PR snapshot = %+v", snap)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
 		t.Errorf("open PRs = %v, %v", got, err)
@@ -136,10 +149,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if u, err := s.UnsettledAudit(ctx); err != nil || len(u) != 1 || u[0].Subject != issue2 {
 		t.Errorf("unsettled = %+v, %v", u, err)
 	}
-	if d, err := s.GetReviewDraft(ctx, 4); err != nil || d.Subject != pr1 {
-		t.Errorf("review draft = %+v, %v", d, err)
+	if d, err := s.GetRecord(ctx, "github", "review_drafts", "4"); err != nil || !strings.Contains(string(d.Value), `"subject":"`+pr1.String()+`"`) {
+		t.Errorf("review draft = %s, %v", d.Value, err)
 	}
-	if f, err := s.ReviewFeedbackFor(ctx, "pr-fixer", time.Time{}); err != nil || len(f) != 1 || f[0].Subject != pr1 {
+	if f, err := s.FeedbackFor(ctx, "pr-fixer", time.Time{}); err != nil || len(f) != 1 || f[0].Subject != pr1 {
 		t.Errorf("feedback = %+v, %v", f, err)
 	}
 	if first, err := s.RecordPing(ctx, "ready", pr1, "abc", t0); err != nil || first {
@@ -164,7 +177,8 @@ func TestSubjectKeyMigration(t *testing.T) {
 }
 
 // ghRow reads the GitHub snapshots the migration writes (types github.pr and
-// github.issue) without the GitHub adapter, which the store's tests do not link.
+// github.issue), and a stand-in github adapter has their kinds, without the
+// GitHub adapter, which the store's tests do not link.
 type ghRow struct {
 	kind     core.SubjectKind
 	Origin   string
@@ -201,4 +215,6 @@ func (r *ghRow) ClosedTime() time.Time { return r.ClosedAt }
 func (r *ghRow) Label() string         { return r.Key().ID }
 func (r *ghRow) URL() string           { return "" }
 func (r *ghRow) Scope() string         { return r.Repo }
-func (r *ghRow) CEL() map[string]any   { return nil }
+func (r *ghRow) CEL() map[string]any {
+	return map[string]any{"state": r.State, "author": r.Author}
+}

@@ -1,9 +1,12 @@
 // Command configure renders engine/deploy/jingles.env into the kustomize overlays
-// under engine/deploy/generated/: the deploy and its verify Jobs. It runs client-side only: it never contacts the cluster, applies
-// nothing, and never prints a secret. Run it from engine/ (make engine-deploy-config).
+// under engine/deploy/generated/: the deploy, its adapter pods (adapters/, which
+// also applies alone), and its verify Jobs. It runs client-side only: it never
+// contacts the cluster, applies nothing, and never prints a secret. Run it from
+// engine/ (make engine-deploy-config).
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,10 +18,9 @@ import (
 	"slices"
 	"strings"
 
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // maxAgentsBytes keeps the agents ConfigMap under Kubernetes' 1 MiB object limit,
@@ -35,6 +37,8 @@ func main() {
 	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, and settings.yaml")
 	flag.StringVar(&o.agents, "agents", "../config/agents", "the agent files, with grants/ in it")
 	flag.StringVar(&o.out, "out", "deploy/generated", "where the overlays go; emptied first")
+	flag.StringVar(&o.repo, "repo", "..", "the repo root, with adapters/ and adapterkit/")
+	flag.StringVar(&o.tokens, "tokens-key", "", "the key adapter tokens come from; made if missing (default adapter-tokens.key beside -env)")
 	flag.Parse()
 	if err := configure(o, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "configure:", err)
@@ -44,7 +48,7 @@ func main() {
 		"  kubectl kustomize %[1]s | less\nthen apply it yourself (engine/deploy/README.md).\n", o.out)
 }
 
-type options struct{ env, deploy, agents, out string }
+type options struct{ env, deploy, agents, out, repo, tokens string }
 
 func configure(o options, log io.Writer) error {
 	text, err := os.ReadFile(o.env)
@@ -75,14 +79,26 @@ func configure(o options, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	set, err := agentfile.LoadDir(o.agents)
+	cfg, reg, done, err := checkAdapters(context.Background(), cfg)
+	defer done()
+	if err != nil {
+		return err
+	}
+	set, err := agentfile.LoadDir(o.agents, reg)
 	if err != nil {
 		return fmt.Errorf("%s: %w", o.agents, err)
 	}
 	if err := checkAgents(set, cfg, log); err != nil {
 		return err
 	}
-	return render(o.out, o.deploy, v, cfg, configYAML, set.Files, sourceCommit(o.agents, log))
+	if o.tokens == "" {
+		o.tokens = filepath.Join(filepath.Dir(o.env), "adapter-tokens.key")
+	}
+	key, err := tokenKey(o.tokens, log)
+	if err != nil {
+		return err
+	}
+	return render(o.out, o.deploy, o.repo, v, cfg, configYAML, set.Files, sourceCommit(o.agents, log), key)
 }
 
 // readGrants reads every *.yaml in dir, by file name.

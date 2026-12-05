@@ -1,0 +1,238 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
+)
+
+// Checker asks connections' adapters about them; *engadapter.Connections is
+// one. Its errors wrap engadapter.ErrUnavailable when the adapter could not
+// be asked.
+type Checker interface {
+	// Reported is what connection conn's adapter reported of itself.
+	Reported(conn string) (rpc.Info, error)
+	// Check runs /v1/check on connection conn's adapter.
+	Check(ctx context.Context, conn string, req rpc.CheckRequest) (rpc.CheckResponse, error)
+}
+
+// checks is what a config's adapters said of it.
+type checks struct {
+	off      map[string]error              // connections that may not be used, and why
+	dropped  map[string]error              // agents whose grants failed, and why
+	builtins map[string]adapter.Vocabulary // the built-ins' vocabularies
+}
+
+// errNotChecked is a config no adapter has checked yet.
+var errNotChecked = fmt.Errorf("config.yaml's connections are not checked yet: %w", engadapter.ErrUnavailable)
+
+// Checked is c with every connection checked by its adapter, as config.yaml's
+// load once did with adapters compiled in: its settings with defaults filled
+// in, its actions and scopes as a vocabulary, and the grants on it checked
+// against that. A connection that fails its check, or whose adapter cannot be
+// asked, is off (Off) until a later Checked passes; an agent with a grant
+// that fails is left out of Agents (Dropped). Grants on an off connection stay
+// unchecked. c itself is unchanged.
+func (c *Config) Checked(ctx context.Context, ch Checker) *Config {
+	out := *c
+	out.checks = &checks{off: map[string]error{}, dropped: map[string]error{}, builtins: map[string]adapter.Vocabulary{}}
+	out.kinds = map[string][]adapter.KindSchema{}
+	out.connValues = maps.Clone(c.connValues)
+	out.Connections = make(map[string]*Connection, len(c.Connections))
+	for _, name := range sortedKeys(c.Connections) {
+		cn := *c.Connections[name]
+		out.Connections[name] = &cn
+		if err := out.checkConnection(ctx, ch, name, &cn); err != nil {
+			out.checks.off[name] = err
+		}
+	}
+	for _, name := range engadapter.Builtins {
+		if err := out.checkBuiltin(ctx, ch, name); err != nil {
+			out.checks.off[name] = err
+		}
+	}
+	out.Agents = map[string]AgentGrants{}
+	for _, agent := range sortedKeys(c.Agents) {
+		var e errs
+		for _, conn := range sortedKeys(c.Agents[agent]) {
+			if out.checks.off[conn] == nil {
+				out.checkGrant(fmt.Sprintf("agents.%s.%s", agent, conn), conn, c.Agents[agent][conn], &e)
+			}
+		}
+		if len(e) > 0 {
+			out.checks.dropped[agent] = errors.Join(e...)
+			continue
+		}
+		out.Agents[agent] = c.Agents[agent]
+	}
+	return &out
+}
+
+func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, cn *Connection) error {
+	info, err := ch.Reported(name)
+	if err != nil {
+		return err
+	}
+	c.kinds[name] = info.Kinds
+	path := "connections." + name
+	raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
+	raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	if info.ChecksSettings {
+		resp, err := ch.Check(ctx, name, rpc.CheckRequest{Settings: raw})
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		delete(resp.Settings, "repos") // stays in Repos, which grants check against
+		cn.Settings = resp.Settings
+	}
+	c.connValues[name] = c.valuesOn(cn)
+	switch {
+	case info.ChecksActions:
+		resp, err := ch.Check(ctx, name, rpc.CheckRequestOf(raw, adapter.Definitions{
+			Actions: cn.Actions, Scopes: cn.Scopes, Secrets: sortedKeys(cn.Secrets),
+			Values: c.connValues[name], Images: sortedKeys(c.Images),
+		}))
+		if engadapter.Unavailable(err) {
+			return err
+		}
+		// Each problem's message leads with its path under the connection.
+		var e []error
+		for _, err := range unjoin(err) {
+			e = append(e, fmt.Errorf("%s.%w", path, err))
+		}
+		if len(e) > 0 {
+			return errors.Join(e...)
+		}
+		if resp.Vocabulary != nil {
+			cn.Vocabulary = *resp.Vocabulary
+		}
+	case len(cn.Actions) > 0 || len(cn.Scopes) > 0:
+		return fmt.Errorf("%s: a %s connection has no actions or scopes", path, cn.Adapter)
+	}
+	return nil
+}
+
+// checkBuiltin checks a built-in, which has no settings and no definitions:
+// an API among them has a vocabulary all the same (the jingles API).
+func (c *Config) checkBuiltin(ctx context.Context, ch Checker, name string) error {
+	info, err := ch.Reported(name)
+	if err != nil {
+		return err
+	}
+	c.kinds[name] = info.Kinds
+	if !info.ChecksActions {
+		return nil
+	}
+	resp, err := ch.Check(ctx, name, rpc.CheckRequest{})
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if resp.Vocabulary != nil {
+		c.checks.builtins[name] = *resp.Vocabulary
+	}
+	return nil
+}
+
+// Off is why connection conn (or a built-in) may not be used now: it failed
+// its check, or its adapter could not be asked (wrapping
+// engadapter.ErrUnavailable); nil when it passed.
+func (c *Config) Off(conn string) error {
+	if c.checks == nil {
+		return errNotChecked
+	}
+	if err := c.checks.off[conn]; err != nil {
+		if engadapter.Unavailable(err) {
+			return fmt.Errorf("connection %s is off: %w", conn, err)
+		}
+		return fmt.Errorf("connection %s is off (%w): %w", conn, engadapter.ErrUnavailable, err)
+	}
+	return nil
+}
+
+// Dropped is why agent's grants are left out of Agents: one failed its check.
+func (c *Config) Dropped(agent string) error {
+	if c.checks == nil {
+		return nil
+	}
+	return c.checks.dropped[agent]
+}
+
+// schema is the schema of kind on connection conn, as its adapter reported it.
+func (c *Config) schema(conn string, kind core.SubjectKind) (adapter.KindSchema, bool) {
+	for _, k := range c.kinds[conn] {
+		if k.Kind == kind {
+			return k, true
+		}
+	}
+	return adapter.KindSchema{}, false
+}
+
+// Live is the config the controller runs on: the newest config.yaml that
+// loaded, checked by its adapters (Checked) whenever it reloads or they report
+// something new (Refresh). A connection that turns off, or an agent whose
+// grant fails, is alerted once per problem. It is safe for concurrent use.
+type Live struct {
+	Checker Checker
+	Alert   func(kind, text string) // nil only logs nothing
+
+	mu       sync.Mutex
+	raw      *Config
+	cur      atomic.Pointer[Config]
+	reported map[string]string // problems alerted, by connection or agent
+}
+
+// NewLive is the live config of raw, checked.
+func NewLive(ctx context.Context, raw *Config, ch Checker, alert func(kind, text string)) *Live {
+	l := &Live{Checker: ch, Alert: alert, reported: map[string]string{}}
+	l.Set(ctx, raw)
+	return l
+}
+
+// Get is the current checked config.
+func (l *Live) Get() *Config { return l.cur.Load() }
+
+// Set makes raw, a config.yaml that loaded, current, checked.
+func (l *Live) Set(ctx context.Context, raw *Config) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.raw = raw
+	l.check(ctx)
+}
+
+// Refresh checks the current config.yaml again, after its adapters reported.
+func (l *Live) Refresh(ctx context.Context) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.check(ctx)
+}
+
+func (l *Live) check(ctx context.Context) {
+	c := l.raw.Checked(ctx, l.Checker)
+	l.cur.Store(c)
+	problems := map[string]string{}
+	for conn, err := range c.checks.off {
+		// An adapter that cannot be asked is alerted where it is found.
+		if !engadapter.Unavailable(err) {
+			problems["connection "+conn] = c.Off(conn).Error()
+		}
+	}
+	for agent, err := range c.checks.dropped {
+		problems["agent "+agent] = fmt.Sprintf("agent %s is off: %v", agent, err)
+	}
+	for _, k := range slices.Sorted(maps.Keys(problems)) {
+		if l.reported[k] != problems[k] && l.Alert != nil {
+			l.Alert("config", problems[k])
+		}
+	}
+	l.reported = problems
+}

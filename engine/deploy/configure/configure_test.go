@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -28,7 +29,7 @@ func env(t *testing.T, overrides map[string]string) string {
 	fill := map[string]string{
 		"NAMESPACE": "jingles-test", "IMAGE": "ghcr.io/example/jingles:" + sha, "STORAGE_CLASS": "rwx",
 		"GITHUB_USER": "octo", "REPOS": "example/one,example/two", "GITHUB_TOKEN": "write-secret",
-		"GITHUB_READ_TOKEN": "read-secret", "LITELLM_KEY": "llm-secret",
+		"GITHUB_READ_TOKEN": "read-secret", "LITELLM_KEY": "llm-secret", "RUNTIME_IMAGE": "ghcr.io/example/runtime:" + sha,
 		"LITELLM_BASE_URL": "https://litellm.example.internal", "LITELLM_IP": "10.1.2.3",
 		"DEPS_EGRESS_CIDRS": "142.250.0.0/15, 104.16.0.0/13",
 		"SLACK_WEBHOOK_URL": "https://hooks.slack.com/triggers/secret",
@@ -54,14 +55,19 @@ func env(t *testing.T, overrides map[string]string) string {
 // run renders with the fixture agents into a temp dir and returns it.
 func run(t *testing.T, envText, agents string) (string, string, error) {
 	t.Helper()
-	dir := t.TempDir()
+	return runIn(t, t.TempDir(), envText, agents)
+}
+
+// runIn renders into dir/generated, with jingles.env and the token key in dir.
+func runIn(t *testing.T, dir, envText, agents string) (string, string, error) {
+	t.Helper()
 	envFile := filepath.Join(dir, "jingles.env")
 	if err := os.WriteFile(envFile, []byte(envText), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "generated")
 	var log bytes.Buffer
-	err := configure(options{env: envFile, deploy: "..", agents: agents, out: out}, &log)
+	err := configure(options{env: envFile, deploy: "..", agents: agents, out: out, repo: "../../.."}, &log)
 	return out, log.String(), err
 }
 
@@ -86,6 +92,11 @@ func TestRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
+	cfg, _, done, err := checkAdapters(context.Background(), cfg)
+	defer done()
+	if err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
 	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
 		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
@@ -94,7 +105,7 @@ func TestRender(t *testing.T) {
 	if cfg.Issues.Backfill {
 		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
-	if cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || cfg.Actions("github")["pr.review.request"] == nil {
+	if _, ok := cfg.Actions("github")["pr.review.request"]; cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || !ok {
 		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions("github"))
 	}
 	for _, f := range []string{"agents/assigner.py", "agents/pr-fixer.md", "agents/CLAUDE.md"} {
@@ -147,6 +158,9 @@ func TestRenderRefuses(t *testing.T) {
 		"github sink":      {env(t, map[string]string{"ALERT_SINK": "github"}), "ALERT_ISSUE and GITHUB_ALERTS_TOKEN"},
 		"bad repo":         {env(t, map[string]string{"REPOS": "nope"}), "want owner/name"},
 		"bad deps cidr":    {env(t, map[string]string{"DEPS_EGRESS_CIDRS": "1.2.3.4"}), "not a CIDR"},
+		"moving runtime":   {env(t, map[string]string{"RUNTIME_IMAGE": "ghcr.io/example/runtime:latest"}), "RUNTIME_IMAGE tag"},
+		"bad memory":       {env(t, map[string]string{"ADAPTER_MEMORY": "github=1G"}), "ADAPTER_MEMORY"},
+		"bad adapter cidr": {env(t, map[string]string{"ADAPTER_EGRESS_CIDRS": "10.0.0.1"}), "ADAPTER_EGRESS_CIDRS"},
 		"grant in env key": {env(t, map[string]string{"POSTING": "sometimes"}), "POSTING must be one of"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -313,6 +327,9 @@ func TestKustomize(t *testing.T) {
 	if p := get(svc, "spec", "ports", 1); get(p, "name") != "api-proxy" || get(p, "port") != 8082 {
 		t.Errorf("Service ports: %v", get(svc, "spec", "ports"))
 	}
+	if p := get(svc, "spec", "ports", 2); get(p, "name") != "host-api" || get(p, "port") != 8083 {
+		t.Errorf("Service ports: %v", get(svc, "spec", "ports"))
+	}
 
 	agent := find(t, objs, "NetworkPolicy", "jingles-agent-egress")
 	egress := get(agent, "spec", "egress").([]any)
@@ -330,11 +347,25 @@ func TestKustomize(t *testing.T) {
 		get(r, "from", 0, "podSelector", "matchLabels", "jingles.io/role") != "agent" {
 		t.Errorf("controller ingress: %v", r)
 	}
+	if r := get(ingress, "spec", "ingress", 1); !slices.Equal(ports(r), []int{8083}) ||
+		get(r, "from", 0, "podSelector", "matchLabels", "jingles.io/role") != "adapter" || len(get(ingress, "spec", "ingress").([]any)) != 2 {
+		t.Errorf("controller ingress: %v", get(ingress, "spec", "ingress"))
+	}
+	adp := find(t, objs, "NetworkPolicy", "jingles-adapter")
+	if r := get(adp, "spec", "ingress"); len(r.([]any)) != 1 || !slices.Equal(ports(get(r, 0)), []int{8090}) ||
+		get(r, 0, "from", 0, "podSelector", "matchLabels", "jingles.io/role") != "controller" {
+		t.Errorf("adapter ingress: %v", r)
+	}
+	if e := get(adp, "spec", "egress").([]any); len(e) != 3 || !slices.Equal(ports(e[1]), []int{8083}) ||
+		get(e[1], "to", 0, "podSelector", "matchLabels", "jingles.io/role") != "controller" ||
+		!slices.Equal(ports(e[2]), []int{443}) || len(get(e[2], "to").([]any)) != 4 {
+		t.Errorf("adapter egress: DNS, the host API, and HTTPS to the deps CIDRs and any address: %v", e)
+	}
 	deps := find(t, objs, "NetworkPolicy", "jingles-deps-egress")
 	if get(deps, "spec", "egress", 1, "to", 1, "ipBlock", "cidr") != "104.16.0.0/13" {
 		t.Errorf("deps egress: %v", get(deps, "spec", "egress"))
 	}
-	for _, p := range []map[string]any{agent, deps} {
+	for _, p := range []map[string]any{agent, deps, adp} {
 		if ns := get(p, "spec", "egress", 0, "to", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); ns != "kube-system" {
 			t.Errorf("%s DNS namespace = %v, want kube-system", get(p, "metadata", "name"), ns)
 		}
@@ -363,20 +394,25 @@ func TestKustomize(t *testing.T) {
 		}
 		mounts = append(mounts, get(m, "mountPath").(string))
 	}
-	// The github and alerts connections' Secrets, by role, where their adapters look.
-	for _, dir := range []string{"github/write", "github/read", alertsSlackConn + "/" + alertsWebhook} {
-		if !slices.Contains(mounts, config.ConnectionSecretsDir+"/"+dir) {
-			t.Errorf("the controller does not mount connection Secret %s: %v", dir, mounts)
+	// No connection's Secret: each is its adapter pod's. Every connection's token.
+	for _, v := range get(dep, "spec", "template", "spec", "volumes").([]any) {
+		if name, _ := get(v, "secret", "secretName").(string); name != "" && !strings.HasPrefix(name, adapterPrefix) {
+			t.Errorf("the controller mounts Secret %s", name)
 		}
+	}
+	for _, conn := range []string{"github", alertsSlackConn, "jingles", "schedule"} {
+		if !slices.Contains(mounts, config.AdapterTokensDir+"/"+conn) {
+			t.Errorf("the controller does not mount %s's adapter token: %v", conn, mounts)
+		}
+		find(t, objs, "Secret", adapterPrefix+conn)
+		find(t, objs, "Deployment", adapterPrefix+conn)
 	}
 	var envNames []string
 	for _, e := range get(c, "env").([]any) {
 		envNames = append(envNames, get(e, "name").(string))
 	}
-	for _, n := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "LITELLM_KEY"} {
-		if !slices.Contains(envNames, n) {
-			t.Errorf("the controller has no %s", n)
-		}
+	if !slices.Equal(envNames, []string{"JINGLES_CONFIG", "LITELLM_KEY"}) {
+		t.Errorf("controller env: %v", envNames)
 	}
 	if get(find(t, objs, "PersistentVolumeClaim", "jingles-engine-data"), "spec", "storageClassName") != "rwx" {
 		t.Error("the PVC has no StorageClass")
@@ -441,7 +477,7 @@ func TestRenderValues(t *testing.T) {
 	}
 	// Last, since it skips without kubectl.
 	objs := kustomize(t, out)
-	for _, name := range []string{"jingles-agent-egress", "jingles-deps-egress"} {
+	for _, name := range []string{"jingles-agent-egress", "jingles-deps-egress", "jingles-adapter"} {
 		p := find(t, objs, "NetworkPolicy", name)
 		if ns := get(p, "spec", "egress", 0, "to", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); ns != "dns-system" {
 			t.Errorf("%s DNS namespace = %v, want dns-system", name, ns)
