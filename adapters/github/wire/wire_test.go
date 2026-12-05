@@ -36,3 +36,18 @@ func TestEnvSecrets(t *testing.T) {
 		t.Errorf("github-b's secrets = %q", c.Secrets)
 	}
 }
+
+// The environment's URLs fill in what a connection's settings leave out.
+func TestEnvURLs(t *testing.T) {
+	t.Setenv(EnvAPIURL, "http://fake")
+	t.Setenv(EnvGitURL, "")
+	own := map[string]any{"git_url": "file:///remotes"}
+	c := withEnvURLs(adapter.Connection{Settings: own})
+	if c.Settings["api_url"] != "http://fake" || c.Settings["git_url"] != "file:///remotes" || len(own) != 1 {
+		t.Errorf("settings = %v (own %v)", c.Settings, own)
+	}
+	t.Setenv(EnvAPIURL, "")
+	if c := withEnvURLs(adapter.Connection{}); c.Settings != nil {
+		t.Errorf("settings = %v", c.Settings)
+	}
+}

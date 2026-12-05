@@ -29,8 +29,12 @@ var Info = ghadapter.Info(func(ctx context.Context, c adapter.Connection) (any, 
 // Open opens connection c: a *ghapi.Conn, which is every capability the
 // adapter has.
 func Open(ctx context.Context, c adapter.Connection) (*ghapi.Conn, error) {
-	c = withEnvSecrets(c)
-	mirrors := &mirror.Mirrors{DataDir: c.DataDir}
+	c = withEnvSecrets(withEnvURLs(c))
+	set, err := ghadapter.SettingsOf(c)
+	if err != nil {
+		return nil, err
+	}
+	mirrors := &mirror.Mirrors{DataDir: c.DataDir, Remote: set.GitURL}
 	deps := ghadapter.Deps{
 		Mirrors: mirrors,
 		Reviews: func(api ghadapter.API) adapter.Upkeep {
@@ -66,6 +70,29 @@ func withEnvSecrets(c adapter.Connection) adapter.Connection {
 		}
 	}
 	c.Secrets = secrets
+	return c
+}
+
+// EnvAPIURL and EnvGitURL, set in the adapter's environment, point every
+// connection without its own api_url or git_url at another GitHub: the
+// end-to-end job's fakegithub (githubtest).
+const (
+	EnvAPIURL = "JINGLES_GITHUB_API_URL"
+	EnvGitURL = "JINGLES_GITHUB_GIT_URL"
+)
+
+// withEnvURLs is c with EnvAPIURL and EnvGitURL filled in.
+func withEnvURLs(c adapter.Connection) adapter.Connection {
+	settings := maps.Clone(c.Settings)
+	for key, env := range map[string]string{"api_url": EnvAPIURL, "git_url": EnvGitURL} {
+		if v := os.Getenv(env); v != "" && settings[key] == nil {
+			if settings == nil {
+				settings = map[string]any{}
+			}
+			settings[key] = v
+		}
+	}
+	c.Settings = settings
 	return c
 }
 

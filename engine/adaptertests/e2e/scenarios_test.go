@@ -2,12 +2,12 @@ package e2e
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/githubtest"
 )
 
 const fixed = "package sim\n\nfunc Route(n int) int { return max(n, 0) }\n"
@@ -18,8 +18,8 @@ const fixed = "package sim\n\nfunc Route(n int) int { return max(n, 0) }\n"
 func TestMyPRLoop(t *testing.T) {
 	w := newWorld(t)
 	w.branch("fix-route", map[string]string{"route.go": "package sim\n\nfunc Route(n int) int { return n + 0 }\n"})
-	pr := w.gh.addPR(owner, "Fix routing", "", "fix-route")
-	headA := w.gh.head(pr)
+	pr := w.gh.AddPR(owner, "Fix routing", "", "fix-route")
+	headA := w.gh.Head(pr)
 	w.expect("pr-reviewer", 1, plan{
 		sh: "jingles-gh api POST /repos/" + repo + "/pulls/1/reviews --input \"$P/r1.json\"",
 		files: map[string]any{"r1.json": map[string]any{"event": "COMMENT", "commit_id": headA, "body": "One thing.",
@@ -28,7 +28,7 @@ func TestMyPRLoop(t *testing.T) {
 	})
 	w.step() // first sight: green CI opens the hold, and the review runs
 	w.wantRuns(1, "pr-reviewer/first_sight/running/")
-	finding := w.gh.inlineIDs(1)
+	finding := w.gh.InlineIDs(1)
 	if len(finding) != 1 {
 		t.Fatalf("inline comments = %v\n%s", finding, w.logs())
 	}
@@ -45,8 +45,8 @@ func TestMyPRLoop(t *testing.T) {
 	})
 	w.step() // the review ends CONTINUE: the fixer runs, pushes, and replies
 	w.wantRuns(1, "pr-reviewer/first_sight/succeeded/CONTINUE", "pr-fixer/next/running/")
-	headB := w.gh.head(pr)
-	if headB == headA || git(t, w.gh.bare, "show", headB+":route.go") != strings.TrimSpace(fixed) {
+	headB := w.gh.Head(pr)
+	if headB == headA || git(t, w.gh.Bare(), "show", headB+":route.go") != strings.TrimSpace(fixed) {
 		t.Fatalf("the push did not land: head %s\n%s", headB, w.logs())
 	}
 	w.expect("pr-reviewer", 2, plan{
@@ -77,7 +77,7 @@ func TestMyPRLoop(t *testing.T) {
 		!strings.Contains(p[0], "https://github.com/"+repo+"/pull/1") {
 		t.Errorf("pings = %q", p)
 	}
-	if !w.gh.thrs[fmt.Sprintf("PRRT_%d", finding[0])].resolved {
+	if !w.gh.Resolved(fmt.Sprintf("PRRT_%d", finding[0])) {
 		t.Error("the thread is not resolved")
 	}
 	w.wantAudit(1, "pr-reviewer", "pr.review/ok", "pr.thread.resolve/ok", "pr.review/ok")
@@ -89,8 +89,8 @@ func TestMyPRLoop(t *testing.T) {
 func TestOthersPRApproved(t *testing.T) {
 	w := newWorld(t)
 	w.branch("docs", map[string]string{"README.md": "# sim\n\nRoutes requests.\n"})
-	pr := w.gh.addPR("alice", "Document routing", "", "docs")
-	w.gh.change(1, func(s *fakeSubject) { s.requestMe(w.clock.Now()) })
+	pr := w.gh.AddPR("alice", "Document routing", "", "docs")
+	w.gh.Change(1, func(s *githubtest.Subject) { s.RequestReview(owner, w.clock.Now()) })
 	w.expect("pr-reviewer", 1, plan{
 		sh: strings.Join([]string{
 			// Outside its grant: refused by api-proxy, and never sent to GitHub.
@@ -99,7 +99,7 @@ func TestOthersPRApproved(t *testing.T) {
 		}, "\n"),
 		files: map[string]any{
 			"comment.json": map[string]any{"body": "Thanks!"},
-			"approve.json": map[string]any{"event": "APPROVE", "commit_id": w.gh.head(pr), "body": "Looks good."},
+			"approve.json": map[string]any{"event": "APPROVE", "commit_id": w.gh.Head(pr), "body": "Looks good."},
 		},
 		result: "VERDICT: READY (clean)",
 	})
@@ -107,7 +107,7 @@ func TestOthersPRApproved(t *testing.T) {
 	w.step()
 	w.wantRuns(1, "pr-reviewer/first_sight/succeeded/READY")
 	w.wantWrites([]string{"POST /repos/" + repo + "/pulls/1/reviews"})
-	if rv := w.gh.reviewsOf(1); len(rv) != 1 || rv[0].(map[string]any)["state"] != "APPROVED" {
+	if rv := w.gh.Reviews(1); len(rv) != 1 || rv[0]["state"] != "APPROVED" {
 		t.Errorf("reviews = %v", rv)
 	}
 	if p := w.pings(); len(p) != 0 {
@@ -125,12 +125,12 @@ func TestOthersPRApproved(t *testing.T) {
 func TestAssignerRequestsMe(t *testing.T) {
 	w := newWorld(t)
 	w.branch("sched", map[string]string{"route.go": "package sim\n\nfunc Route(n int) int { return 2 * n }\n"})
-	w.gh.addPR("alice", "Double the route", "@jgchn could you take a look?", "sched")
+	w.gh.AddPR("alice", "Double the route", "@jgchn could you take a look?", "sched")
 	w.step()
 	w.step()
 	w.wantRuns(1, "pr-assigner/first_sight/succeeded/ASSIGN")
 	w.wantWrites([]string{"POST /repos/" + repo + "/pulls/1/requested_reviewers"})
-	if got := w.gh.subs[1].requested; !slices.Equal(got, []string{owner}) {
+	if got := w.gh.Subject(1).Requested; !slices.Equal(got, []string{owner}) {
 		t.Errorf("requested = %v", got)
 	}
 	// The request is the reviewer's trigger on the next look, as the next poll's today.
@@ -149,9 +149,9 @@ func TestAssignerRequestsMe(t *testing.T) {
 func TestCIApproverSuggests(t *testing.T) {
 	w := newWorld(t)
 	w.branch("docs", map[string]string{"README.md": "# sim\n\nRoutes requests.\n"})
-	w.gh.addPR("bob", "Document routing", "", "docs")
-	w.gh.change(1, func(s *fakeSubject) { s.requestMe(w.clock.Now()) })
-	w.gh.holdRun(1)
+	w.gh.AddPR("bob", "Document routing", "", "docs")
+	w.gh.Change(1, func(s *githubtest.Subject) { s.RequestReview(owner, w.clock.Now()) })
+	w.gh.HoldRun(1)
 	w.step()
 	w.step()
 	w.wantRuns(1, "pr-ci-approver/first_sight/succeeded/LOOKS_SAFE")
@@ -167,7 +167,7 @@ func TestCIApproverSuggests(t *testing.T) {
 // with a thumbs-up, and the reviewer assigns her.
 func TestIssueReviewerAsksThenAssigns(t *testing.T) {
 	w := newWorld(t)
-	w.gh.addIssue("frank", "Crash on negative n")
+	w.gh.AddIssue("frank", "Crash on negative n")
 	w.expect("issue-reviewer", 1, plan{
 		sh:     "jingles-gh api POST /repos/" + repo + "/issues/1/comments --input \"$P/ask.json\"",
 		files:  map[string]any{"ask.json": map[string]any{"body": "Could I assign this to you, @erin? You wrote `route.go`."}},
@@ -182,15 +182,15 @@ func TestIssueReviewerAsksThenAssigns(t *testing.T) {
 	w.step()
 	w.step()
 	w.wantRuns(1, "issue-reviewer/first_sight/succeeded/ACTED") // the ask is held for an answer
-	ask := w.gh.commentIDs(1)
+	ask := w.gh.CommentIDs(1)
 	if len(ask) != 1 {
 		t.Fatalf("comments = %v", ask)
 	}
-	w.gh.react(ask[0], "erin", "+1")
+	w.gh.React(ask[0], "erin", "+1")
 	w.step()
 	w.step()
 	w.wantRuns(1, "issue-reviewer/first_sight/succeeded/ACTED", "issue-reviewer/asked/succeeded/ACTED")
-	if got := w.gh.subs[1].assignees; !slices.Equal(got, []string{"erin"}) {
+	if got := w.gh.Subject(1).Assignees; !slices.Equal(got, []string{"erin"}) {
 		t.Errorf("assignees = %v", got)
 	}
 	w.wantWrites([]string{"POST /repos/" + repo + "/issues/1/comments", "POST /repos/" + repo + "/issues/1/assignees"})
@@ -201,10 +201,10 @@ func TestIssueReviewerAsksThenAssigns(t *testing.T) {
 // from it that fixes the issue.
 func TestImplementerOpensADraft(t *testing.T) {
 	w := newWorld(t)
-	w.gh.addIssue("frank", "Crash on negative n")
+	w.gh.AddIssue("frank", "Crash on negative n")
 	w.step()
 	w.step() // the issue reviewer's first look: nothing to do
-	w.gh.change(1, func(s *fakeSubject) { s.assignees = []string{owner} })
+	w.gh.Change(1, func(s *githubtest.Subject) { s.Assignees = []string{owner} })
 	w.expect("issue-implementer", 1, plan{
 		sh: strings.Join([]string{
 			`printf '` + strings.ReplaceAll(fixed, "\n", `\n`) + `' >route.go`,
@@ -220,31 +220,15 @@ func TestImplementerOpensADraft(t *testing.T) {
 	w.step()
 	w.step()
 	w.wantRuns(1, "issue-reviewer/first_sight/succeeded/NOTHING", "issue-implementer/assigned/succeeded/DONE")
-	draft := w.gh.subs[2]
-	if draft == nil || !draft.pr || !draft.draft || draft.branch != "jingles/issue-1" || draft.author != owner {
+	draft := w.gh.Subject(2)
+	if draft == nil || !draft.PR || !draft.Draft || draft.Branch != "jingles/issue-1" || draft.Author != owner {
 		t.Fatalf("draft PR = %+v\n%s", draft, w.logs())
 	}
-	if got := git(t, w.gh.bare, "show", "refs/heads/jingles/issue-1:route.go"); got != strings.TrimSpace(fixed) {
+	if got := git(t, w.gh.Bare(), "show", "refs/heads/jingles/issue-1:route.go"); got != strings.TrimSpace(fixed) {
 		t.Errorf("the branch has %q", got)
 	}
 	w.wantWrites([]string{"POST /repos/" + repo + "/pulls"})
 	w.wantAudit(1, "issue-implementer", "repo.branch.create/ok", "pr.create/ok")
-}
-
-// inlineIDs and commentIDs are a subject's inline and conversation comments' ids.
-func (f *fakeGitHub) inlineIDs(n int) []int64  { return f.ids(n, true) }
-func (f *fakeGitHub) commentIDs(n int) []int64 { return f.ids(n, false) }
-
-func (f *fakeGitHub) ids(n int, inline bool) []int64 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []int64
-	for _, id := range slices.Sorted(maps.Keys(f.items)) {
-		if c := f.items[id]; c.number == n && c.inline == inline {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // wantWrites checks what reached GitHub besides reads: exactly want, in order,
@@ -252,7 +236,7 @@ func (f *fakeGitHub) ids(n int, inline bool) []int64 {
 func (w *world) wantWrites(want []string) {
 	w.t.Helper()
 	var got []string
-	for _, c := range w.gh.writes() {
+	for _, c := range w.gh.Writes() {
 		what := c.Method + " " + c.Path
 		if c.Path == "/graphql" {
 			q, _ := c.Body["query"].(string)
@@ -275,7 +259,7 @@ func (w *world) wantWrites(want []string) {
 	if !slices.Equal(got, want) {
 		w.t.Errorf("writes:\n  got  %q\n  want %q", got, want)
 	}
-	for _, c := range w.gh.reads() {
+	for _, c := range w.gh.Reads() {
 		if c.Auth != "Bearer read-token" {
 			w.t.Errorf("GET %s went with %q, want the read token", c.Path, c.Auth)
 		}
@@ -307,23 +291,10 @@ func markerRE(body string) bool {
 	return strings.HasPrefix(last, "<!-- ") && strings.Contains(last, " run=") && strings.HasSuffix(last, " -->")
 }
 
-// reads are the GETs that reached GitHub, the engine's and the agents' alike.
-func (f *fakeGitHub) reads() []ghCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []ghCall
-	for _, c := range f.calls {
-		if c.Method == "GET" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // pings are the alert sink's comments on the alert issue.
 func (w *world) pings() []string {
 	var out []string
-	for _, c := range w.gh.writes() {
+	for _, c := range w.gh.Writes() {
 		if strings.HasPrefix(c.Path, "/repos/"+alertRepo+"/") {
 			s, _ := c.Body["body"].(string)
 			out = append(out, s)

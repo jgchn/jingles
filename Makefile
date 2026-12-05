@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check go-deps-check \
+.PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check go-deps-check adapter-test \
 	engine-deploy-config engine-image engine-image-check runtime-image runtime-image-check
 
 venv: $(STAMP)
@@ -46,6 +46,18 @@ go-vet:
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go vet ./...); done
 
 go-deps-check:
+	scripts/go-deps-check.sh
+
+# One adapter's module, as CI checks it on a change under adapters/<name>: gofmt, vet,
+# and its tests, which are its unit tests and its conformance suite (adapterkit/conformance)
+# against its mock connection; then the module boundaries. make adapter-test ADAPTER=github
+ADAPTERS := $(notdir $(patsubst %/,%,$(wildcard adapters/*/)))
+
+adapter-test:
+	@if [ -z "$(ADAPTER)" ] || [ ! -f adapters/$(ADAPTER)/go.mod ]; then \
+		echo "usage: make adapter-test ADAPTER=<name>, one of: $(ADAPTERS)"; exit 2; fi
+	@out="$$(gofmt -l adapters/$(ADAPTER))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	cd adapters/$(ADAPTER) && GOWORK=off go vet ./... && GOWORK=off go test ./...
 	scripts/go-deps-check.sh
 
 go-fmt-check:

@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,11 @@ const (
 	maxWait = 60 * time.Second
 )
 
+// EnvURL, set in the adapter's environment, is where webhooks are posted in
+// place of WebhookPrefix (a webhook's path is kept): the end-to-end job's
+// fakeslack (slacktest). Unset, posts go to the webhook URLs as they are.
+const EnvURL = "JINGLES_SLACK_URL"
+
 // Info is the Slack adapter.
 var Info = adapter.Info{
 	Name:         Name,
@@ -59,7 +65,11 @@ var Info = adapter.Info{
 	Settings:     checkSettings,
 	Actions:      checkActions,
 	Open: func(_ context.Context, c adapter.Connection) (any, error) {
-		return Open(c, nil)
+		conn, err := Open(c, nil)
+		if conn != nil {
+			conn.base = strings.TrimSuffix(os.Getenv(EnvURL), "/")
+		}
+		return conn, err
 	},
 }
 
@@ -151,6 +161,7 @@ type Conn struct {
 	webhooks map[string]string   // name to URL
 	allowed  map[string][]string // action to the webhooks it may post to
 	http     *http.Client
+	base     string // EnvURL's, or ""
 	// Sleep waits between Notify's tries; nil means a real timer.
 	Sleep func(ctx context.Context, d time.Duration) error
 	Log   *slog.Logger
@@ -308,14 +319,19 @@ type posted struct {
 // Neither it nor the problem names the URL.
 func (c *Conn) post(ctx context.Context, hook string, body []byte) (posted, error) {
 	res := posted{retryAfter: -1}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hook, bytes.NewReader(body))
+	target := hook
+	if c.base != "" {
+		target = c.base + "/" + strings.TrimPrefix(hook, WebhookPrefix)
+	}
+	hide := func(text string) string { return redact(redact(text, target), hook) }
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return res, errors.New("slack webhook: bad URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return res, errors.New("slack webhook: " + redact(transportError(err), hook))
+		return res, errors.New("slack webhook: " + hide(transportError(err)))
 	}
 	defer resp.Body.Close()
 	res.status = resp.StatusCode
@@ -324,7 +340,7 @@ func (c *Conn) post(ctx context.Context, hook string, body []byte) (posted, erro
 	}
 	res.problem = "HTTP " + strconv.Itoa(resp.StatusCode)
 	if b, _ := io.ReadAll(io.LimitReader(resp.Body, 200)); len(bytes.TrimSpace(b)) > 0 {
-		res.problem += ": " + redact(strings.ToValidUTF8(string(bytes.TrimSpace(b)), ""), hook)
+		res.problem += ": " + hide(strings.ToValidUTF8(string(bytes.TrimSpace(b)), ""))
 	}
 	if ra, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && ra >= 0 {
 		res.retryAfter = time.Duration(ra) * time.Second

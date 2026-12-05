@@ -52,9 +52,12 @@ type FileSettings struct {
 type Settings struct {
 	FileSettings
 	Owner string `json:"-"` // my login: whose PRs are mine
-	// APIURL is GitHub's API root; default api.github.com. Tests point it at a
-	// fake.
+	// APIURL is GitHub's API root; default api.github.com. GitURL is where
+	// mirrors are cloned from, <GitURL>/<repo>.git; default github.com. Tests
+	// and the end-to-end job point them at a fake (githubtest), and
+	// config.yaml cannot set them.
 	APIURL string `json:"api_url"`
+	GitURL string `json:"git_url"`
 }
 
 // Mine reports whether login is the owner's (GitHub logins ignore case).

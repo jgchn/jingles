@@ -2,7 +2,7 @@
 // from the shipped grants, agent files from config/agents, and the in-pod runner
 // (jingles-agent-run's logic, with the real jingles-gh, jingles-gh-get,
 // jingles-git, and jingles-push binaries) together in one process. Only GitHub
-// (an httptest server over a bare git repo), the Job launcher (it runs the pod's
+// (githubtest's fake, over a bare git repo), the Job launcher (it runs the pod's
 // runner in process), the LLM, and claude (a shell script that runs a plan of
 // helper calls) are fakes. It has no code of its own, only tests.
 package e2e
@@ -31,6 +31,7 @@ import (
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
+	"github.com/jgchn/jingles/adapters/github/githubtest"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 	"github.com/jgchn/jingles/adapters/github/push"
 	"github.com/jgchn/jingles/adapters/github/review"
@@ -138,7 +139,7 @@ type world struct {
 	dataDir string
 	plans   string
 	work    string // a clone of the repo, for setting up branches
-	gh      *fakeGitHub
+	gh      *githubtest.Fake
 	st      *store.Store
 	cfg     *config.Config
 	ads     *localtest.Adapters // the connections, which check cfg
@@ -169,7 +170,7 @@ func newWorld(t *testing.T) *world {
 	git(t, root, "clone", "-q", bare, w.work)
 	w.commit(map[string]string{"README.md": "# sim\n", "route.go": "package sim\n\nfunc Route(n int) int { return n }\n"}, "Add the router")
 	git(t, w.work, "push", "-q", "origin", "main")
-	w.gh = newFakeGitHub(t, bare, w.clock.Now)
+	w.gh = githubtest.New(githubtest.Options{Repo: repo, Owner: owner, Remotes: remotes, Now: w.clock.Now})
 	srv := httptest.NewServer(w.gh)
 	t.Cleanup(srv.Close)
 
@@ -563,4 +564,16 @@ func (fakeLLM) Gate(context.Context, string, map[string]any) (bool, error) {
 }
 func (fakeLLM) Judge(context.Context, string, []string) (bool, error) {
 	return false, fmt.Errorf("no LLM in the e2e test")
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=alice", "GIT_AUTHOR_EMAIL=alice@example.com",
+		"GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
