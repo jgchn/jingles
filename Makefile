@@ -2,24 +2,24 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-agents lint fmt clean deploy-config go-test go-vet go-fmt-check \
+.PHONY: venv test test-agents lint fmt clean go-test go-vet go-fmt-check \
 	engine-deploy-config engine-image engine-image-check
 
 venv: $(STAMP)
 
+# Only the dev tools (pyproject.toml's dev group): the script agents need nothing else.
 $(STAMP): pyproject.toml
 	python3 -m venv $(VENV)
 	$(PY) -m pip install -q -U pip
-	$(PY) -m pip install -q -e '.[dev]'
+	$(PY) -m pip install -q --group dev
 	touch $(STAMP)
 
-test: venv
-	$(PY) -m pytest
+test: go-test test-agents
 
-# The script agents' code files in config/agents/ (assigner.py, ci_approver.py, handoff.py). They use
-# only the standard library, so their tests skip the jingles package's conftest.
+# The script agents' code files in config/agents/ (assigner.py, ci_approver.py, handoff.py),
+# on the standard library only.
 test-agents: venv
-	$(PY) -m pytest tests/agents --confcutdir=tests/agents
+	$(PY) -m pytest
 
 lint: venv
 	$(VENV)/bin/ruff check .
@@ -39,12 +39,8 @@ go-vet:
 go-fmt-check:
 	@out="$$(gofmt -l engine)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
-# Render deploy/jingles.env into deploy/generated/ (client-side only; applies nothing).
-deploy-config: venv
-	PYTHON=$(abspath $(PY)) deploy/configure.sh
-
-# Render engine/deploy/jingles.env into engine/deploy/generated/ for the Go controller
-# (client-side only; applies nothing). engine/deploy/README.md says what to apply when.
+# Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
+# applies nothing). engine/deploy/README.md says what to apply when.
 engine-deploy-config:
 	cd engine && go run ./deploy/configure
 

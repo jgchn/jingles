@@ -2,19 +2,19 @@
 
 Adding an agent should mean adding its file to `config/agents/`, plus a config change that says what it may do with Jingles' tokens. The controller image and logic should not change for a new agent. Today every agent forces controller changes: `RunKind.REVIEWER` and `RunKind.FIXER` branch in about 40 places (17 in `statemachine.py`), and each agent has its own output file, posting code, and permission rules.
 
-This is a draft, to be built as a Go rewrite of the whole controller.
+This was built as a Go rewrite of the whole controller, the engine in `engine/`, which is now the controller. It was written before the rewrite, so "today" below means the Python controller it replaced, which is gone since [#44](https://github.com/jgchn/jingles/issues/44); its code, the files named here, is at [`4c6369e`](https://github.com/jgchn/jingles/tree/4c6369e).
 
 ## Decisions so far
 
 | Question | Decision |
 |---|---|
 | Goal | A new agent is at most three things: its `.md` file, a config change (grants, and the service and its secrets if new), and one code file for what it does when that is not an LLM's job (Part 6). Never a controller image change. Where this holds and where it does not is in Part 5. |
-| Language and shape | A Go rewrite in its own folder, in one PR limited to parity plus the `script` runtime; deploy it, then delete the Python controller once it works. Everything else in Part 6 ships after cutover. |
+| Language and shape | A Go rewrite in its own folder, in one PR limited to parity plus the `script` runtime; deployed, then the Python controller deleted once it worked. Everything else in Part 6 ships after. |
 | What survives | Only the generic Go controller, the agent files, per-agent code files (`verify:` scripts and `script` agents), and config. Every agent-specific Python module goes; what an agent needs is re-expressed as its agent file, grant, scopes, and for the assigner and CI approver a code file (Part 2). |
-| Cutover | Straight replace: scale the Python Deployment to zero and start the Go one. It rebuilds key state from markers on GitHub before acting, and runs its first day in `manual` posting mode before switching to `auto` (Order and size). |
-| Alerts and Slack | A minimal built-in alert sink in the engine (a Slack workflow webhook, or a comment on a GitHub issue) for alerts and pings only: ready, blocked, rejected, and the CI approver's "Needs your look". Chime's Python goes with the rest; the full Slack bot (digest, commands) is a later agent (Part 6). |
-| Control issue | Dropped at cutover. `/pause`, `/resume`, `/rereview`, and `/approveci` come back later as Slack bot commands; until then, `oc` and config changes. |
-| State with no trace on GitHub | Imported once at cutover: assigner `skip` decisions and CI approver decisions (`assignments`, `ci_approvals`) from the Python database. |
+| Cutover (done) | Straight replace: the Python Deployment scaled to zero and the Go one started. It rebuilds key state from markers on GitHub before acting, and runs its first day in `manual` posting mode before switching to `auto` (Order and size). |
+| Alerts and Slack | A minimal built-in alert sink in the engine (a Slack workflow webhook, or a comment on a GitHub issue) for alerts and pings only: ready, blocked, rejected, and the CI approver's "Needs your look". Chime's Python went with the rest; the full Slack bot (digest, commands) is a later agent (Part 6). |
+| Control issue | Dropped in the rewrite. `/pause`, `/resume`, `/rereview`, and `/approveci` come back later as Slack bot commands; until then, `oc` and config changes. |
+| State with no trace on GitHub | Imported once at cutover, by a one-time importer since removed: assigner `skip` decisions and CI approver decisions (`assignments`, `ci_approvals`) from the Python database. |
 | Stale-approval dismissal | An engine hook: whenever a reviewer run ends in a non-READY state on a newer head, the engine dismisses Jingles' own older approvals, posted review or not. |
 | Script agent language | Any language the agent's image provides. The assigner and CI approver are ported as Python scripts first; rewriting them later is optional. |
 | Where agents and permissions live | Both in ConfigMaps on the cluster, under one gate: agent files in hash-named, immutable ConfigMaps built from `config/agents/` on deploy, grants in `config.yaml` (Part 2, Part 3). Not synced from the public repo. |
@@ -60,7 +60,7 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
 
 ### Agent files
 
-- **Where they come from.** `configure.sh` copies `config/agents/` into the generated overlay, and a `configMapGenerator` builds one immutable ConfigMap from it, with a content hash in its name and a label. Per-generator `options` rather than kustomization-wide `generatorOptions`, because `jingles-config` must stay mutable and unhashed:
+- **Where they come from.** The renderer (`engine/deploy/configure`) copies `config/agents/` into the generated overlay, and a `configMapGenerator` builds one immutable ConfigMap from it, with a content hash in its name and a label. Per-generator `options` rather than kustomization-wide `generatorOptions`, because `jingles-config` must stay mutable and unhashed:
 
   ```yaml
   configMapGenerator:
@@ -79,7 +79,7 @@ Items 1, 2, and 4 become declarations in the agent file (Part 2). Item 3 is the 
         labels:
           jingles.io/agents: "true"
         annotations:
-          jingles.io/source-commit: COMMIT   # configure.sh fills in the commit it was built from
+          jingles.io/source-commit: COMMIT   # the renderer fills in the commit it was built from
   ```
 
 - **Discovery.** The controller lists and watches ConfigMaps labeled `jingles.io/agents` (its Role gains `get`, `list`, `watch`, and `delete` on `configmaps`). The newest one that validates becomes current; one that fails keeps the last good one current, with one alert. Each run pins one ConfigMap by name when it is queued, and its pod mounts that ConfigMap, which is immutable, so nothing changes under a running agent. Retention: the controller keeps the newest 5 plus every one a queued or running run pins, and deletes the rest itself. `oc apply --prune` must not cover this label, since it would delete pinned versions.
@@ -204,7 +204,7 @@ Agent files and grants now sit behind the same gate: an apply to the `jchen` nam
 | Write (`jingles-github`) | `inference-sim`, watched repos | Below |
 | Read (`jingles-github-read`) | `inference-sim`, watched repos | Metadata, Contents, Pull requests, Issues: read. Agent reads and scope fetches |
 | Public read (optional) | Public repositories, read-only | For `token: public` reads beyond the watched repos (the issue agents' `public.read`); anonymous works at 60 requests an hour |
-| `jgchn` (optional) | `jgchn`, `jgchn/jingles` | Issues write, only if the alert sink comments on a GitHub issue there; the board stays a GitHub Actions workflow with its own token |
+| `jgchn` (optional) | `jgchn`, `jgchn/jingles` | Issues write, only if the alert sink comments on a GitHub issue there |
 
 The write token covers the union of the vocabulary, not admin:
 
@@ -247,11 +247,11 @@ What the engine does to every request, whatever the agent:
 
 - **Classification.** On method, path, and body fields, not method and path alone: `POST /pulls/{n}/reviews` is `pr.review` with `event` absent or `COMMENT` and `pr.approve` with `APPROVE`; `PATCH /issues/{n}` is `issue.close` for `state`, `issue.edit` for `title` or `body`, and so on, so a body touching two is refused. An issue comment endpoint whose number is a PR is a `pr.comment` action. Node ids (`subjectId`, `threadId`, `pullRequestReviewId`) are resolved to their `__typename` and parent subject before matching. GraphQL is parsed: exactly one operation, one top-level field, no aliases; inline literals are moved into variables so scopes see one shape. A mutation goes up with a fixed result selection per mutation (the ids of what it made or changed), never the agent's, which GitHub would resolve with the write token from the result out to anything that token reads. Submitting a pending review (`submitPullRequestReview`, `POST .../reviews/{id}/events`) is no action: it takes no commit and could submit any pending review of mine, so an approval is only a new review with `commit_id`. A write takes no query string, where GitHub reads parameters no predicate saw.
 - **Normalized inputs.** Scopes see `request` (action, repo, number, `node` with type and subject, `body`, `commit_id` from REST `commit_id` or GraphQL `commitOID`), `subject` (the snapshot at run start), `run` (id, agent, head at start, `pushed`), `me` (the owner's login), and `config` (values from `config.yaml`).
-- **Markers.** Every body-bearing field the vocabulary declares (REST `body` and `comments[].body`, GraphQL `body` variables) has its HTML comments stripped until none are left, then the run's marker appended: `<!-- <agent> run=<id> call=<seq> sha=<head> -->`. The `<!-- pr-reviewer` and `<!-- pr-fixer` prefixes stay, so today's markers, the board's patterns, and the rebuild at cutover keep working. Change detection, `own`, stale-approval dismissal, and outcome-unknown dedupe all rest on this.
+- **Markers.** Every body-bearing field the vocabulary declares (REST `body` and `comments[].body`, GraphQL `body` variables) has its HTML comments stripped until none are left, then the run's marker appended: `<!-- <agent> run=<id> call=<seq> sha=<head> -->`. The `<!-- pr-reviewer` and `<!-- pr-fixer` prefixes stay, so markers from before the rewrite are still recognized as Jingles' own. Change detection, `own`, stale-approval dismissal, and outcome-unknown dedupe all rest on this.
 - **Idempotency.** The marker is the call's idempotency key. A create whose outcome is unknown (timeout, 5xx, a crash) is settled by looking for its marker on the subject, in an item I wrote (anyone can paste a marker), before any retry, at the time or at startup (today's `reconcile_posting`). A rerun after a killed pod gets the earlier run's audit entries in its context, and the proxy refuses a create whose normalized body this agent already posted on this subject at this head. Resolves, reactions, and run approvals are idempotent on GitHub already.
 - **Posting modes.** Per PR from config (`manual` or `auto`, by author as today); issue subjects act in either mode, as today's issue agents do. In `manual` mode every action on a PR is refused except `pr.review`, which is forced to my pending review (no `event`). GitHub allows one pending review per user per PR: an older agent pending review (marker) is deleted and replaced, my own (no marker) is never touched, and the review is kept as a waiting draft the engine retries each cycle, which the agent is told. Each cycle the engine follows pending drafts by review id (today's `sync_drafts`): submitted means posted, with feedback for agent comments I deleted or edited (DESIGN 6.3); gone means discarded. A review GitHub refuses (400, 422) is reported to the agent and alerts once.
 - **Approvals bind to the head.** `pr.approve` requires `commit_id`, and the scope checks it equals the run's head and the PR's current head, so GitHub binds the approval to that commit and a push between the check and the call cannot get approved.
-- **Reads.** Read actions are in the same vocabulary, with the read token, which therefore needs Actions read and Organization members read on top of what the Python controller's had (`engine/deploy/README.md`, "Tokens"). A read is bound as a write is: by its path's repo and number, a GraphQL read by its declared node, a search by its one `repo:` qualifier (`org:`, `user:`, and `owner:` are refused), and a GraphQL `repository` root to the watched repos; a read that names no repo needs a grant entry with `target: repo`. A GraphQL read starts at `node` or `repository` and selects below it only allowlisted fields: scalars, connections that stay on the node (its comments, reviews, threads), and actors, which end at a login, so no field walks to another PR or repo. A read action may follow redirects to declared hosts (`actions.logs.read` redirects to Actions' blob storage, outside agent egress), with a size cap that keeps the last 64 KiB.
+- **Reads.** Read actions are in the same vocabulary, with the read token, which therefore needs Actions read and Organization members read too (`engine/deploy/README.md`, "Tokens"). A read is bound as a write is: by its path's repo and number, a GraphQL read by its declared node, a search by its one `repo:` qualifier (`org:`, `user:`, and `owner:` are refused), and a GraphQL `repository` root to the watched repos; a read that names no repo needs a grant entry with `target: repo`. A GraphQL read starts at `node` or `repository` and selects below it only allowlisted fields: scalars, connections that stay on the node (its comments, reviews, threads), and actors, which end at a login, so no field walks to another PR or repo. A read action may follow redirects to declared hosts (`actions.logs.read` redirects to Actions' blob storage, outside agent egress), with a size cap that keeps the last 64 KiB.
 - **Agent input stays out of answers.** Refusals name the field that was wrong, never the agent's value, since the audit log keeps them. A request that carries the run's own token anywhere but its `Authorization` header is refused unsent, and the helpers read files only under the run dir and the worktree, never the token's.
 
 **Push** is the one write that does not go to GitHub as the agent sent it. `jingles-push` writes a bundle of the commits HEAD gained into the run dir and asks `api-proxy` for the built-in `pr.push`, which runs today's checks in the controller: fetch into the mirror with fsck, the PR branch lives in the repo itself (not a fork), the PR head is still the run's starting head (or the head this run last pushed), the bundle ends at the reported commit and descends from that head, a fast-forward only, leased on that head so a force-push meanwhile fails it rather than being undone, and every new commit passes the trailer policy (prcheck X20). Then the controller pushes with the write token and answers the agent with the result, so replies saying what was fixed come after a push that landed. The create-ref variant (`repo.branch.create`, for the issue implementer) differs only in the ref: it must not exist yet, its name must match the grant's pattern, and the commits must descend from the default branch's tip. Git over the proxy is not offered, and no CEL scope can check a push: the new commits are not on GitHub until the push.
@@ -376,7 +376,7 @@ The only changes left that need an image are to the engine itself: the proxy pro
 
 Where the three-files goal holds: any LLM agent on GitHub whose actions and scopes the vocabulary can express, including new actions and new scopes. Where it holds with more work: the assigner and CI approver are script agents with substantial code and state, which needs the engine's state API. Where it does not, until the engine grows once: a new kind of built-in (another push variant), a Slack bot (a WebSocket relay, Part 6), and anything that must redact what it reads (a response transform, Part 6).
 
-## Part 6: beyond GitHub, and agents that are code (after cutover)
+## Part 6: beyond GitHub, and agents that are code (after the rewrite)
 
 Parts 2 to 5 assume an agent watches GitHub and acts on GitHub. A Slack bot listens to Slack and posts to Slack; a weekly summary is plain code that reads Jingles' data on a schedule. Both fit if the engine generalizes a few things once. None of this is in the rewrite PR except the `script` runtime.
 
@@ -416,8 +416,6 @@ Listener and script pods get their own role labels, no service account token, an
 ### The engine's own data
 
 An observability agent needs Jingles' data: runs, outcomes, costs, the audit log, each subject's state. The engine exposes it as the built-in, read-only `jingles` service, with actions such as `jingles.runs.read` and `jingles.audit.read`. Engine state lives in SQLite on the PVC, through `modernc.org/sqlite` (pure Go, no cgo, so the image stays static). A CEL `allow:` is a yes or no, so it cannot remove fields; anything shown to someone other than me needs a response transform (`project:`, a CEL expression that builds the response from allowed fields), which is one more engine feature.
-
-The Jingles Board stays what it is: a GitHub Actions workflow that builds from public data only, so it cannot leak drafts, costs, transcripts, or hostnames (DESIGN 8). Nothing on the cluster feeds it, and nothing in this design changes that. Serving a page from the cluster would need inbound traffic, which Jingles has never allowed.
 
 ### The two examples
 
@@ -461,11 +459,11 @@ agents:
 
 ### What the engine must have for this
 
-After cutover: services in `api-proxy`, the `jingles` service with response transforms, `listen:` and `schedule:` sources, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
+Still to build: services in `api-proxy`, the `jingles` service with response transforms, `listen:` and `schedule:` sources, and the Slack WebSocket choice above. After that, each agent like these is its three files. What would still need an image: a service that is not an HTTP API with a token (a message queue, a database protocol), or an inbound endpoint.
 
 ## Parity
 
-Each behavior today and where it lives after the rewrite. The rewrite PR lists each Python test against this table.
+Each behavior of the Python controller and where it lives in the engine. [engine/PARITY.md](engine/PARITY.md) lists each of its tests against this table.
 
 | Behavior today | Where it lives |
 |---|---|
@@ -490,7 +488,7 @@ Each behavior today and where it lives after the rewrite. The rewrite PR lists e
 | Assigner: candidates, evidence, hard rules, model, request, state | Script agent: code file, criteria, `pr.review.request: me-once`, state API |
 | CI approver: candidates, evidence, hard rules, model, suggest and auto, pings | Script agent: code file, criteria, `actions.runs.approve: held-at-head`, state API, alert sink |
 | Hand-off of the implementer's drafts after a READY self-review: undraft, request reviewers from evidence, ping | Script agent `pr-handoff` (`handoff.py`, which reuses `assigner.py`'s evidence): `pr.ready: implementer-draft`, `pr.review.request: handoff-reviewer`; triggered by the reviewer's READY through `ends` |
-| Control issue `/pause`, `/resume`, `/rereview`, `/approveci` | Dropped at cutover; later Slack bot commands |
+| Control issue `/pause`, `/resume`, `/rereview`, `/approveci` | Dropped; later Slack bot commands |
 | Control issue `/digest`, Chime digest, Slack commands, weekly summary, team message | Dropped on purpose; later agents |
 | Tool permissions, `jingles-git` subcommands | Engine tool table; agent frontmatter |
 | `jingles-gh-get` read allowlist | `api-proxy` read actions |
@@ -498,20 +496,19 @@ Each behavior today and where it lives after the rewrite. The rewrite PR lists e
 | Config pinning per run | Engine: the run's ConfigMap name |
 | Mirror sync, transcript copy, global cap, timeout, pause | Engine |
 | Crash recovery: `reconcile_posting`, unapplied fixes | Engine reconcile of audit entries and built-ins at startup |
-| Jingles Board | Unchanged GitHub Actions workflow |
 
 ## Order and size
 
 1. **One PR: parity plus the `script` runtime, in its own folder.** The generic controller (controller-runtime), `api-proxy` for GitHub with the two built-ins, the engine features Part 2 lists (snapshots, triggers, holds, ends, loop limits, the alert sink, ConfigMap discovery, config reload), the `script` runtime with the state API, the in-pod agent runner, the sandbox API, its own image, and its own deploy manifests (with the Role and NetworkPolicy changes). The agents on `main` when the rewrite starts come along: pr-reviewer and pr-fixer as agent files, grants, and scopes; the assigner and CI approver as script agents whose hard rules move from Python to their code files unchanged. The issue reviewer and implementer (#37, merged) are part of parity like the rest. The Python is untouched in this PR. Its tests are the parity checklist: each behavior they cover is kept (as a Go test of the engine, or a scope or script test) or dropped on purpose, against the table above.
-2. **Straight replace on the cluster.** Scale the Python Deployment to zero, then start the Go one; the two never run at once. Before acting, the Go controller rebuilds from GitHub: the last reviewed head per PR (the `sha=` of its latest marked review), Jingles' own approvals and threads (marked reviews and threads), fixer replies already posted (markers), review requests of me (timeline), and approved CI (runs no longer held). Assigner and CI approver decisions, which leave no trace on GitHub, are imported once from the Python database. Then every subject gets a first-sight baseline, so nothing reruns unless it changed. It runs its first day in `manual` mode, which also keeps the fixer, CI approver, and assigner from acting, then switches to `auto` by a config change.
-3. **Delete the Python controller** (everything but the script agents' code files) once the Go controller has handled real PRs without regressions, in a second PR.
-4. **After cutover:** the rest of Part 6 (services, `listen:`, `schedule:`, the `jingles` service), then the Slack bot.
+2. **Straight replace on the cluster (done).** The Python Deployment scaled to zero, then the Go one started; the two never ran at once. Before acting, the Go controller rebuilds from GitHub: the last reviewed head per PR (the `sha=` of its latest marked review), Jingles' own approvals and threads (marked reviews and threads), fixer replies already posted (markers), review requests of me (timeline), and approved CI (runs no longer held). Assigner and CI approver decisions, which leave no trace on GitHub, were imported once from the Python database. Then every subject gets a first-sight baseline, so nothing reruns unless it changed. It runs its first day in `manual` mode, which also keeps the fixer, CI approver, and assigner from acting, then switches to `auto` by a config change.
+3. **Delete the Python controller (done, #44)** (everything but the script agents' code files) once the Go controller had handled real PRs without regressions, in a second PR.
+4. **Next:** the rest of Part 6 (services, `listen:`, `schedule:`, the `jingles` service), then the Slack bot.
 
 ## Later: a Helm chart anyone can install
 
 Once the controller is generic, a Helm chart can let anyone run their own Jingles: `helm install jingles` with their values. This is not part of the rewrite PR, but the rewrite should not block it:
 
-- **Nothing personal in code or manifests.** Today `owner: jgchn`, `namespace: jchen`, the control issue, and the image are written into `deploy/base/` and patched by `configure.sh`. In the rewrite they are values: owner, namespace, repos, models, LiteLLM endpoint, egress CIDRs.
+- **Nothing personal in code or manifests.** The Python deploy wrote `owner: jgchn`, `namespace: jchen`, the control issue, and the image into its manifests and patched them with a shell script. In the engine they are values: owner, namespace, repos, models, LiteLLM endpoint, egress CIDRs.
 - **Agents as chart defaults.** The chart ships the stock agent files, grants, actions, and scopes as defaults; an install overrides or adds its own in values, and never edits the chart.
 - **Bring your own tokens.** Each install references its own Secrets (its own PATs, so reviews post as that person) and its own LLM endpoint.
 - **No cluster-scoped rights by default.** Everything works inside one namespace with a Role, so a user without cluster admin can install it. CRDs (`Agent`, `AgentGrant`) would fit better than ConfigMaps but need cluster-scoped rights to install, so they are an optional part of the chart.
@@ -520,4 +517,4 @@ Once the controller is generic, a Helm chart can let anyone run their own Jingle
 
 ## Open questions
 
-- **Slack listener token** (after cutover). Let the listener hold the app-level token, or build a WebSocket relay into `api-proxy`?
+- **Slack listener token** (later). Let the listener hold the app-level token, or build a WebSocket relay into `api-proxy`?
