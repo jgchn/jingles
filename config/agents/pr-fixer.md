@@ -13,6 +13,12 @@ triggers:
   ci_failed: config.fixer.handle_ci_failures && new.ci.state == "failure" && old.ci.state != "failure"
   conflict: config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING" && old.mergeable != "CONFLICTING"
   human: config.fixer.respond_to_human_comments && new.activity_at > old.activity_at
+# The triggers fire on a change, so a PR already failing or conflicting when the
+# fixer first sees it (a new deploy, a lost store) gets one run on that head.
+first_sight: >
+  new.state == "open" && new.version != last_version &&
+  ((config.fixer.handle_ci_failures && new.ci.state == "failure") ||
+   (config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING"))
 result_line: STATUS
 rounds: 5
 stuck: BLOCKED

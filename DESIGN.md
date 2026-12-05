@@ -200,7 +200,7 @@ A subject is changed when its snapshot differs from the stored one in a way a tr
 - the first request of my review, or a re-request;
 - a person's comment or review (one without a Jingles marker), unless the review already finished READY, REJECT, or CLOSED, or the PR is mine and the fixer answers comments.
 
-The fixer's: CI newly failed, `mergeable` turning `CONFLICTING` (polled, since the base branch can move while my PR sits still), and a person's comment. No change, no Job.
+The fixer's: CI newly failed, `mergeable` turning `CONFLICTING` (polled, since the base branch can move while my PR sits still), and a person's comment. No change, no Job, except at first sight: a PR of mine already failing or conflicting when the fixer first sees it gets one run on that head.
 
 CI state counts the check runs GitHub's PR rollup counts: the newest of each name in each check suite (so a re-run's latest attempt), and none from an Actions run that a newer run of the same workflow and event superseded (for example, one canceled by concurrency). The check-runs endpoint returns those stale runs too, even with its default `filter=latest`, and without this a superseded run's failures would read as CI failing for good. A head whose `pull_request` runs GitHub holds for a maintainer's approval reads `awaiting_approval` (4.8). Names in `review.ignore_checks` are left out.
 
