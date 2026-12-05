@@ -7,10 +7,7 @@ actions:
   pr.approve:
     rest:
       - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
-      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews/{id}/events", when: 'request.body.event == "APPROVE"' }
-    graphql:
-      - { mutation: submitPullRequestReview, when: 'request.body.event == "APPROVE"', node: { pullRequestReviewId: PullRequestReview } }
-    body_fields: [body]
+    body_fields: [body, "comments[].body"]
     builtin: review-delivery
   pr.thread.resolve:
     graphql:
