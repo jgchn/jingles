@@ -261,6 +261,10 @@ func TestAgentRunTimeoutKillsClaudeAndItsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// init reaps the killed grandchild a moment later; until then its zombie answers kill(pid, 0).
+	for deadline := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if syscall.Kill(pid, 0) == nil {
 		syscall.Kill(pid, syscall.SIGKILL)
 		t.Error("claude's child outlived the timeout")
