@@ -42,8 +42,8 @@ type Host struct {
 	Mirrors Mirrors      // the Workspace's mirrors
 	// Reviews is review delivery over the connection's client: its Upkeep, and
 	// (in ghapi) the built-in behind pr.review. It is passed in rather than
-	// imported because builtin/review builds on ghapi, which reads config, which
-	// imports the adapter registry. TODO: goes once ghapi stops reading config.
+	// imported because builtin/review builds on ghapi, which imports this
+	// package. TODO: goes once ghapi folds in.
 	Reviews func(client API) adapter.Upkeep
 	Clock   core.Clock // nil means the system clock
 }
@@ -66,6 +66,7 @@ var (
 	_ adapter.EndActor     = (*Conn)(nil)
 	_ adapter.Baseliner    = (*Conn)(nil)
 	_ adapter.Acknowledger = (*Conn)(nil)
+	_ adapter.RunVars      = (*Conn)(nil)
 )
 
 // New is connection c over api.
@@ -147,9 +148,13 @@ type comment struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// Acknowledge reacts to each matching comment on the PR or issue since since.
-func (c *Conn) Acknowledge(ctx context.Context, key core.SubjectKey, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error) {
-	ref := gh.RefOf(key)
+// Acknowledge reacts to each matching comment on the PR or issue since since; not
+// in manual mode, where every write waits for me.
+func (c *Conn) Acknowledge(ctx context.Context, snap core.Snapshot, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error) {
+	if c.mode(snap) != ModeAuto {
+		return time.Time{}, nil
+	}
+	ref := gh.RefOf(snap.Key())
 	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", ref.Repo, ref.Number,
 		url.QueryEscape(since.UTC().Format(time.RFC3339)))
 	resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
@@ -189,12 +194,27 @@ func (c *Conn) Acknowledge(ctx context.Context, key core.SubjectKey, since time.
 	return acked, errors.Join(errs...)
 }
 
-// Do carries out github.dismiss_stale_approvals, the one end action.
+// Do carries out github.dismiss_stale_approvals, the one end action. Like every
+// other write it waits for me in manual mode.
 func (c *Conn) Do(ctx context.Context, action string, run adapter.Run, snap core.Snapshot) error {
 	if action != "github.dismiss_stale_approvals" {
 		return fmt.Errorf("unknown end action %s", action)
 	}
+	if c.mode(snap) != ModeAuto {
+		return nil
+	}
 	return c.dismissStale(ctx, run)
+}
+
+// RunVars gives a run's prompt the subject's posting mode as $JINGLES_POSTING.
+func (c *Conn) RunVars(snap core.Snapshot) map[string]string {
+	return map[string]string{"posting": string(c.mode(snap))}
+}
+
+// mode is the posting mode of snap's subject, by its author.
+func (c *Conn) mode(snap core.Snapshot) Mode {
+	author, _ := snap.CEL()["author"].(string)
+	return c.set.Mode(author)
 }
 
 // dismissStale dismisses Jingles' own approvals of PR heads older than the run's.

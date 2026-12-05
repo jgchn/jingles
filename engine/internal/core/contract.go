@@ -95,8 +95,9 @@ type RunContext struct {
 	LastVersion string `json:"last_version,omitempty"`
 	// Grant is the run's grant rendered for the prompt: what it may read and do.
 	Grant string `json:"grant"`
-	// Posting is the subject's posting mode, manual or auto.
-	Posting string `json:"posting"`
+	// Vars are the subject's source's values for the prompt, as $JINGLES_<NAME>
+	// by lowercase name (GitHub's posting, manual or auto).
+	Vars map[string]string `json:"vars,omitempty"`
 	// Config is config.yaml's settings as CEL's config sees them (no grants,
 	// actions, or scopes), with every default filled in and durations in seconds,
 	// so a script reads its settings here rather than parsing config.yaml.

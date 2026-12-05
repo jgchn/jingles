@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -123,7 +124,7 @@ func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) strin
 	case PingRejected:
 		return fmt.Sprintf(":x: %s recommends rejecting %s%s.", p.Agent, what, detail)
 	}
-	if a := author(snap); a != "" && !cfg.IsMine(a) {
+	if a := author(snap); a != "" && !strings.EqualFold(a, cfg.Owner) {
 		what += " (@" + a + ")"
 	}
 	return fmt.Sprintf(":bell: %s (%s) on %s%s", p.Kind, p.Agent, what, detail)

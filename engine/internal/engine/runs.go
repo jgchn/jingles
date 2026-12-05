@@ -356,21 +356,36 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	}
 }
 
+// isBackfill reports whether r is a first-sight run on a kind after its
+// adapter's first (GitHub's issues), which shares half the slots at most.
 func isBackfill(r *core.Run) bool {
-	return r.Subject.Kind != core.KindPR && r.Trigger == agentfile.FirstSight
+	return kindRank(r.Subject) > 0 && r.Trigger == agentfile.FirstSight
 }
 
-// startRank orders queued runs: PRs before issues, and a first-sight run after
-// the other runs of its kind.
+// startRank orders queued runs: by kind in the order their adapter lists them
+// (GitHub's PRs before issues), and a first-sight run after the other runs of
+// its kind.
 func startRank(r *core.Run) int {
-	rank := 0
-	if r.Subject.Kind != core.KindPR {
-		rank += 2
-	}
+	rank := 2 * kindRank(r.Subject)
 	if r.Trigger == agentfile.FirstSight {
 		rank++
 	}
 	return rank
+}
+
+// kindRank is key's kind's place in its adapter's Info.Kinds, where an adapter
+// lists first the kind whose runs go first.
+func kindRank(key core.SubjectKey) int {
+	info, ok := adapter.Lookup(adapter.ForConnection(key.Origin))
+	if !ok {
+		return 0
+	}
+	for i, k := range info.Kinds {
+		if k.Kind == key.Kind {
+			return i
+		}
+	}
+	return len(info.Kinds)
 }
 
 // start launches one queued run. It reports whether the run started, and whether
@@ -524,6 +539,18 @@ func (e *Engine) prepare(ctx context.Context, cfg *config.Config, a *agentfile.A
 	return patch, true
 }
 
+// runVars are the prompt values snap's source gives a run on it, if any.
+func (e *Engine) runVars(ctx context.Context, snap core.Snapshot) map[string]string {
+	h, err := e.d.Sources.Handle(ctx, snap.Key().Origin)
+	if err != nil {
+		return nil
+	}
+	if rv, ok := h.(adapter.RunVars); ok {
+		return rv.RunVars(snap)
+	}
+	return nil
+}
+
 // cancel ends a queued run that can no longer start.
 func (e *Engine) cancel(ctx context.Context, r *core.Run, why string) {
 	delete(e.launchFails, r.ID)
@@ -542,7 +569,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 	}
 	rc := core.RunContext{
 		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Subject.Kind, Trigger: r.Trigger, Version: r.Version, URL: snap.URL(),
-		Grant: RenderGrant(cfg, a.Name, r.Subject.Origin), Posting: string(cfg.PostingMode(r.Subject.Origin, author(snap))),
+		Grant: RenderGrant(cfg, a.Name, r.Subject.Origin), Vars: e.runVars(ctx, snap),
 		Config: cfg.JSONValues(r.Subject.Origin), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
 	}
 	if st != nil {

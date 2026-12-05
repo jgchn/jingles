@@ -10,7 +10,7 @@ import (
 
 // Values is config as CEL's config variable sees it on connection conn's
 // subjects: the settings, keyed as in the YAML, without connections and grants,
-// plus the connection's repos and its settings (posting, review) at the top.
+// plus the connection's repos and its adapter's settings at the top.
 // Durations are CEL durations. An unknown conn sees the settings alone.
 func (c *Config) Values(conn string) map[string]any {
 	if v, ok := c.connValues[conn]; ok {
@@ -31,10 +31,20 @@ func (c *Config) valuesOn(cn *Connection) map[string]any {
 	for k, v := range c.values {
 		out[k] = v
 	}
-	out["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	for k, v := range connSettings(cn) {
+		out[k] = v
+	}
+	return out
+}
+
+// connSettings is a connection's settings with its repos beside them, as CEL and
+// its adapter see them.
+func connSettings(cn *Connection) map[string]any {
+	out := map[string]any{}
 	for k, v := range toCEL(reflect.ValueOf(cn.Settings)).(map[string]any) {
 		out[k] = v
 	}
+	out["repos"] = toCEL(reflect.ValueOf(cn.Repos))
 	return out
 }
 
@@ -77,6 +87,11 @@ func toCEL(v reflect.Value) any {
 		return time.Duration(v.Int())
 	}
 	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return toCEL(v.Elem())
 	case reflect.Pointer:
 		if v.IsNil() {
 			return nil
@@ -107,6 +122,13 @@ func toCEL(v reflect.Value) any {
 		return l
 	case reflect.Int, reflect.Int64:
 		return v.Int()
+	case reflect.Float64:
+		// Settings an adapter returned came through JSON; CEL wants an int
+		// where they hold one.
+		if f := v.Float(); f == float64(int64(f)) {
+			return int64(f)
+		}
+		return v.Float()
 	case reflect.String:
 		return v.String()
 	}

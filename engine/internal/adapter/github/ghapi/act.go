@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
@@ -62,7 +63,7 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Ac
 	// Posting modes are per PR (by author, per connection): Python enqueued the issue
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.own && c.run.Subject.Kind == core.KindPR && c.cfg.PostingMode(c.conn, author) == config.ModeManual &&
+	if c.own && c.run.Subject.Kind == core.KindPR && c.mode(author) == ghadapter.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
@@ -269,7 +270,7 @@ func (p *API) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *
 		return
 	}
 	author, _ := c.subject["author"].(string)
-	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.cfg.PostingMode(c.conn, author), Request: req, Marker: m})
+	resp, err := p.d.Reviews.Deliver(ctx, Delivery{Run: c.run, Mode: c.mode(author), Request: req, Marker: m})
 	if err != nil {
 		ref, refused := fromBuiltin(err)
 		out := core.AuditFailed

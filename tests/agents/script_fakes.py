@@ -402,7 +402,7 @@ class Run:
             "subject": f"github/pr/{REPO}#{self.number}",
             "kind": "pr",
             "trigger": "first_sight",
-            "posting": self.posting,
+            "vars": {"posting": self.posting},
             "config": self.settings,
             "version": self.head_sha,
             "snapshot": self.snapshot,

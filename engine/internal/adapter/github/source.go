@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,35 +23,6 @@ type Client interface {
 	Snapshot(ctx context.Context, kind core.SubjectKind, ref gh.Ref, opts gh.SnapshotOptions) (core.Snapshot, error)
 	// Recheck makes the next listing report ref as changed again.
 	Recheck(kind core.SubjectKind, ref gh.Ref)
-}
-
-// Settings are a GitHub connection's settings, as adapter.Connection.Settings
-// carries them (keyed as in config.yaml).
-type Settings struct {
-	Owner string   `json:"owner"` // my login: whose PRs are mine
-	Repos []string `json:"repos"`
-	// APIURL is GitHub's API root; default api.github.com. Tests point it at a
-	// fake.
-	APIURL string `json:"api_url"`
-	Review struct {
-		IncludeTeamRequests bool `json:"include_team_requests"`
-	} `json:"review"`
-}
-
-// DecodeSettings reads a connection's settings into Settings.
-func DecodeSettings(m map[string]any) (Settings, error) {
-	var s Settings
-	b, err := json.Marshal(m)
-	if err == nil {
-		err = json.Unmarshal(b, &s)
-	}
-	if err != nil {
-		return s, fmt.Errorf("github settings: %w", err)
-	}
-	if s.Owner == "" {
-		return s, errors.New("github settings: owner is required")
-	}
-	return s, nil
 }
 
 // Source is a GitHub connection's adapter.Source and adapter.Viewer.

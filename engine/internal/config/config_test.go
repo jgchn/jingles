@@ -188,8 +188,8 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if len(cfg.Assigner.SensitivePaths) != 4 || cfg.CIApprover.MinAccountAge.D() != 30*24*time.Hour {
 		t.Error("assigner/ci_approver defaults wrong")
 	}
-	if cfg.PostingMode("github", "JGChn") != ModeAuto || cfg.PostingMode("github", "alice") != ModeManual {
-		t.Error("PostingMode")
+	if v, _ := cfg.Lookup("github", "posting.default"); v != "manual" {
+		t.Errorf("config.posting.default = %v", v)
 	}
 	if got := cfg.ModelFor("pr-reviewer", "inherit"); got != "claude-opus-5-5" {
 		t.Errorf("ModelFor = %q", got)
@@ -504,6 +504,10 @@ func TestConnections(t *testing.T) {
 			old: "filed: { allow: \"true\", target: repo }", new: "filed: { allow: \"true\" }", want: "issue.create is off the subject's connection (none), so it needs a scope"},
 		{name: "subjects off the source's connection", agent: digest,
 			old: "    github-jgchn:\n", new: "    github-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
+		// The GitHub adapter checks its own settings at load.
+		{name: "a github connection without repos", old: "    repos: [jgchn/jingles]\n", new: "", want: "connections.github-jgchn: repos: list at least one owner/name"},
+		{name: "a bad posting mode", old: "posting: { default: manual,", new: "posting: { default: sometimes,", want: `settings.posting.default: must be manual or auto, got "sometimes"`},
+		{name: "an unknown github setting", old: "review: { approve: true,", new: "review: { aprove: true,", want: `unknown field "aprove"`},
 		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},
 	}
 	for _, tt := range tests {
@@ -529,8 +533,11 @@ func TestConnections(t *testing.T) {
 		}
 	}
 	cfg := mustParse(t, []byte(connectionsExample))
-	if cfg.PostingMode("github", "JGChn") != ModeAuto || cfg.PostingMode("github", "alice") != ModeManual || cfg.PostingMode("github-jgchn", "jgchn") != ModeManual {
-		t.Error("posting modes")
+	if v, _ := cfg.StringList("github", "posting.auto_authors"); len(v) != 1 || v[0] != "jgchn" {
+		t.Errorf("config.posting.auto_authors on github = %v", v)
+	}
+	if v, _ := cfg.Lookup("github-jgchn", "posting.default"); v != "manual" {
+		t.Errorf("config.posting.default on github-jgchn = %v, want the adapter's default", v)
 	}
 	if v, _ := cfg.Lookup("github", "review.approve"); v != true {
 		t.Errorf("config.review.approve on github = %v", v)

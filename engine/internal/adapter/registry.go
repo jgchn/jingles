@@ -43,10 +43,16 @@ type Info struct {
 	Name         string
 	Capabilities []Capability
 	// Kinds is what its Source's Kinds returns, available without opening a
-	// connection, so agent files type-check at load.
+	// connection, so agent files type-check at load. Their order is the order
+	// queued runs start in, the first kind's ahead of the rest.
 	Kinds []KindSchema
 	// EndActions are keyed by their full name, <adapter>.<action>.
 	EndActions map[string]EndAction
+	// Settings checks a connection's settings when config.yaml loads: the
+	// connection's settings: block, keyed as there, with its repos: at "repos".
+	// It returns them with defaults filled in, as CEL's config and Open see
+	// them; an error fails the load. Nil means the adapter takes them as written.
+	Settings func(settings map[string]any) (map[string]any, error)
 	// Open starts one connection. Its result implements the interface of each
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)

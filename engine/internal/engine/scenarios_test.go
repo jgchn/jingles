@@ -878,7 +878,7 @@ func TestScenarios(t *testing.T) {
 					t.Fatal(err)
 				}
 				json.Unmarshal(b, &rc)
-				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.Version != shaA || rc.Posting != "auto" ||
+				if rc.RunID != second.ID || rc.Trigger != "requested" || rc.Version != shaA || rc.Vars["posting"] != "auto" ||
 					!strings.Contains(rc.Grant, "pr.review (at most 1 per run)") || len(rc.Earlier) != 1 || rc.Earlier[0].RunID != first.ID {
 					t.Errorf("run context = %+v", rc)
 				}

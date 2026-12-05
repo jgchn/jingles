@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
@@ -20,7 +20,7 @@ func TestAutoPostsTheReviewAsSent(t *testing.T) {
 	for _, event := range []string{"COMMENT", "APPROVE"} {
 		t.Run(event, func(t *testing.T) {
 			e := newEnv(t)
-			resp, m, err := e.deliver(t, config.ModeAuto, event, "Body.", comment("a.go", 3, "Off by one."))
+			resp, m, err := e.deliver(t, ghadapter.ModeAuto, event, "Body.", comment("a.go", 3, "Off by one."))
 			if err != nil || resp.Status != http.StatusOK {
 				t.Fatalf("Deliver = %+v, %v", resp, err)
 			}
@@ -44,9 +44,9 @@ func TestAutoPostsTheReviewAsSent(t *testing.T) {
 func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
 	t.Run("an agent's pending review is replaced", func(t *testing.T) {
 		e := newEnv(t)
-		e.deliver(t, config.ModeManual, "", "First look.")
+		e.deliver(t, ghadapter.ModeManual, "", "First look.")
 		old := e.drafts(t)[0]
-		resp, _, err := e.deliver(t, config.ModeAuto, "COMMENT", "Second look.")
+		resp, _, err := e.deliver(t, ghadapter.ModeAuto, "COMMENT", "Second look.")
 		if err != nil || resp.Status != http.StatusOK {
 			t.Fatalf("Deliver = %+v, %v", resp, err)
 		}
@@ -63,7 +63,7 @@ func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
 	t.Run("my own pending review is waited behind", func(t *testing.T) {
 		e := newEnv(t)
 		mine := e.hub.add(owner, "My notes so far.", "PENDING")
-		resp, _, err := e.deliver(t, config.ModeAuto, "COMMENT", "Body.")
+		resp, _, err := e.deliver(t, ghadapter.ModeAuto, "COMMENT", "Body.")
 		if err != nil || resp.Status != http.StatusAccepted {
 			t.Fatalf("Deliver = %+v, %v", resp, err)
 		}
@@ -81,7 +81,7 @@ func TestAutoReplacesAnAgentPendingReviewAndWaitsBehindMine(t *testing.T) {
 
 func TestManualCreatesMyPendingReview(t *testing.T) {
 	e := newEnv(t)
-	resp, m, err := e.deliver(t, config.ModeManual, "COMMENT", "Body.", comment("a.go", 3, "Off by one."))
+	resp, m, err := e.deliver(t, ghadapter.ModeManual, "COMMENT", "Body.", comment("a.go", 3, "Off by one."))
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("Deliver = %+v, %v", resp, err)
 	}
@@ -105,7 +105,7 @@ func TestManualCreatesMyPendingReview(t *testing.T) {
 func TestMyOwnPendingReviewIsNeverTouched(t *testing.T) {
 	e := newEnv(t)
 	mine := e.hub.add(owner, "My notes so far.", "PENDING")
-	resp, _, err := e.deliver(t, config.ModeManual, "", "Body.")
+	resp, _, err := e.deliver(t, ghadapter.ModeManual, "", "Body.")
 	if err != nil || resp.Status != http.StatusAccepted || !strings.Contains(string(resp.Body), "my own pending review") {
 		t.Fatalf("Deliver = %+v, %v", resp, err)
 	}
@@ -140,14 +140,14 @@ func TestAnOlderAgentPendingReviewIsReplaced(t *testing.T) {
 			if tc.orphan {
 				e.hub.add(owner, "x\n\n"+policy.Marker{Agent: "pr-reviewer", Run: 99, Call: 1}.String(), "PENDING")
 			} else {
-				e.deliver(t, config.ModeManual, "", "First look.")
+				e.deliver(t, ghadapter.ModeManual, "", "First look.")
 				old = e.drafts(t)[0]
 				if tc.edit {
 					e.hub.pending()[0].Body = "My edits."
 				}
 			}
 			before := e.hub.pending()[0].ID
-			resp, _, err := e.deliver(t, config.ModeManual, "", "Second look.")
+			resp, _, err := e.deliver(t, ghadapter.ModeManual, "", "Second look.")
 			if err != nil || resp.Status != http.StatusOK {
 				t.Fatalf("Deliver = %+v, %v", resp, err)
 			}
@@ -168,7 +168,7 @@ func TestAnOlderAgentPendingReviewIsReplaced(t *testing.T) {
 }
 
 func TestRefusedReviewIsReportedAndAlertedOnce(t *testing.T) {
-	for _, mode := range []config.Mode{config.ModeAuto, config.ModeManual} {
+	for _, mode := range []ghadapter.Mode{ghadapter.ModeAuto, ghadapter.ModeManual} {
 		t.Run(string(mode), func(t *testing.T) {
 			e := newEnv(t)
 			e.hub.onCreate = []string{createRefuse}
@@ -192,17 +192,17 @@ func TestRefusedReviewIsReportedAndAlertedOnce(t *testing.T) {
 func TestUnknownOutcomeIsSettledByMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		mode    config.Mode
+		mode    ghadapter.Mode
 		how     string
 		status  int // the agent's answer, 0 for an error
 		draft   store.DraftStatus
 		reviews int
 	}{
-		{"auto landed then 502", config.ModeAuto, createLand502, http.StatusCreated, store.DraftPosted, 1},
-		{"auto landed then dropped", config.ModeAuto, createDrop, http.StatusCreated, store.DraftPosted, 1},
-		{"auto lost", config.ModeAuto, createLost502, 0, store.DraftFailed, 0},
-		{"manual landed then dropped", config.ModeManual, createDrop, http.StatusCreated, store.DraftPending, 1},
-		{"manual lost", config.ModeManual, createLost502, 0, store.DraftFailed, 0},
+		{"auto landed then 502", ghadapter.ModeAuto, createLand502, http.StatusCreated, store.DraftPosted, 1},
+		{"auto landed then dropped", ghadapter.ModeAuto, createDrop, http.StatusCreated, store.DraftPosted, 1},
+		{"auto lost", ghadapter.ModeAuto, createLost502, 0, store.DraftFailed, 0},
+		{"manual landed then dropped", ghadapter.ModeManual, createDrop, http.StatusCreated, store.DraftPending, 1},
+		{"manual lost", ghadapter.ModeManual, createLost502, 0, store.DraftFailed, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -230,7 +230,7 @@ func TestUnknownOutcomeThatCannotBeLookedUpIsSettledLater(t *testing.T) {
 	e := newEnv(t)
 	e.hub.onCreate = []string{createLand502}
 	e.hub.listFails = true
-	resp, _, err := e.deliver(t, config.ModeAuto, "COMMENT", "Body.")
+	resp, _, err := e.deliver(t, ghadapter.ModeAuto, "COMMENT", "Body.")
 	if err != nil || resp.Status != http.StatusBadGateway {
 		t.Fatalf("Deliver = %+v, %v", resp, err)
 	}
@@ -260,7 +260,7 @@ func TestReconcileAfterACrashBetweenSendAndRecord(t *testing.T) {
 	e := newEnv(t)
 	var ids []int64
 	for _, body := range []string{"Sent.", "Unsent.", "Recent."} {
-		e.deliver(t, config.ModeAuto, "COMMENT", body)
+		e.deliver(t, ghadapter.ModeAuto, "COMMENT", body)
 		d := e.drafts(t)[len(ids)]
 		// Back to sending, as a crash before recording would leave it.
 		d.Status = store.DraftSending
@@ -297,7 +297,7 @@ func TestReconcileLeavesWhatGitHubCannotAnswer(t *testing.T) {
 	e := newEnv(t)
 	e.hub.onCreate = []string{createLand502}
 	e.hub.listFails = true
-	e.deliver(t, config.ModeAuto, "COMMENT", "Body.")
+	e.deliver(t, ghadapter.ModeAuto, "COMMENT", "Body.")
 	e.clock.Advance(SettleAfter)
 	if err := e.d.Reconcile(ctx); err == nil {
 		t.Error("Reconcile hid that GitHub could not be asked")
@@ -309,7 +309,7 @@ func TestReconcileLeavesWhatGitHubCannotAnswer(t *testing.T) {
 
 func TestSubmittedPendingReviewIsPostedWithFeedback(t *testing.T) {
 	e := newEnv(t)
-	e.deliver(t, config.ModeManual, "", "Body.",
+	e.deliver(t, ghadapter.ModeManual, "", "Body.",
 		comment("a.go", 3, "Off by one."), comment("b.go", 9, "Nit: rename."), comment("c.go", 1, "Missing test."))
 	d := e.drafts(t)[0]
 	rv := e.hub.pending()[0]
@@ -351,7 +351,7 @@ func TestSubmittedPendingReviewIsPostedWithFeedback(t *testing.T) {
 
 func TestDeletedPendingReviewIsDiscarded(t *testing.T) {
 	e := newEnv(t)
-	e.deliver(t, config.ModeManual, "", "Body.", comment("a.go", 3, "Off by one."))
+	e.deliver(t, ghadapter.ModeManual, "", "Body.", comment("a.go", 3, "Off by one."))
 	e.hub.reviews = nil // I deleted it on GitHub
 	e.tick(t)
 	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded {
@@ -365,7 +365,7 @@ func TestDeletedPendingReviewIsDiscarded(t *testing.T) {
 func TestDraftsOfClosedPRsAreDiscarded(t *testing.T) {
 	e := newEnv(t)
 	e.hub.add(owner, "Mine.", "PENDING")
-	e.deliver(t, config.ModeManual, "", "Body.")
+	e.deliver(t, ghadapter.ModeManual, "", "Body.")
 	e.hub.prState = "closed"
 	e.tick(t)
 	if d := e.drafts(t)[0]; d.Status != store.DraftDiscarded || len(e.hub.payloads) != 0 {
@@ -378,7 +378,7 @@ func TestDraftsOfClosedPRsAreDiscarded(t *testing.T) {
 func TestTickReadsTheStoredSnapshot(t *testing.T) {
 	e := newEnv(t)
 	e.hub.add(owner, "Mine.", "PENDING")
-	e.deliver(t, config.ModeManual, "", "Body.")
+	e.deliver(t, ghadapter.ModeManual, "", "Body.")
 	if err := e.d.Store.PutSubject(ctx, &github.PR{Origin: "github", Repo: repo, Number: 7, State: "open"}, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -407,14 +407,14 @@ func TestApprovingAnExistingReviewIsForwarded(t *testing.T) {
 	m := policy.Marker{Agent: "pr-reviewer", Run: e.run.ID, Call: 1, SHA: sha}
 	req := &ghapi.Request{Action: "pr.approve", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)) + "/1/events",
 		Repo: repo, Number: 7, Body: map[string]any{"event": "APPROVE", "body": policy.WithMarker("LGTM", m)}}
-	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: config.ModeAuto, Request: req, Marker: m})
+	resp, err := e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: ghadapter.ModeAuto, Request: req, Marker: m})
 	if err != nil || resp.Status != http.StatusOK || rv.State != "APPROVED" {
 		t.Fatalf("Deliver = %+v, %v; state %s", resp, err, rv.State)
 	}
 	if len(e.drafts(t)) != 0 {
 		t.Error("a submit made a draft")
 	}
-	_, err = e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: config.ModeManual, Request: req, Marker: m})
+	_, err = e.d.Deliver(ctx, ghapi.Delivery{Run: e.run, Mode: ghadapter.ModeManual, Request: req, Marker: m})
 	var re *ghapi.RefusalError
 	if !errors.As(err, &re) || re.Status != http.StatusForbidden {
 		t.Errorf("manual submit: %v", err)

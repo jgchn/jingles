@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
@@ -36,7 +37,8 @@ func (s *StoredSnapshots) Subject(ctx context.Context, kind core.SubjectKind, ke
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: s.Config().Settings(key.Origin).Review.IncludeTeamRequests})
+	set, _ := ghadapter.DecodeFileSettings(s.Config().Settings(key.Origin)) // checked at load
+	return s.GitHub.Snapshot(ctx, kind, github.RefOf(key), github.SnapshotOptions{IncludeTeams: set.Review.IncludeTeamRequests})
 }
 
 func (s *StoredSnapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (github.CI, error) {

@@ -17,7 +17,7 @@ func RenderGrant(cfg *config.Config, agent, conn string) string {
 		return "No grant: every call through api-proxy is refused."
 	}
 	var b strings.Builder
-	b.WriteString("What api-proxy lets this run do on GitHub, all on this run's subject unless an action says otherwise:\n")
+	fmt.Fprintf(&b, "What api-proxy lets this run do on %s, all on this run's subject unless an action says otherwise:\n", conn)
 	if !g.Subjects.IsZero() {
 		fmt.Fprintf(&b, "- Subjects: %s\n", strings.TrimSpace(g.Subjects.Source))
 	}

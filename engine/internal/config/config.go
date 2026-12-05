@@ -16,8 +16,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
-	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the image is static and may have no zoneinfo
@@ -25,9 +23,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // the adapters connections may name
 	"github.com/jgchn/jingles/engine/internal/policy"
-	"github.com/jgchn/jingles/engine/internal/yamlutil"
 )
 
 // Paths and environment variables.
@@ -92,33 +88,11 @@ type Connection struct {
 	// mounted under ConnectionSecretsDir.
 	Secrets map[string]string `yaml:"secrets"`
 	Repos   []string          `yaml:"repos"`
-	// Settings are GitHub's for now, the only adapter; they move to the adapter
-	// with its code.
-	Settings Settings           `yaml:"settings"`
+	// Settings are the adapter's, which only it reads: as written, and once
+	// config.yaml loads, as its Info.Settings returned them (with defaults).
+	Settings map[string]any     `yaml:"settings"`
 	Actions  map[string]*Action `yaml:"actions"`
 	Scopes   map[string]*Scope  `yaml:"scopes"`
-}
-
-// Settings are a connection's settings, seen by CEL as config.posting and
-// config.review on that connection's subjects.
-type Settings struct {
-	Posting Posting `yaml:"posting"`
-	Review  Review  `yaml:"review"`
-}
-
-// UnmarshalYAML fills in a connection's defaults, which the map entry would
-// otherwise lose.
-func (c *Connection) UnmarshalYAML(n *yaml.Node) error {
-	type plain Connection
-	p := plain{Settings: Settings{
-		Posting: Posting{Default: ModeManual},
-		Review:  Review{IncludeTeamRequests: true},
-	}}
-	if err := yamlutil.DecodeStrict(n, &p); err != nil {
-		return err
-	}
-	*c = Connection(p)
-	return nil
 }
 
 // AgentGrants is one agent's grant, by connection name.
@@ -140,31 +114,6 @@ type ModelDefaults struct {
 type LLM struct {
 	BaseURL        string            `yaml:"base_url"` // LiteLLM proxy root
 	LiteLLMAliases map[string]string `yaml:"litellm_aliases"`
-}
-
-// Mode is a posting mode: in manual, every action but pr.review is refused and
-// reviews stay my pending review.
-type Mode string
-
-const (
-	ModeManual Mode = "manual"
-	ModeAuto   Mode = "auto"
-)
-
-// Posting picks the mode per subject by its author: AutoAuthors' subjects are
-// auto, the rest Default.
-type Posting struct {
-	Default     Mode     `yaml:"default"`
-	AutoAuthors []string `yaml:"auto_authors"`
-}
-
-type Review struct {
-	IncludeTeamRequests bool `yaml:"include_team_requests"`
-	// IgnoreChecks hold back neither a review nor an approval (an optional
-	// coverage bot, say).
-	IgnoreChecks []string `yaml:"ignore_checks"`
-	// Approve lets a READY review of someone else's PR approve it (scope when-green).
-	Approve bool `yaml:"approve"`
 }
 
 type Fixer struct {
@@ -369,30 +318,13 @@ func Parse(b []byte) (*Config, error) {
 // Location is the configured time zone.
 func (c *Config) Location() *time.Location { return c.loc }
 
-// IsMine reports whether login is the owner's (GitHub logins ignore case).
-func (c *Config) IsMine(login string) bool { return strings.EqualFold(login, c.Owner) }
-
-// PostingMode is the mode for a subject on connection conn by its author;
-// manual when conn is not configured.
-func (c *Config) PostingMode(conn, author string) Mode {
-	cn := c.Connections[conn]
-	if cn == nil {
-		return ModeManual
-	}
-	p := cn.Settings.Posting
-	if slices.ContainsFunc(p.AutoAuthors, func(a string) bool { return strings.EqualFold(a, author) }) {
-		return ModeAuto
-	}
-	return p.Default
-}
-
-// Settings is connection conn's settings; the zero value when conn is not
-// configured.
-func (c *Config) Settings(conn string) Settings {
+// Settings is connection conn's settings, as its adapter returned them at load;
+// nil when conn is not configured.
+func (c *Config) Settings(conn string) map[string]any {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Settings
 	}
-	return Settings{}
+	return nil
 }
 
 // Repos is connection conn's repos.
@@ -458,8 +390,7 @@ func (c *Config) AdapterConnection(name string) (adapterName string, conn adapte
 	if cn == nil {
 		return "", adapter.Connection{}, false
 	}
-	settings := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
-	settings["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	settings := connSettings(cn)
 	settings["owner"] = c.Owner
 	conn = adapter.Connection{Name: name, Settings: settings, Grants: map[string]adapter.Grant{}}
 	for agent, grants := range c.Agents {

@@ -389,11 +389,11 @@ func (e *Engine) lastActed(ctx context.Context, agent string, key core.SubjectKe
 }
 
 // ack acknowledges each person's message that matches hold.ack while the run is
-// held, so its author knows it was seen. Not in manual mode, where every action
-// waits for me; not to messages from before the agent first saw the subject or
-// its last run. The subject's source decides who counts as a person.
+// held, so its author knows it was seen. Not to messages from before the agent
+// first saw the subject or its last run. The subject's source decides who counts
+// as a person, and whether its writes wait for me (GitHub's manual mode).
 func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) {
-	if a.Hold.Ack == nil || cfg.PostingMode(snap.Key().Origin, author(snap)) != config.ModeAuto {
+	if a.Hold.Ack == nil {
 		return
 	}
 	key := snap.Key()
@@ -412,7 +412,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if !ok {
 		return
 	}
-	acked, err := ack.Acknowledge(ctx, key, since, a.Hold.Ack.Match, a.Hold.Ack.Reaction)
+	acked, err := ack.Acknowledge(ctx, snap, since, a.Hold.Ack.Match, a.Hold.Ack.Reaction)
 	if err != nil {
 		e.d.Log.Warn("hold.ack", "subject", key, "err", err)
 	}

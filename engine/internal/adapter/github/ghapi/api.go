@@ -7,8 +7,9 @@
 // a core.Refusal.
 //
 // It lives beside the adapter rather than in it because it still reads the global
-// config (the vocabulary, scopes, and posting modes), and config imports the
-// adapter registry. TODO: give it only its connection's slice, and fold it in.
+// config for its connection's vocabulary and scopes, whose types config defines,
+// and config's tests load the GitHub adapter to check connections. TODO: carry
+// the vocabulary and scopes in adapter.Connection, and fold this in.
 package ghapi
 
 import (
@@ -49,7 +50,7 @@ type Snapshots interface {
 // and marked.
 type Delivery struct {
 	Run     *core.Run
-	Mode    config.Mode // manual: deliver as my pending review, with no event
+	Mode    ghadapter.Mode // manual: deliver as my pending review, with no event
 	Request *Request
 	Marker  policy.Marker
 }
@@ -274,6 +275,12 @@ func (c *call) repoWide() bool {
 		}
 	}
 	return false
+}
+
+// mode is the posting mode of the run's subject on this connection, by author.
+func (c *call) mode(author string) ghadapter.Mode {
+	set, _ := ghadapter.DecodeFileSettings(c.cfg.Settings(c.conn)) // checked at load
+	return set.Mode(author)
 }
 
 // inRepos reports whether repo is one the grant reaches on this connection: its

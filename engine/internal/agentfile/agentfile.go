@@ -18,7 +18,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // the compiled-in adapters
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/yamlutil"
@@ -101,9 +100,10 @@ type EndAction struct {
 	Grant   string // granted on the source's connection
 }
 
-// EndActions are the actions do: may name: those every compiled-in adapter
-// declares, for a source on any connection of that adapter.
-var EndActions = func() map[string]EndAction {
+// EndActions are the actions do: may name: those every registered adapter
+// declares, for a source on any connection of that adapter. It reads the
+// registry when called, after every adapter's init has run.
+func EndActions() map[string]EndAction {
 	out := map[string]EndAction{}
 	for _, name := range adapter.Names() {
 		info, _ := adapter.Lookup(name)
@@ -112,7 +112,7 @@ var EndActions = func() map[string]EndAction {
 		}
 	}
 	return out
-}()
+}
 
 // FirstSight is the name hold.for uses for the first_sight expression.
 const FirstSight = "first_sight"
@@ -475,10 +475,10 @@ func Parse(file, text string) (*Agent, error) {
 			}
 		}
 		if end.Do != "" {
-			act, ok := EndActions[end.Do]
+			act, ok := EndActions()[end.Do]
 			switch {
 			case !ok:
-				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions)), ", "))
+				bad("ends.%s.do: %q is not an end action (%s)", it.Name, end.Do, strings.Join(slices.Sorted(maps.Keys(EndActions())), ", "))
 			case a.Source == nil || a.Source.Adapter != act.Adapter || a.Source.Kind != act.Kind:
 				bad("ends.%s.do: %s needs a source of kind %s on a %s connection", it.Name, end.Do, act.Kind, act.Adapter)
 			}
@@ -504,8 +504,8 @@ func Parse(file, text string) (*Agent, error) {
 func (a *Agent) CheckGrant(granted func(action string) bool) error {
 	var e []error
 	for _, state := range a.EndStates() {
-		if do := a.Ends[state].Do; do != "" && !granted(EndActions[do].Grant) {
-			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, do, EndActions[do].Grant))
+		if do := a.Ends[state].Do; do != "" && !granted(EndActions()[do].Grant) {
+			e = append(e, fmt.Errorf("%s: ends.%s.do: %s needs %s in the grant's act:", a.File, state, do, EndActions()[do].Grant))
 		}
 	}
 	return errors.Join(e...)

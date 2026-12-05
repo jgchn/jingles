@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -158,22 +159,15 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 			e.add(path+".secrets."+role, "connection and role names too long for a volume name")
 		}
 	}
-	if ok && slices.Contains(info.Capabilities, adapter.CapSource) && len(cn.Repos) == 0 {
-		e.add(path+".repos", "list at least one owner/name")
-	}
-	for i, r := range cn.Repos {
-		if !core.ValidRepo(r) {
-			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "want owner/name, got %q", r)
-		} else if slices.Index(cn.Repos, r) != i {
-			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%s listed twice", r)
-		}
-	}
-	if m := cn.Settings.Posting.Default; m != ModeManual && m != ModeAuto {
-		e.add(path+".settings.posting.default", "must be manual or auto, got %q", m)
-	}
-	for i, a := range cn.Settings.Posting.AutoAuthors {
-		if a == "" {
-			e.add(fmt.Sprintf("%s.settings.posting.auto_authors[%d]", path, i), "empty login")
+	if ok && info.Settings != nil {
+		raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
+		raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+		set, err := info.Settings(raw)
+		if err != nil {
+			e.add(path, "%v", err)
+		} else {
+			delete(set, "repos") // stays in Repos, which grants check against
+			cn.Settings = set
 		}
 	}
 	c.connValues[name] = c.valuesOn(cn)

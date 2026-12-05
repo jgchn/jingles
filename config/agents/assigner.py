@@ -144,7 +144,7 @@ def run_env(environ: dict[str, str]) -> RunEnv:
         mirror=Path(_require(environ, "JINGLES_MIRROR")),
         agents_dir=Path(environ.get("JINGLES_AGENTS_DIR") or "/etc/jingles-agents"),
         config=config,
-        posting=str(ctx.get("posting") or ""),
+        posting=str((ctx.get("vars") or {}).get("posting") or ""),
     )
 
 

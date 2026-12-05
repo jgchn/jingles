@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
@@ -131,7 +132,7 @@ func TestReviewDeliveryMarksEveryBody(t *testing.T) {
 	}
 	d := h.reviews.got[0]
 	mk := policy.Marker{Agent: "reviewer-lite", Run: run.ID, Call: 1, SHA: head}
-	if d.Marker != mk || d.Mode != config.ModeAuto || d.Request.Body["body"] != "Two things.\n\n"+mk.String() {
+	if d.Marker != mk || d.Mode != ghadapter.ModeAuto || d.Request.Body["body"] != "Two things.\n\n"+mk.String() {
 		t.Errorf("delivery = %+v, body %q", d, d.Request.Body["body"])
 	}
 	for _, c := range d.Request.Body["comments"].([]any) {
@@ -152,7 +153,7 @@ func TestReviewDeliveryMarksEveryBody(t *testing.T) {
 
 func TestManualMode(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual, AutoAuthors: []string{h.cfg.Owner}}
+	h.cfg.Connections["github"].Settings["posting"] = map[string]any{"default": "manual", "auto_authors": []any{h.cfg.Owner}}
 	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})
 	token, _ := h.newRun("tester")
 	res := h.do(token, "POST", "/github"+issueComments, map[string]any{"body": "hi"})
@@ -160,7 +161,7 @@ func TestManualMode(t *testing.T) {
 		t.Errorf("comment: %d %s", res.status, res.body)
 	}
 	res = h.do(token, "POST", "/github/repos/"+repo+"/pulls/42/reviews", map[string]any{"body": "ok", "commit_id": head})
-	if res.status != 200 || len(h.reviews.got) != 1 || h.reviews.got[0].Mode != config.ModeManual {
+	if res.status != 200 || len(h.reviews.got) != 1 || h.reviews.got[0].Mode != ghadapter.ModeManual {
 		t.Errorf("review: %d %s %+v", res.status, res.body, h.reviews.got)
 	}
 	// Reads go on.
@@ -184,7 +185,7 @@ func TestManualMode(t *testing.T) {
 // every mode.
 func TestManualModeIsForPRs(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual}
+	h.cfg.Connections["github"].Settings["posting"] = map[string]any{"default": "manual"}
 	h.issue(7, "frank")
 	path := "/repos/" + repo + "/issues/7/comments"
 	h.gh.on("POST "+path, 201, map[string]any{"id": 1})
@@ -498,7 +499,7 @@ func TestPush(t *testing.T) {
 		t.Errorf("refused push: %d %s", res.status, res.body)
 	}
 	// Manual mode pushes nothing.
-	h.cfg.Connections["github"].Settings.Posting = config.Posting{Default: config.ModeManual}
+	h.cfg.Connections["github"].Settings["posting"] = map[string]any{"default": "manual"}
 	h.pusher.err = nil
 	res = h.do(token, "POST", core.ProxyPushPath, core.PushRequest{Commit: head2})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") || len(h.pusher.got) != 2 {

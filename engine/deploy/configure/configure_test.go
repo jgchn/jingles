@@ -87,7 +87,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("config.yaml: %v", err)
 	}
 	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
-		cfg.PostingMode("github", "octo") != config.ModeManual || cfg.Alerts.Sink != config.SinkSlack ||
+		cfg.Settings("github")["posting"].(map[string]any)["default"] != "manual" || cfg.Alerts.Sink != config.SinkSlack ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}

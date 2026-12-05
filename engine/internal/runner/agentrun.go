@@ -264,10 +264,12 @@ func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[s
 		"JINGLES_TRIGGER":      c.Trigger,
 		"JINGLES_VERSION":      c.Version,
 		"JINGLES_LAST_VERSION": c.LastVersion,
-		"JINGLES_POSTING":      c.Posting,
 		"JINGLES_GRANT":        c.Grant,
 		"JINGLES_CHECKOUT":     string(a.Checkout),
 		"JINGLES_HELPERS":      strings.Join(Helpers(a), ", "),
+	}
+	for k, val := range c.Vars {
+		v["JINGLES_"+strings.ToUpper(k)] = val
 	}
 	for _, k := range []string{core.EnvRunContext, core.EnvRunDir, core.EnvWorktree, EnvStartHead} {
 		if env[k] != "" {

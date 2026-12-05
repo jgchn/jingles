@@ -28,8 +28,8 @@ import (
 	"time"
 	"unicode"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
@@ -66,7 +66,7 @@ func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Respo
 	if !isCreate(req) {
 		// Submitting an existing review as an approval: the scope checked it, and
 		// GitHub binds it to the commit, so it goes as sent.
-		if del.Mode == config.ModeManual {
+		if del.Mode == ghadapter.ModeManual {
 			return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: "manual posting mode: only a new review goes up, as my pending review"}
 		}
 		return d.forward(ctx, req)
@@ -84,7 +84,7 @@ func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Respo
 // send puts dr up in its mode: a submitted review in auto, my pending review in
 // manual. dr is sending.
 func (d *Delivery) send(ctx context.Context, dr *store.ReviewDraft) (*core.Response, error) {
-	if dr.Mode == string(config.ModeManual) {
+	if dr.Mode == string(ghadapter.ModeManual) {
 		return d.publish(ctx, dr)
 	}
 	return d.post(ctx, dr)
@@ -231,7 +231,7 @@ func (d *Delivery) newDraft(del ghapi.Delivery) (*store.ReviewDraft, error) {
 		return nil, err
 	}
 	event := del.Request.Event()
-	if del.Mode == config.ModeManual {
+	if del.Mode == ghadapter.ModeManual {
 		event = "" // my pending review: only I submit it
 	}
 	now := d.now()

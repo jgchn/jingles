@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
 	"github.com/jgchn/jingles/engine/internal/policy"
@@ -299,7 +299,7 @@ func comment(path string, line int, body string) map[string]any {
 
 // deliver hands Deliver a review the way api-proxy does: with a pending audit
 // entry whose seq numbers the marker, and every body marked.
-func (e *env) deliver(t *testing.T, mode config.Mode, event, body string, comments ...map[string]any) (*core.Response, policy.Marker, error) {
+func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*core.Response, policy.Marker, error) {
 	t.Helper()
 	entry := &core.AuditEntry{RunID: e.run.ID, At: e.clock.Now(), Agent: e.run.Agent, Subject: key,
 		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(github.RefOf(key)), Outcome: core.AuditPending}

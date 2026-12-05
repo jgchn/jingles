@@ -24,6 +24,7 @@ func init() {
 			return Open(ctx, c, Host{})
 		},
 		EndActions: endActions,
+		Settings:   CheckSettings,
 	})
 }
 

@@ -55,19 +55,30 @@ type Baseliner interface {
 // Acknowledger lets the core answer a person's message on a held subject
 // (hold.ack) so its author knows it was seen.
 type Acknowledger interface {
-	// Acknowledge reacts with reaction to each message on key since since that a
-	// person wrote (not the owner, a bot, or Jingles) and that match matches. It
-	// returns the newest acknowledged message's time, zero when none, even with an
-	// error for what it could not acknowledge.
-	Acknowledge(ctx context.Context, key core.SubjectKey, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error)
+	// Acknowledge reacts with reaction to each message on snap's subject since
+	// since that a person wrote (not the owner, a bot, or Jingles) and that match
+	// matches, unless the adapter holds its writes there for the owner (GitHub's
+	// manual posting). It returns the newest acknowledged message's time, zero
+	// when none, even with an error for what it could not acknowledge.
+	Acknowledge(ctx context.Context, snap core.Snapshot, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error)
+}
+
+// RunVars is a Source whose subjects carry facts a run's prompt names, such as
+// GitHub's posting mode.
+type RunVars interface {
+	// RunVars are the prompt's $JINGLES_<NAME> values for a run on snap's
+	// subject, keyed by lowercase name.
+	RunVars(snap core.Snapshot) map[string]string
 }
 
 // EndActor carries out the end actions its adapter declares in Info.EndActions.
-// The core checks the grant, the subject's kind, that it is open, and that the
-// posting mode is auto before it calls Do.
+// The core checks the grant, the subject's kind, and that it is open before it
+// calls Do.
 type EndActor interface {
 	// Do carries out action (its full name) for run, which ended; snap is the
-	// subject's latest snapshot. It audits each write it makes, as api-proxy does.
+	// subject's latest snapshot. It audits each write it makes, as api-proxy does,
+	// and skips the action, with no error, where the adapter holds writes for the
+	// owner (GitHub's manual posting).
 	Do(ctx context.Context, action string, run Run, snap core.Snapshot) error
 }
 
