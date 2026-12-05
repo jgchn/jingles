@@ -173,8 +173,12 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		}
 	}
 	c.connValues[name] = c.valuesOn(cn)
-	for _, an := range sortedKeys(cn.Actions) {
-		c.validateAction(path+".actions."+an, an, cn.Actions[an], e)
+	if ok && info.Actions != nil {
+		c.adapterActions(path, cn, info, e)
+	} else {
+		for _, an := range sortedKeys(cn.Actions) {
+			c.validateAction(path+".actions."+an, an, cn.Actions[an], e)
+		}
 	}
 	for _, sn := range sortedKeys(cn.Scopes) {
 		c.validateScope(path+".scopes."+sn, name, sn, cn.Scopes[sn], e)
@@ -237,6 +241,9 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 			}
 		}
 		for i, en := range g.Act {
+			if a := c.Actions(other)[en.Action]; a != nil && a.Spec != nil && a.Spec.Target != "" {
+				continue // the action's own settings name what it reaches
+			}
 			if s := c.Scopes(other)[en.Scope]; s == nil || s.Target == "" {
 				e.add(fmt.Sprintf("%s.act[%d]", path, i), "%s is off the subject's connection (%s), so it needs a scope that names its target", en.Action, orNone(conn))
 			}
@@ -254,18 +261,26 @@ func orNone(conn string) string {
 
 func (c *Config) validateAlerts(e *errs) {
 	a := c.Alerts
-	switch a.Sink {
-	case SinkNone:
-	case SinkSlack:
-		if a.SlackWebhookEnv == "" {
-			e.add("alerts.slack_webhook_env", "required for the slack sink")
+	cn := c.Connections[a.Connection]
+	// The destination's form is the adapter's; these are the two with a Notifier.
+	switch {
+	case a.Connection == "":
+		if a.To() != "" {
+			e.add("alerts.connection", "required with webhook or issue")
 		}
-	case SinkGitHub:
-		if !issueRefRE.MatchString(a.GitHubIssue) {
-			e.add("alerts.github_issue", "want owner/repo#number for the github sink, got %q", a.GitHubIssue)
+	case cn == nil:
+		e.add("alerts.connection", "no connection %s in connections:", a.Connection)
+	case cn.Adapter == "slack":
+		if a.Issue != "" || cn.Secrets[a.Webhook] == "" {
+			e.add("alerts.webhook", "want one of connection %s's webhooks (%s), got %q",
+				a.Connection, strings.Join(sortedKeys(cn.Secrets), ", "), a.Webhook)
+		}
+	case cn.Adapter == "github":
+		if a.Webhook != "" || !issueRefRE.MatchString(a.Issue) {
+			e.add("alerts.issue", "want owner/repo#number on connection %s, got %q", a.Connection, a.Issue)
 		}
 	default:
-		e.add("alerts.sink", "must be none, slack, or github, got %q", a.Sink)
+		e.add("alerts.connection", "a %s connection cannot take alerts", cn.Adapter)
 	}
 	if a.QuietHours != "" {
 		r, err := parseTimeRange(a.QuietHours)
@@ -349,9 +364,43 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	}
 }
 
+// adapterActions has the adapter check the actions of a connection whose adapter
+// declares its own (Info.Actions), and records each one's spec.
+func (c *Config) adapterActions(path string, cn *Connection, info *adapter.Info, e *errs) {
+	raw := map[string]map[string]any{}
+	for an, a := range cn.Actions {
+		if a != nil && (len(a.REST) > 0 || len(a.GraphQL) > 0 || a.Builtin != "" || len(a.BodyFields) > 0 ||
+			len(a.RedirectHosts) > 0 || a.Token != "") {
+			e.add(path+".actions."+an, "a %s action is the adapter's: it takes only the adapter's settings", cn.Adapter)
+			continue
+		}
+		raw[an] = map[string]any{}
+		if a != nil {
+			raw[an] = toCEL(reflect.ValueOf(a.Settings)).(map[string]any)
+		}
+	}
+	specs, err := info.Actions(raw, sortedKeys(cn.Secrets))
+	if err != nil {
+		e.add(path+".actions", "%v", err)
+		return
+	}
+	for an, spec := range specs {
+		if cn.Actions == nil {
+			cn.Actions = map[string]*Action{}
+		}
+		if cn.Actions[an] == nil {
+			cn.Actions[an] = &Action{}
+		}
+		cn.Actions[an].Spec = &spec
+	}
+}
+
 func (c *Config) validateAction(path, name string, a *Action, e *errs) {
 	if !actionNameRE.MatchString(name) {
 		e.add(path, "action names are resource.action, for example pr.review")
+	}
+	if a != nil && len(a.Settings) > 0 {
+		e.add(path, "unknown field %s", strings.Join(sortedKeys(a.Settings), ", "))
 	}
 	if a == nil || (len(a.REST) == 0 && len(a.GraphQL) == 0 && a.Builtin == "") {
 		e.add(path, "needs rest, graphql, or builtin")

@@ -28,6 +28,22 @@ type Connection struct {
 	Settings map[string]any
 	Secrets  map[string][]byte // by role, such as write and read
 	Grants   map[string]Grant  // by agent
+	// Actions are the settings of each action the adapter declares itself
+	// (Info.Actions), as it returned them at load; nil for config-defined ones.
+	Actions map[string]map[string]any
+}
+
+// ActionSpec is an action an adapter declares itself rather than config
+// defining it by REST or GraphQL routes, as Info.Actions returns it.
+type ActionSpec struct {
+	Read bool // granted under read:; otherwise act:
+	// Target, when set, says what the action reaches by its own settings (a
+	// Slack post, its webhooks), so a grant off the subject's connection may
+	// name it without a scope.
+	Target string
+	// Settings are the action's settings with defaults filled in, as Open sees
+	// them in Connection.Actions.
+	Settings map[string]any
 }
 
 // EndAction is an action an agent file's ends: do: may name, carried out by the
@@ -53,6 +69,11 @@ type Info struct {
 	// It returns them with defaults filled in, as CEL's config and Open see
 	// them; an error fails the load. Nil means the adapter takes them as written.
 	Settings func(settings map[string]any) (map[string]any, error)
+	// Actions, when set, means the adapter declares its connections' actions
+	// itself: it gets each action's settings as written in actions: and the
+	// connection's secret roles, and returns every action's spec; an error fails
+	// the load. Nil means config's GitHub-shaped routes (rest, graphql, builtin).
+	Actions func(actions map[string]map[string]any, secrets []string) (map[string]ActionSpec, error)
 	// Open starts one connection. Its result implements the interface of each
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)

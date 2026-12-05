@@ -102,23 +102,21 @@ func secrets(v *values) []secret {
 	if v.get("GITHUB_PUBLIC_TOKEN") != "" {
 		out = append(out, secret{"jingles-github-public", []string{"GITHUB_PUBLIC_TOKEN"}})
 	}
-	var alerts []string
-	for _, k := range []string{slackWebhookEnv, "GITHUB_ALERTS_TOKEN"} {
-		if v.get(k) != "" {
-			alerts = append(alerts, k)
-		}
-	}
-	if len(alerts) > 0 {
-		out = append(out, secret{"jingles-alerts", alerts})
+	// The alerts connection's one Secret, as alertsConnection names it.
+	switch v.alertSink {
+	case "slack":
+		out = append(out, secret{alertsSlackSecret, []string{"SLACK_WEBHOOK_URL"}})
+	case "github":
+		out = append(out, secret{alertsGitHubSecret, []string{"GITHUB_ALERTS_TOKEN"}})
 	}
 	return out
 }
 
 // connectionSecrets mounts every connection's Secrets into the controller, one
 // directory per role under config.ConnectionSecretsDir, so an adapter finds its
-// connection's tokens by name. configure renders only the github connection's
-// Secrets (from jingles.env); another connection's you create yourself, and the
-// controller does not start until they exist.
+// connection's tokens by name. configure renders the github connection's and
+// the alerts connection's Secrets (from jingles.env); another connection's you
+// create yourself, and the controller does not start until they exist.
 func connectionSecrets(cfg *config.Config) (patch, bool) {
 	var ops []op
 	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {

@@ -38,7 +38,6 @@ const (
 	// directory per role: <dir>/<connection>/<role>/<key>. Only the controller
 	// mounts them; run pods never do.
 	ConnectionSecretsDir = "/var/run/jingles/connections"
-	slackWebhookURL      = "https://hooks.slack.com/"
 )
 
 // Config is config.yaml after defaults and validation.
@@ -75,8 +74,8 @@ type Config struct {
 	connValues map[string]map[string]any
 }
 
-// ConnGitHub is the connection whose tokens api-proxy, review delivery, pushes,
-// and alerts still use until that code moves behind the GitHub adapter; every
+// ConnGitHub is the connection whose tokens api-proxy, review delivery, and
+// pushes still use until that code moves behind the GitHub adapter; every
 // connection's agents are watched.
 const ConnGitHub = "github"
 
@@ -167,23 +166,21 @@ type Limits struct {
 	StaleAfter Duration `yaml:"stale_after"`
 }
 
-// Alert sinks.
-const (
-	SinkNone   = "none"
-	SinkSlack  = "slack"
-	SinkGitHub = "github"
-)
-
-// Alerts is the minimal built-in sink for alerts and pings.
+// Alerts is where alerts and pings go: a connection, through its adapter's
+// Notifier, so no credential lives outside a connection.
 type Alerts struct {
-	Sink string `yaml:"sink"` // none | slack | github
-	// SlackWebhookEnv names the env var (from a Secret) holding the Slack workflow
-	// webhook URL; the URL itself never appears in config.
-	SlackWebhookEnv string `yaml:"slack_webhook_env"`
-	// GitHubIssue is "owner/repo#number", commented on with the jgchn token.
-	GitHubIssue string `yaml:"github_issue"`
-	QuietHours  string `yaml:"quiet_hours"` // "HH:MM-HH:MM" local time, may wrap; "" disables
+	// Connection is the connection they go through; "" only logs them.
+	Connection string `yaml:"connection"`
+	// Webhook is a Slack connection's webhook: one of its secret roles.
+	Webhook string `yaml:"webhook"`
+	// Issue is a GitHub connection's issue, "owner/repo#number", commented on
+	// with that connection's write token.
+	Issue      string `yaml:"issue"`
+	QuietHours string `yaml:"quiet_hours"` // "HH:MM-HH:MM" local time, may wrap; "" disables
 }
+
+// To is the alerts' destination on their connection, as its Notifier takes it.
+func (a Alerts) To() string { return a.Webhook + a.Issue }
 
 // Retention is how long the engine's daily retention pass keeps what grows
 // without bound; 0 keeps it forever. A closed subject's snapshot goes once it
@@ -251,7 +248,7 @@ func defaults() Config {
 			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20, StaleAfter: Duration(48 * time.Hour),
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),
 		},
-		Alerts: Alerts{Sink: SinkNone, SlackWebhookEnv: "SLACK_WEBHOOK_URL", QuietHours: "20:00-08:00"},
+		Alerts: Alerts{QuietHours: "20:00-08:00"},
 		Retention: Retention{
 			RunDirs: Duration(30 * 24 * time.Hour), Audit: Duration(90 * 24 * time.Hour),
 			ClosedState: Duration(90 * 24 * time.Hour),
@@ -393,6 +390,14 @@ func (c *Config) AdapterConnection(name string) (adapterName string, conn adapte
 	settings := connSettings(cn)
 	settings["owner"] = c.Owner
 	conn = adapter.Connection{Name: name, Settings: settings, Grants: map[string]adapter.Grant{}}
+	for an, a := range cn.Actions {
+		if a != nil && a.Spec != nil {
+			if conn.Actions == nil {
+				conn.Actions = map[string]map[string]any{}
+			}
+			conn.Actions[an] = a.Spec.Settings
+		}
+	}
 	for agent, grants := range c.Agents {
 		if grants[name] != nil {
 			conn.Grants[agent] = c.AdapterGrant(agent, name)
@@ -452,16 +457,6 @@ func (c *Config) InQuietHours(t time.Time) bool {
 		return false
 	}
 	return c.quiet.contains(t.In(c.loc))
-}
-
-// SlackWebhookURL reads the webhook URL from its env var. Errors never include
-// the URL, which is a secret.
-func (c *Config) SlackWebhookURL() (string, error) {
-	url := os.Getenv(c.Alerts.SlackWebhookEnv)
-	if !strings.HasPrefix(url, slackWebhookURL) {
-		return "", fmt.Errorf("%s must start with %s", c.Alerts.SlackWebhookEnv, slackWebhookURL)
-	}
-	return url, nil
 }
 
 // Grant says what may be done on an agent's behalf on one connection.
@@ -536,6 +531,12 @@ type Action struct {
 	// is configured) to a repo outside the watched ones, any number in it: public
 	// data, which no write and no read of a watched repo ever reaches this way.
 	Token string `yaml:"token"`
+	// Settings are any other keys, which only an adapter that declares its own
+	// actions (adapter.Info.Actions, such as Slack's webhook:) may have.
+	Settings map[string]any `yaml:",inline"`
+	// Spec is the adapter's account of an action it declares itself; nil for a
+	// config-defined one.
+	Spec *adapter.ActionSpec `yaml:"-"`
 }
 
 // TokenPublic is the one value of an action's token:.
@@ -551,6 +552,9 @@ const (
 // IsRead reports whether the action only reads: GETs and GraphQL queries, no
 // built-in. Reads go in a grant's read:, everything else in act:.
 func (a *Action) IsRead() bool {
+	if a.Spec != nil {
+		return a.Spec.Read
+	}
 	if a.Builtin != "" || (len(a.REST) == 0 && len(a.GraphQL) == 0) {
 		return false
 	}

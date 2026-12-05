@@ -437,3 +437,6 @@ type GraphQLError struct {
 func (e *GraphQLError) Error() string {
 	return "github: GraphQL: " + strings.Join(e.Messages, "; ")
 }
+
+// Origin is the connection the client reads for.
+func (c *Client) Origin() string { return c.origin }

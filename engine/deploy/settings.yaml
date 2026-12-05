@@ -9,8 +9,9 @@
 # Set by configure from jingles.env: owner, namespace, timezone, connections.github.repos
 # (REPOS), connections.github.settings.posting.default (POSTING), llm.base_url,
 # llm.litellm_aliases (LITELLM_MODEL_ALIAS), ci_approver.mode (CI_APPROVER_MODE),
-# issues.backfill (ISSUES_BACKFILL), alerts.sink and alerts.github_issue (ALERT_SINK,
-# ALERT_ISSUE), and images (IMAGE).
+# issues.backfill (ISSUES_BACKFILL), images (IMAGE), and from ALERT_SINK the alerts
+# connection (slack-alerts or github-alerts) with alerts.connection and alerts.webhook
+# or alerts.issue (ALERT_ISSUE).
 
 # A connection is one use of an adapter: its Secrets, repos, settings, and (from the
 # grants files) actions and scopes. Its name is its subjects' origin, and is the
@@ -94,8 +95,10 @@ limits:
   calls_per_run: 20                # successful calls of one action per run, when its grant has no max
   stale_after: 48h                 # no human activity this long: the subject goes dormant
 
+# Alerts and pings go through a connection's adapter: a Slack connection's webhook
+# (alerts.webhook, one of its secret roles) or a GitHub connection's issue comment
+# (alerts.issue, owner/repo#number). configure sets the connection from jingles.env.
 alerts:
-  slack_webhook_env: SLACK_WEBHOOK_URL   # must match the controller's env (base/controller.yaml)
   quiet_hours: "20:00-08:00"
 
 # The daily retention pass (0 keeps forever). Runs rows always stay, and a closed

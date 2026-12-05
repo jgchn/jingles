@@ -59,6 +59,13 @@ type Delivery struct {
 
 var _ ghapi.ReviewDelivery = (*Delivery)(nil)
 
+// ownDraft reports whether a draft is on the client's connection: each github
+// connection runs its own delivery, and only that connection's token may post
+// its drafts (a second connection, such as the alerts one, must not).
+func (d *Delivery) ownDraft(dr *store.ReviewDraft) bool {
+	return d.GitHub == nil || dr.Subject.Origin == d.GitHub.Origin()
+}
+
 // Deliver puts one review on GitHub. A review that waits behind my own pending
 // review answers 202 with a body saying so.
 func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Response, error) {
@@ -100,6 +107,9 @@ func (d *Delivery) Tick(ctx context.Context) error {
 	}
 	var errs []error
 	for _, dr := range drafts {
+		if !d.ownDraft(dr) {
+			continue
+		}
 		if err := d.tick(ctx, dr); err != nil {
 			errs = append(errs, fmt.Errorf("review draft %d on %s: %w", dr.ID, dr.Subject, err))
 		}
@@ -119,7 +129,7 @@ func (d *Delivery) Reconcile(ctx context.Context) error {
 	}
 	var errs []error
 	for _, dr := range drafts {
-		if d.now().Sub(dr.Updated) < SettleAfter {
+		if !d.ownDraft(dr) || d.now().Sub(dr.Updated) < SettleAfter {
 			continue
 		}
 		if err := d.reconcile(ctx, dr); err != nil {

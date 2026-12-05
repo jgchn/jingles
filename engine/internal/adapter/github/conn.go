@@ -66,6 +66,7 @@ var (
 	_ adapter.EndActor     = (*Conn)(nil)
 	_ adapter.Baseliner    = (*Conn)(nil)
 	_ adapter.Acknowledger = (*Conn)(nil)
+	_ adapter.Notifier     = (*Conn)(nil)
 	_ adapter.RunVars      = (*Conn)(nil)
 )
 
@@ -383,4 +384,25 @@ func (c *Conn) reviews() adapter.Upkeep {
 		return nil
 	}
 	return c.host.Reviews(c.api)
+}
+
+// Notify comments text on issue `to` (owner/repo#number) with the write token:
+// the alert sink's GitHub destination.
+func (c *Conn) Notify(ctx context.Context, to, text string) error {
+	ref, err := gh.ParseRef(to)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]string{"body": text})
+	resp, err := c.api.REST(ctx, core.RESTRequest{
+		Token: core.TokenWrite, Method: http.MethodPost, Body: body,
+		Path: fmt.Sprintf("/repos/%s/issues/%d/comments", ref.Repo, ref.Number),
+	})
+	if err != nil {
+		return err
+	}
+	if resp.Status/100 != 2 {
+		return fmt.Errorf("commenting on %s: HTTP %d", to, resp.Status)
+	}
+	return nil
 }

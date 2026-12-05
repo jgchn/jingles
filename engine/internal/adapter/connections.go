@@ -86,3 +86,16 @@ func (cs *Connections) Source(ctx context.Context, name string) (Source, error) 
 	}
 	return src, nil
 }
+
+// Notifier is connection name's Notifier.
+func (cs *Connections) Notifier(ctx context.Context, name string) (Notifier, error) {
+	h, err := cs.Handle(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := h.(Notifier)
+	if !ok {
+		return nil, fmt.Errorf("connection %s cannot take alerts", name)
+	}
+	return n, nil
+}

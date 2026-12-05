@@ -49,14 +49,6 @@ spec:
             - name: LITELLM_KEY  # gates and judges; run pods' LLM sidecar reads jingles-litellm itself
               valueFrom:
                 secretKeyRef: { name: jingles-litellm, key: LITELLM_KEY }
-            # jingles-alerts holds only what alerts.sink uses: the Slack workflow webhook
-            # (alerts.slack_webhook_env) or the token that comments on alerts.github_issue.
-            - name: SLACK_WEBHOOK_URL
-              valueFrom:
-                secretKeyRef: { name: jingles-alerts, key: SLACK_WEBHOOK_URL, optional: true }
-            - name: GITHUB_ALERTS_TOKEN
-              valueFrom:
-                secretKeyRef: { name: jingles-alerts, key: GITHUB_ALERTS_TOKEN, optional: true }
           ports:
             - name: health
               containerPort: 8080

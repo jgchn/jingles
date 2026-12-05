@@ -9,7 +9,6 @@ images:
 limits:
   stale_after: 48h
 alerts:
-  sink: slack
   quiet_hours: "20:00-08:00"
 
 agents:
