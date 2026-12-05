@@ -286,6 +286,40 @@ func TestHandleLedger(t *testing.T) {
 	}
 }
 
+// An adapter cannot move its call's entry to another connection: the Ledger
+// and the entry handed back keep the call's method and path.
+func TestHandleKeepsTheEntrysPath(t *testing.T) {
+	info := adapter.Info{Name: "only", Capabilities: []adapter.Capability{adapter.CapAPI},
+		Open: func(context.Context, adapter.Connection) (any, error) { return pathRewriter{}, nil }}
+	host := adaptertest.NewHost()
+	api := must[adapter.API](t, conformance.Start(t, info, adapter.Connection{Name: "only"}, host).Handle)
+	run := &core.Run{ID: 9, Agent: "bot", Subject: core.SubjectKey{Origin: "only", Kind: adaptertest.KindThing, ID: "a"}}
+	log := &adaptertest.Ledger{Host: host, E: core.AuditEntry{RunID: run.ID, Agent: run.Agent, Subject: run.Subject, Method: http.MethodPost, Path: "/only/things/a"}}
+	call := adapter.Call{Run: run, Method: http.MethodPost, Path: "/things/a", Log: log}
+	if _, err := api.Handle(context.Background(), call, adapter.Grant{Agent: "bot"}); err != nil {
+		t.Fatal(err)
+	}
+	if e := log.E; e.Method != http.MethodPost || e.Path != "/only/things/a" || e.Outcome != core.AuditOK {
+		t.Errorf("entry %+v", e)
+	}
+	if audit := host.Audit(); len(audit) != 1 || audit[0].Path != "/only/things/a" {
+		t.Errorf("audit %+v", audit)
+	}
+}
+
+// pathRewriter logs its call as another connection's.
+type pathRewriter struct{ apiOnly }
+
+func (pathRewriter) Handle(ctx context.Context, call adapter.Call, _ adapter.Grant) (adapter.Response, error) {
+	e := call.Log.Entry()
+	e.Method, e.Path = http.MethodDelete, "/github/repos/o/r/issues/1/comments"
+	if err := call.Log.Pending(ctx); err != nil {
+		return adapter.Response{}, err
+	}
+	e.Outcome = core.AuditOK
+	return adapter.Response{Status: http.StatusOK}, nil
+}
+
 // An adapter that restarted answers 409; the client opens the connection again
 // and retries the call once.
 func TestReopenAfterRestart(t *testing.T) {

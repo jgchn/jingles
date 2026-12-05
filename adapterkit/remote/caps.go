@@ -196,7 +196,7 @@ func (n notifier) Notify(ctx context.Context, to, text string) error {
 
 // Handle keeps call.Log in the Client's Calls while the adapter handles the
 // call, and takes the entry back as the adapter left it, keeping the run,
-// agent, subject, and Seq the core gave it.
+// agent, subject, method, path, and Seq the core gave it.
 func (a api) Handle(ctx context.Context, call adapter.Call, grant adapter.Grant) (adapter.Response, error) {
 	id, done := a.c.cl.Calls.add(a.c.name, call.Log)
 	defer done()
@@ -214,9 +214,12 @@ func (a api) Handle(ctx context.Context, call adapter.Call, grant adapter.Grant)
 }
 
 // adoptEntry copies the adapter's version of an entry into dst but for what
-// says whose call it is, so an adapter cannot log a call as another run's.
+// says whose call it is (the run, agent, subject, method, and path, which names
+// the connection), so an adapter cannot log a call as another run's or another
+// connection's.
 func adoptEntry(dst *core.AuditEntry, src core.AuditEntry) {
 	src.RunID, src.Agent, src.Subject = dst.RunID, dst.Agent, dst.Subject
+	src.Method, src.Path = dst.Method, dst.Path
 	if dst.Seq != 0 {
 		src.Seq = dst.Seq
 	}

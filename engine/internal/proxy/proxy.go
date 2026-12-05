@@ -343,8 +343,19 @@ func (c *call) Update(ctx context.Context) error {
 	return c.p.d.Store.SettleAudit(ctx, &c.entry)
 }
 
+// Settle settles an earlier entry of the run on this call's connection, so an
+// adapter cannot rewrite another connection's audit log.
 func (c *call) Settle(ctx context.Context, e *core.AuditEntry) error {
-	return c.p.d.Store.SettleAudit(ctx, e)
+	es, err := c.p.d.Store.RunAudit(ctx, e.RunID)
+	if err != nil {
+		return err
+	}
+	for _, o := range es {
+		if o.Seq == e.Seq && entryConn(o) == c.conn {
+			return c.p.d.Store.SettleAudit(ctx, e)
+		}
+	}
+	return fmt.Errorf("audit entry %d/%d: %w", e.RunID, e.Seq, adapter.ErrNotFound)
 }
 
 // refusal is a no, with the status the agent gets.

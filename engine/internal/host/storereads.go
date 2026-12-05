@@ -1,5 +1,3 @@
-// Package host is the controller's side of adapter.Host: what it answers an
-// adapter's calls with.
 package host
 
 import (
