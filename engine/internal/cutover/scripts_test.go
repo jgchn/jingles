@@ -144,7 +144,7 @@ func TestScriptsReadImportedState(t *testing.T) {
 		t.Skip("the script agents are not in this checkout")
 	}
 	ctx := context.Background()
-	p, err := ReadPython(ctx, pythonDB(t))
+	p, err := ReadPython(ctx, pythonDB(t), true)
 	if err != nil {
 		t.Fatal(err)
 	}
