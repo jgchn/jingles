@@ -147,6 +147,8 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		e.add(path+".adapter", "required (%s)", strings.Join(adapter.Names(), ", "))
 	case !ok:
 		e.add(path+".adapter", "unknown adapter %q (%s)", cn.Adapter, strings.Join(adapter.Names(), ", "))
+	case info.Builtin:
+		e.add(path+".adapter", "%s is built in: agent files use it with no connection", cn.Adapter)
 	case adapter.ForConnection(name) != cn.Adapter:
 		// Agent files load without config.yaml, and find a source's adapter by its
 		// connection's name alone.

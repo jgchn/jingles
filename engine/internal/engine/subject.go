@@ -49,8 +49,12 @@ func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.
 
 // inGrant reports whether the agent's grant on conn, the subject's connection,
 // covers the subject: its subjects: predicate holds (or it has none). An error is
-// a no.
+// a no. A built-in source (the schedule) has no grant entry: the agent's grant
+// covers its own subjects there.
 func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn string, subject map[string]any) bool {
+	if adapter.Builtin(conn) {
+		return cfg.Agents[agent] != nil
+	}
 	g := cfg.Grant(agent, conn)
 	if g == nil {
 		return false

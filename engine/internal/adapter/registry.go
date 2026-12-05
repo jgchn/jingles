@@ -56,6 +56,11 @@ type Info struct {
 	// Open starts one connection. Its result implements the interface of each
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)
+	// Builtin marks an adapter with nothing outside to reach and no secret (the
+	// schedule): config.yaml has no connection of it. It is its subjects' origin
+	// under its own name, opened once with an empty Connection, and an agent
+	// needs no grant entry on it.
+	Builtin bool
 }
 
 var (
@@ -78,6 +83,13 @@ func Register(info Info) {
 		panic(fmt.Sprintf("adapter %s registered twice", info.Name))
 	}
 	registry[info.Name] = &info
+}
+
+// Builtin reports whether name is a built-in adapter, and so an origin no
+// config.yaml connection defines.
+func Builtin(name string) bool {
+	info, ok := Lookup(name)
+	return ok && info.Builtin
 }
 
 // Lookup returns the adapter named name.

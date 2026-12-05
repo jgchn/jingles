@@ -173,6 +173,13 @@ type Watch struct {
 	// the agents whose grant reaches it, before any of its changes: an agent
 	// watches a scope from its first listing, even an empty one.
 	Listed func(scope string, agents []string)
+	// Options are each watching agent's source settings from its agent file, for
+	// a source whose subjects depend on them (the schedule's cron); absent for an
+	// agent with none.
+	Options map[string]any
+	// Now is the core's clock at this Poll, for a source that computes subjects
+	// from time.
+	Now time.Time
 }
 
 // Change is one subject Poll looked at.

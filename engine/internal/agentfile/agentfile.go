@@ -18,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/schedule"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/yamlutil"
@@ -63,6 +64,18 @@ type Source struct {
 	// ClosedWithin also watches subjects closed this recently: their triggers run
 	// on them (a reopen request, say). Zero means open subjects only.
 	ClosedWithin time.Duration
+	// Schedule is set for the built-in schedule source, whose subjects are the
+	// due slots of its cron (Connection and Adapter are then schedule).
+	Schedule *schedule.Spec
+}
+
+// Conn is the config.yaml connection the source names: "" for a built-in
+// source, which has none (and so no grant entry).
+func (s *Source) Conn() string {
+	if s == nil || s.Schedule != nil {
+		return ""
+	}
+	return s.Connection
 }
 
 // Hold delays runs that some triggers start until Until holds.
@@ -148,6 +161,9 @@ type sourceYAML struct {
 	Every        *yamlutil.Duration `yaml:"every"`
 	IgnoreChecks string             `yaml:"ignore_checks"`
 	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
+	Schedule     string             `yaml:"schedule"`
+	TZ           string             `yaml:"tz"`
+	CatchUp      *yamlutil.Duration `yaml:"catch_up"`
 }
 
 type holdYAML struct {
@@ -358,11 +374,15 @@ func Parse(file, text string) (*Agent, error) {
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
 	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
-	if w := fm.Source; w != nil {
+	if w := fm.Source; w != nil && (w.Schedule != "" || w.TZ != "" || w.CatchUp != nil) {
+		fields = a.parseSchedule(w, fm, bad)
+	} else if w != nil {
 		a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection),
 			Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
 			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
-		if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
+		if adapter.Builtin(a.Source.Adapter) {
+			bad("source.connection: %s is built in, not a connection: write source: { schedule: <cron>, tz: <zone> }", w.Connection)
+		} else if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
 			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
 				strings.Join(adapter.Names(), ", "), w.Connection)
 		}
@@ -497,6 +517,46 @@ func Parse(file, text string) (*Agent, error) {
 		return a, errors.Join(e...)
 	}
 	return a, nil
+}
+
+// parseSchedule reads the schedule form of source:. A slot is new by nature, so
+// its first sight is its run: the agent takes no triggers or first_sight, and
+// gets an implied first_sight of true. It returns the slot kind's CEL fields.
+func (a *Agent) parseSchedule(w *sourceYAML, fm frontmatter, bad func(string, ...any)) map[string]adapter.Type {
+	if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
+		bad("source.schedule takes no connection, kind, ignore_checks, or closed_within")
+	}
+	every, catchUp := DefaultEvery, schedule.DefaultCatchUp
+	if w.Every != nil {
+		every = w.Every.D()
+	}
+	if w.CatchUp != nil {
+		catchUp = w.CatchUp.D()
+	}
+	spec, err := schedule.Parse(w.Schedule, w.TZ, catchUp)
+	if err != nil {
+		bad("source: %w", err)
+	}
+	if every < 10*time.Second {
+		bad("source.every must be at least 10s")
+	}
+	if catchUp < every {
+		// A slot is open for catch_up only, so a slower poll could miss it.
+		bad("source.catch_up (%s) must be at least source.every (%s)", catchUp, every)
+	}
+	a.Source = &Source{Connection: schedule.Name, Adapter: schedule.Name, Kind: schedule.KindSlot,
+		Every: every, Schedule: spec}
+	if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
+		bad("a schedule source runs each due slot once; it takes no triggers or first_sight")
+	}
+	t := schedule.Slot.Type()
+	fields := map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+	a.Triggers = nil
+	a.FirstSight = policy.Expr{Source: "true"}
+	if err := a.FirstSight.CompileFields(policy.MustEnv(policy.WatchVars...), true, fields); err != nil {
+		bad("first_sight: %w", err)
+	}
+	return fields
 }
 
 // CheckGrant reports the end actions the agent's do: names that its grant does

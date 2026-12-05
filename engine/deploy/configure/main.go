@@ -127,7 +127,9 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		var conn, adp string
 		var kind core.SubjectKind
 		if a.Source != nil {
-			conn, adp, kind = a.Source.Connection, a.Source.Adapter, a.Source.Kind
+			// A built-in source has no connection: every grant entry is off the
+			// subject's connection.
+			conn, adp, kind = a.Source.Conn(), a.Source.Adapter, a.Source.Kind
 		}
 		if a.Source != nil && a.Source.IgnoreChecks != "" {
 			if _, err := cfg.StringList(conn, a.Source.IgnoreChecks); err != nil {

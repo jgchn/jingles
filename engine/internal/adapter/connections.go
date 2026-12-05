@@ -32,9 +32,11 @@ type opened struct {
 
 // Handle is the open handle of connection name.
 func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
-	adp, c, err := cs.Connection(name)
-	if err != nil {
-		return nil, err
+	adp, c, err := name, Connection{Name: name}, error(nil)
+	if !Builtin(name) {
+		if adp, c, err = cs.Connection(name); err != nil {
+			return nil, err
+		}
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -53,7 +55,8 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 }
 
 func (cs *Connections) openOne(ctx context.Context, adp string, c Connection) (any, error) {
-	if cs.Open != nil {
+	// A built-in has no outside system for a test to fake.
+	if cs.Open != nil && !Builtin(adp) {
 		return cs.Open(ctx, adp, c)
 	}
 	return Open(ctx, adp, c)
