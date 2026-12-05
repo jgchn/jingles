@@ -237,14 +237,19 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 		dropHold(st)
 	}
 	marks.ActiveAt = now
-	// A hand-off that wrote nothing and pushed nothing would spin the loop.
+	// A hand-off that wrote nothing and pushed nothing would spin the loop, and
+	// one from an agent out of rounds would only come back to it with none left,
+	// so both end stuck now, as today's fixer blocked at its last round.
 	if end.Next != "" && a.Stuck != "" && e.endHolds(ctx, cfg, a, st, snap, end) {
 		wrote, err := e.wrote(ctx, cfg, r)
 		if err != nil {
 			return err
 		}
-		if !wrote {
+		switch {
+		case !wrote:
 			state, detail = a.Stuck, fmt.Sprintf("%s %s changed nothing", a.ResultLine, r.EndState)
+		case a.Rounds > 0 && st.Rounds >= a.Rounds:
+			state, detail = a.Stuck, fmt.Sprintf("%d of %d rounds used", st.Rounds, a.Rounds)
 		}
 	}
 	// This end state replaces whatever the agent's last one asked to ping.

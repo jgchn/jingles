@@ -315,14 +315,18 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, mine, checks(green)))
 				h.step()
 				for range 5 {
-					h.finish(1, "CONTINUE", "")
-					h.finish(1, "CONTINUE", "", h.commented)
+					h.finish(1, "CONTINUE", "")              // reviewer
+					h.finish(1, "CONTINUE", "", h.commented) // fixer
 				}
-				h.finish(1, "CONTINUE", "")
-				if len(h.pings.sent) != 1 || h.pings.sent[0].Kind != "blocked" || !strings.Contains(h.pings.sent[0].Text, "5 of 5 rounds used") {
+				// Blocked right after the fifth fixer round, with no sixth review.
+				if len(h.pings.sent) != 1 || h.pings.sent[0].Kind != "blocked" || !strings.Contains(h.pings.sent[0].Text, "pr-fixer blocked") ||
+					!strings.Contains(h.pings.sent[0].Text, "5 of 5 rounds used") {
 					t.Fatalf("pings = %+v", h.pings.sent)
 				}
 				n := len(h.runs(1))
+				if active, _ := h.e.busy(h.ctx, key(1)); active || n != 10 || h.agentSubject("pr-fixer", 1).Rounds != 5 {
+					t.Errorf("after the cap: %q, fixer rounds %d", h.summary(1), h.agentSubject("pr-fixer", 1).Rounds)
+				}
 				// CI failing alone does not reset the rounds.
 				h.gh.set(pr(1, mine, checks(red)))
 				h.step()
