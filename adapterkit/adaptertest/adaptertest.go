@@ -1,5 +1,7 @@
 // Package adaptertest registers a fake adapter for the core packages' tests, so
 // they load config and agent files and store subjects without a real adapter.
+// It also has, unregistered, a fake with every capability (FullInfo) and an
+// in-memory Host, for the tests of the adapter RPC and of adapters themselves.
 // Only tests import it.
 package adaptertest
 

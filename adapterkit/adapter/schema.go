@@ -24,9 +24,9 @@ const (
 
 // Type is a field's type. Elem is set for lists and maps, Fields for objects.
 type Type struct {
-	Kind   TypeKind
-	Elem   *Type
-	Fields map[string]Type
+	Kind   TypeKind        `json:"kind"`
+	Elem   *Type           `json:"elem,omitempty"`
+	Fields map[string]Type `json:"fields,omitempty"`
 }
 
 var (
@@ -53,8 +53,8 @@ func (t Type) FieldNames() []string { return slices.Sorted(maps.Keys(t.Fields)) 
 // KindSchema lists the fields of one kind's snapshot that CEL may use (what
 // Snapshot.CEL() emits), so agent files are type-checked when they load.
 type KindSchema struct {
-	Kind   core.SubjectKind
-	Fields map[string]Type
+	Kind   core.SubjectKind `json:"kind"`
+	Fields map[string]Type  `json:"fields"`
 }
 
 // Type is the snapshot as one object.

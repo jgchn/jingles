@@ -25,8 +25,10 @@ const (
 // Connection is everything one connection of an adapter is opened with: its own
 // settings, secrets, definitions, and each agent's grant slice for it, and the
 // values CEL's config holds on its subjects, never the global config itself.
-// All of it but Secrets is plain data; Values holds CEL's types (durations as
-// time.Duration), which a wire form must keep.
+// All of it but Secrets and Host is plain data, which a remote adapter is
+// opened with (rpc.EncodeConnection); it reads its secrets from its own mounts.
+// Values holds CEL's types (durations as time.Duration), which a wire form must
+// keep.
 type Connection struct {
 	Name  string
 	Owner string // config.yaml's owner: my login
@@ -39,13 +41,16 @@ type Connection struct {
 	// settings, without connections and grants, with the connection's repos and
 	// settings at the top.
 	Values  map[string]any
-	Secrets map[string][]byte // by role, such as write and read
+	Secrets map[string][]byte `json:"-"` // by role, such as write and read
 	Grants  map[string]Grant  // by agent
 	// Actions and Scopes are the connection's actions: and scopes: as written,
 	// each as yamlutil.JSON gives it, which the adapter parses itself; Info.Actions
 	// checked them at load.
 	Actions map[string]json.RawMessage
 	Scopes  map[string]json.RawMessage
+	// Host is the controller's services for this connection; nil where the
+	// adapter's code still reaches them some other way.
+	Host Host `json:"-"`
 }
 
 // Definitions are what Info.Actions checks: a connection's actions: and scopes:
@@ -61,28 +66,28 @@ type Definitions struct {
 // Vocabulary is a connection's actions and scopes as the core checks grants
 // against them, as Info.Actions returns it.
 type Vocabulary struct {
-	Actions map[string]ActionSpec
-	Scopes  map[string]ScopeSpec
+	Actions map[string]ActionSpec `json:"actions"`
+	Scopes  map[string]ScopeSpec  `json:"scopes"`
 }
 
 // ActionSpec is one action of a connection's vocabulary.
 type ActionSpec struct {
-	Read bool // granted under read:; otherwise act:
+	Read bool `json:"read,omitempty"` // granted under read:; otherwise act:
 	// Target, when set, says what the action reaches by its own settings (a
 	// Slack post, its webhooks), so a grant off the subject's connection may
 	// name it without a scope.
-	Target string
+	Target string `json:"target,omitempty"`
 	// Reach, when set, is how the run's prompt describes what a read reaches
 	// instead of the subject (GitHub's public reads: any public repo outside
 	// the watched ones).
-	Reach string
+	Reach string `json:"reach,omitempty"`
 }
 
 // ScopeSpec is one scope of a connection's vocabulary.
 type ScopeSpec struct {
 	// Target is what a write under the scope may reach off the subject's
 	// connection (TargetRepo); "" for nothing, so such a grant is refused at load.
-	Target string
+	Target string `json:"target,omitempty"`
 }
 
 // Grant entry targets, as Act.Target and ScopeSpec.Target carry them.
@@ -94,8 +99,8 @@ const (
 // EndAction is an action an agent file's ends: do: may name, carried out by the
 // adapter on the run's subject. The grant must list Grant under act:.
 type EndAction struct {
-	Kind  core.SubjectKind // the source kind it applies to
-	Grant string
+	Kind  core.SubjectKind `json:"kind"` // the source kind it applies to
+	Grant string           `json:"grant"`
 }
 
 // Info describes a compiled-in adapter. Adapters are compiled in, not loaded from

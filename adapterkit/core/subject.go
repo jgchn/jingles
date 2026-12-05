@@ -140,6 +140,13 @@ func RegisterSnapshot(typ string, decode func([]byte) (Snapshot, error)) {
 	snapshotTypes[typ] = decode
 }
 
+// SnapshotRegistered reports whether snapshots of type typ can be decoded here.
+func SnapshotRegistered(typ string) bool {
+	snapshotMu.RLock()
+	defer snapshotMu.RUnlock()
+	return snapshotTypes[typ] != nil
+}
+
 // storedSnapshot is a snapshot as the store keeps it.
 type storedSnapshot struct {
 	Type  string          `json:"type"`
