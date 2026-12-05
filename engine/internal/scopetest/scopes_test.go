@@ -3,10 +3,12 @@ package scopetest
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/policy"
 )
@@ -284,6 +286,42 @@ func TestScopeOnce(t *testing.T) {
 				wantRefused(t, tc.name, res, tc.refused)
 			}
 		})
+	}
+}
+
+// The script agents' reads, as assigner.py and ci_approver.py make them: the
+// discussion query on a watched repo, a search with repo:, and the repo-less user
+// reads, which need target: repo in their grant entries.
+func TestScriptAgentsReads(t *testing.T) {
+	const discussion = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename
+    ... on Issue { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } }
+    ... on PullRequest { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } } } } }`
+	h := newHarness(t)
+	h.pr("alice").RequestedEver = false
+	h.gh.onGraphQL("issueOrPullRequest", map[string]any{"repository": map[string]any{"issueOrPullRequest": map[string]any{"__typename": "Issue"}}})
+	h.gh.on("GET /search/issues", map[string]any{"items": []any{}})
+	h.gh.on("GET /user/teams", []any{})
+	h.gh.on("GET /users/alice", map[string]any{"login": "alice"})
+	token, _ := h.run("pr-assigner")
+	owner, name, _ := strings.Cut(repo, "/")
+	wantOK(t, "the discussion query", h.gql(token, discussion, map[string]any{"owner": owner, "name": name, "number": 7}))
+	wantOK(t, "the reviewed-by search", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("repo:"+repo+" is:pr reviewed-by:"+owner)+"&per_page=100", nil))
+	wantRefused(t, "a search of every repo", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("is:pr reviewed-by:"+owner), nil), "repo:")
+
+	for _, tc := range []struct{ agent, action, path string }{
+		{"pr-assigner", "user.teams.read", "/user/teams"},
+		{"pr-ci-approver", "user.read", "/users/alice"},
+	} {
+		h.snaps.snap.(*core.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
+		token, _ := h.run(tc.agent)
+		if e := h.cfg.Agents[tc.agent].ReadEntry(tc.action); e.Target != config.TargetRepo {
+			// Until assigner-ci-approver.yaml gives the entry target: repo, the
+			// read is refused, as a read naming no repo must be.
+			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
+			e.Target = config.TargetRepo
+		}
+		wantOK(t, tc.path, h.do(token, "GET", tc.path, nil))
 	}
 }
 
