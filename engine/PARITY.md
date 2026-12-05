@@ -150,13 +150,13 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_posts_message_variable_as_json` | covered | `engine/internal/alert/alert_test.go:TestSlackPostsTheMessageAndRetries` |
+| `test_posts_message_variable_as_json` | covered | `engine/internal/adapter/slack/slack_test.go:TestNotifyRetriesAndNeverShowsTheURL` |
 | `test_long_message_split_on_lines_in_order` | dropped | the minimal sink cuts a message at 3,500 characters, keeping its link (alert_test.go:TestFormatKeepsTheURL); only the digest was long |
 | `test_short_message_has_no_label_and_overlong_line_is_cut` | covered | `engine/internal/alert/alert_test.go:TestFormatKeepsTheURL` (no part labels; an overlong message is cut) |
-| `test_retries_429_and_5xx_respecting_retry_after` | covered | `engine/internal/alert/alert_test.go:TestSlackPostsTheMessageAndRetries` |
-| `test_gives_up_after_a_few_tries_without_leaking_url` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` |
-| `test_client_error_is_not_retried` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` |
-| `test_httpx_request_logs_are_redacted` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` (transport errors drop the URL) |
+| `test_retries_429_and_5xx_respecting_retry_after` | covered | `engine/internal/adapter/slack/slack_test.go:TestNotifyRetriesAndNeverShowsTheURL` |
+| `test_gives_up_after_a_few_tries_without_leaking_url` | covered | `engine/internal/adapter/slack/slack_test.go:TestNotifyRetriesAndNeverShowsTheURL` |
+| `test_client_error_is_not_retried` | covered | `engine/internal/adapter/slack/slack_test.go:TestNotifyRetriesAndNeverShowsTheURL` |
+| `test_httpx_request_logs_are_redacted` | covered | `engine/internal/adapter/slack/slack_test.go:TestNotifyRetriesAndNeverShowsTheURL` (transport errors drop the URL) |
 | `test_webhook_url_must_be_slack` | covered | `engine/internal/adapter/github/loadtest/config_doc_test.go:TestDefaultsAndHelpers` (SlackWebhookURL) |
 | `test_slack_mode_defaults_to_webhook_and_app_needs_dm_user` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue |
 
@@ -811,7 +811,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_schema_6_migration_retires_waiting_on_ci` | dropped | the Python database goes with the Python controller; the Go store has its own tests (engine/internal/store) |
 | `test_latest_review_counts_silent_runs_only_if_they_succeeded` | covered | `engine/internal/adapter/github/enginetest/shipped_test.go:TestShippedAgentScenarios (a finished review wakes on a request, not a comment)` (last_version and last_end come from successful runs only (engine/subject.go lastEnd)) |
 | `test_parse_review_requests` | dropped | $REVIEW_OUT's resolve and react lists go; the reviewer calls GitHub through api-proxy |
-| `test_drafts_supersede` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |
-| `test_draft_pending_review_lifecycle` | covered | `engine/internal/store/store_test.go:TestReviewDrafts` |
+| `test_drafts_supersede` | covered | `engine/internal/store/builtin_test.go:TestReviewDrafts` |
+| `test_draft_pending_review_lifecycle` | covered | `engine/internal/store/builtin_test.go:TestReviewDrafts` |
 | `test_issues_feedback_summaries_kv_teams` | covered | `engine/internal/store/store_test.go:TestScriptStateAndKV` (feedback: store/builtin_test.go:TestReviewFeedback; summaries go with the digest) |
 | `test_naive_datetime_rejected` | dropped | Go times carry their zone; the store keeps Unix nanoseconds |
