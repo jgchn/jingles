@@ -17,7 +17,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 |---|---|
 | `cmd/jingles-controller` | The controller process: watches `config.yaml` and the agents ConfigMaps, runs the engine loop, and serves api-proxy (8082), the sandbox API (8081), and `/healthz` (8080). If any loop or server dies it exits nonzero, so Kubernetes restarts it. |
 | `cmd/jingles-agent-run` | A run pod's entrypoint: prepares the run, runs claude or the agent's script, and always writes `result.json`. |
-| `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/runner`. |
+| `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/adapter/github/pod` (`sandbox-run` over `internal/runner`). |
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `internal/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
@@ -32,7 +32,8 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/adapter/github/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits. |
 | `internal/adapter/github/push` | The push behind `pr.push` and `repo.branch.create`: bundle checks, trailer policy, fast-forward or create-ref with the write token. |
 | `internal/k8s` | Run Jobs (the launcher), per-run token Secrets, the agents ConfigMaps' discovery and retention, and the labels, paths, and pod settings the sandbox shares. |
-| `internal/runner` | Everything inside a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, the helpers, and the LLM sidecar. None of it holds a GitHub token. |
+| `internal/runner` | The generic part of a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, `sandbox-run`, the api-proxy client the helpers share, and the LLM sidecar. None of it holds a GitHub token. |
+| `internal/adapter/github/pod` | The GitHub helpers an agent calls in its pod: `jingles-gh`, `jingles-gh-get`, `jingles-git`, and `jingles-push`. |
 | `internal/sandbox` | The sandbox API (`POST /v1/exec`): sandbox Jobs and the per-run deps Job. |
 | `internal/verify` | `verify:` scopes: a script in a sandbox-style Job, whose exit code is the answer. |
 | `internal/adapter/github/mirror` | Bare mirrors of the watched repos on the PVC, fetched by the controller only. |

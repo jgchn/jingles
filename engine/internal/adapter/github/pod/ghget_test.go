@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 const sha40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -109,7 +110,7 @@ func TestGhGetRejectsEverythingElse(t *testing.T) {
 		{repoPath + "/contents/a.go?ref=" + sha40 + "&ref=" + sha40},
 		{repoPath + "/commits/" + sha40 + "?ref=" + sha40},
 	} {
-		if r := runMain(GhGetMain, argv...); r.code != ExitUsage || !strings.Contains(r.stderr, "usage") {
+		if r := runMain(GhGetMain, argv...); r.code != runner.ExitUsage || !strings.Contains(r.stderr, "usage") {
 			t.Errorf("%q: %+v", argv, r)
 		}
 	}
@@ -122,12 +123,12 @@ func TestGhGetHTTPErrorsAndRefusals(t *testing.T) {
 	p := newFakeProxy(t)
 	setRunKind(t, core.KindPR)
 	p.respond = func(recorded) (int, string) { return 404, `{"message":"Not Found"}` }
-	if r := runMain(GhGetMain, repoPath+"/pulls/7"); r.code != ExitFailed || !strings.Contains(r.stdout, "Not Found") ||
+	if r := runMain(GhGetMain, repoPath+"/pulls/7"); r.code != runner.ExitFailed || !strings.Contains(r.stdout, "Not Found") ||
 		!strings.Contains(r.stderr, "HTTP 404") {
 		t.Errorf("404: %+v", r)
 	}
 	p.respond = refuse(403, "pr.files.read is not in this run's grant")
-	if r := runMain(GhGetMain, repoPath+"/pulls/7/files"); r.code != ExitRefused ||
+	if r := runMain(GhGetMain, repoPath+"/pulls/7/files"); r.code != runner.ExitRefused ||
 		!strings.Contains(r.stderr, "refused: pr.files.read is not in this run's grant") || r.stdout != "" {
 		t.Errorf("refusal: %+v", r)
 	}
@@ -184,7 +185,7 @@ func TestGhGetPRAgentsKeepTheNarrowList(t *testing.T) {
 		"repos/" + upstreamRepo + "/contents/a.go?ref=" + sha40,
 		"search/code?q=x",
 	} {
-		if r := runMain(GhGetMain, path); r.code != ExitUsage {
+		if r := runMain(GhGetMain, path); r.code != runner.ExitUsage {
 			t.Errorf("%s: %+v", path, r)
 		}
 	}
@@ -205,7 +206,7 @@ func TestGhGetIssueRunsAreStillRefusedOtherShapes(t *testing.T) {
 		"user/repos",
 		"repos/" + upstreamRepo + "/actions/secrets",
 	} {
-		if r := runMain(GhGetMain, path); r.code != ExitUsage {
+		if r := runMain(GhGetMain, path); r.code != runner.ExitUsage {
 			t.Errorf("%s: %+v", path, r)
 		}
 	}

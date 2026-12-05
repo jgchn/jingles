@@ -121,3 +121,8 @@ func MirrorDir(dataDir, repo string) string {
 func WorktreeDir(dataDir, repo string, number int) string {
 	return filepath.Join(dataDir, "worktrees", repo, strconv.Itoa(number))
 }
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

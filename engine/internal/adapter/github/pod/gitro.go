@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"bytes"
@@ -6,12 +6,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-git SUBCOMMAND [ARGS...]: the agent's only way to run git. Read-only
@@ -107,26 +107,6 @@ func GitRejected(subcommand string, args []string) string {
 	return ""
 }
 
-// GitEnv is the caller's env without any GIT_ variable, plus settings that keep
-// git from reading global config, prompting, paging, or fetching.
-func GitEnv(worktree string) []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
-			env = append(env, kv)
-		}
-	}
-	return append(env,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CEILING_DIRECTORIES="+filepath.Dir(worktree), // never use a parent repo
-		"GIT_PAGER=cat",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_MERGE_AUTOEDIT=no",
-	)
-}
-
 // GitArgv is the full git command line for one subcommand. write adds what local
 // writes need: no signing and no editor.
 func GitArgv(subcommand string, args []string, write bool) []string {
@@ -146,7 +126,7 @@ func GitArgv(subcommand string, args []string, write bool) []string {
 // missing origin.
 func UnsafeGitConfig(worktree, mirror string) ([]string, error) {
 	cmd := exec.Command("git", "config", "--list", "--includes", "--null")
-	cmd.Dir, cmd.Env = worktree, GitEnv(worktree)
+	cmd.Dir, cmd.Env = worktree, runner.GitEnv(worktree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -195,7 +175,7 @@ func expectedGitConfig(key, value, mirror string) bool {
 
 // checkWorktree is what every helper that runs git checks first.
 func checkWorktree() (worktree, mirror string, err error) {
-	vals, err := requireEnv(core.EnvWorktree, EnvMirror)
+	vals, err := runner.RequireEnv(core.EnvWorktree, runner.EnvMirror)
 	if err != nil {
 		return "", "", err
 	}
@@ -215,26 +195,26 @@ func GitMain(args []string, stdout, stderr io.Writer) int {
 	subcommands := append(slices.Clone(GitReadSubcommands), GitWriteSubcommands...)
 	if len(args) == 0 || !slices.Contains(subcommands, args[0]) {
 		fmt.Fprintf(stderr, "usage: jingles-git {%s} [ARGS...]\n", strings.Join(subcommands, ","))
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	sub, rest := args[0], args[1:]
 	if bad := GitRejected(sub, rest); bad != "" {
 		fmt.Fprintf(stderr, "jingles-git: option not allowed: %s (pass values separately)\n", bad)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	write := slices.Contains(GitWriteSubcommands, sub)
-	if write && os.Getenv(EnvCheckout) != string(core.CheckoutWrite) {
+	if write && os.Getenv(runner.EnvCheckout) != string(core.CheckoutWrite) {
 		fmt.Fprintf(stderr, "jingles-git: %s is only for agents with checkout: write\n", sub)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	worktree, _, err := checkWorktree()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-git: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	argv := GitArgv(sub, rest, write)
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env = worktree, GitEnv(worktree)
+	cmd.Dir, cmd.Env = worktree, runner.GitEnv(worktree)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	return exitCode(cmd.Run(), stderr, "jingles-git")
 }
@@ -248,5 +228,5 @@ func exitCode(err error, stderr io.Writer, prog string) int {
 		return ee.ExitCode()
 	}
 	fmt.Fprintf(stderr, "%s: %v\n", prog, err)
-	return ExitFailed
+	return runner.ExitFailed
 }

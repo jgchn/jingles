@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-gh-get API_PATH: one GET of a read endpoint through api-proxy, which
@@ -192,36 +193,36 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	flag, args, err := connectionFlag(args)
 	if err != nil || len(args) != 1 {
 		fmt.Fprintln(stderr, GhGetUsage)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	cfg, err := config.Load("")
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	rc, err := readRunContext()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	conn, err := connection(flag)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	if reason, _ := GhGetCheck(args[0], cfg.Repos(conn), rc.Kind == core.KindIssue); reason != "" {
 		fmt.Fprintf(stderr, "jingles-gh-get: rejected (%s). %s\n", reason, GhGetUsage)
-		return ExitUsage
+		return runner.ExitUsage
 	}
-	c, err := NewProxyClientFromEnv()
+	c, err := runner.NewProxyClientFromEnv()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	resp, err := c.Do(ctx, http.MethodGet, "/"+conn+"/"+strings.TrimPrefix(args[0], "/"), nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-		return ExitFailed
+		return runner.ExitFailed
 	}
-	return report("jingles-gh-get", resp, stdout, stderr)
+	return runner.Report("jingles-gh-get", resp, stdout, stderr)
 }

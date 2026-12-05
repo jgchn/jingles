@@ -75,7 +75,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	vals, err := requireEnv(core.EnvRunContext, core.EnvRunDir)
+	vals, err := RequireEnv(core.EnvRunContext, core.EnvRunDir)
 	if err != nil {
 		return nil, err
 	}

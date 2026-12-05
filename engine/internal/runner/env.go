@@ -1,8 +1,10 @@
-// Package runner is everything that runs inside a run's pod: jingles-agent-run,
-// which prepares the run and starts claude or a script, and the helpers the agent
-// calls (jingles-gh, jingles-gh-get, jingles-git, jingles-push, sandbox-run), plus
-// the LLM sidecar. The helpers are the agent's only way out of its pod; none of
-// them holds a GitHub token.
+// Package runner is the generic part of what runs inside a run's pod:
+// jingles-agent-run, which prepares the run (the worktree checkout included) and
+// starts claude or a script, sandbox-run, the LLM sidecar, and what every helper
+// shares (the api-proxy client, exit codes). The GitHub helpers the agent calls
+// (jingles-gh, jingles-gh-get, jingles-git, jingles-push) are in
+// adapter/github/pod. The helpers are the agent's only way out of its pod; none
+// of them holds a GitHub token.
 package runner
 
 import (
@@ -65,8 +67,8 @@ func ReadToken(path string) (string, error) {
 	return tok, nil
 }
 
-// requireEnv returns the named variables, or an error naming the first unset one.
-func requireEnv(names ...string) ([]string, error) {
+// RequireEnv returns the named variables, or an error naming the first unset one.
+func RequireEnv(names ...string) ([]string, error) {
 	out := make([]string, len(names))
 	for i, n := range names {
 		if out[i] = os.Getenv(n); out[i] == "" {

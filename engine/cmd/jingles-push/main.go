@@ -6,9 +6,9 @@ import (
 	"os"
 
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
-	"github.com/jgchn/jingles/engine/internal/runner"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/pod"
 )
 
 func main() {
-	os.Exit(runner.PushMain(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(pod.PushMain(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 }

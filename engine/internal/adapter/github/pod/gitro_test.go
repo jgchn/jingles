@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"bytes"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // gitRepo is a prepared PR worktree with jingles-git's env set. write makes it a
@@ -19,12 +20,12 @@ func gitRepo(t *testing.T, write bool) (wt string, m testMirror) {
 	m = newTestMirror(t)
 	wt, _ = m.worktree(t, write)
 	t.Setenv(core.EnvWorktree, wt)
-	t.Setenv(EnvMirror, m.mirror)
+	t.Setenv(runner.EnvMirror, m.mirror)
 	checkout := core.CheckoutRead
 	if write {
 		checkout = core.CheckoutWrite
 	}
-	t.Setenv(EnvCheckout, string(checkout))
+	t.Setenv(runner.EnvCheckout, string(checkout))
 	return wt, m
 }
 
@@ -120,8 +121,8 @@ func TestGitRefusesUnsafeRepoConfig(t *testing.T) {
 			writeFile(t, filepath.Join(wt, ".gitattributes"), "* filter=x diff=x\n")
 			gitT(t, wt, "config", tc.key, strings.ReplaceAll(tc.value, "{m}", marker))
 			dirtyStat(t, wt)
-			if code, _, _ := runGitMain("diff"); code != ExitUsage {
-				t.Errorf("diff = %d, want %d", code, ExitUsage)
+			if code, _, _ := runGitMain("diff"); code != runner.ExitUsage {
+				t.Errorf("diff = %d, want %d", code, runner.ExitUsage)
 			}
 			if exists(marker) {
 				t.Error("a configured program ran")
@@ -151,25 +152,25 @@ func TestGitRefusesConfigPrepareDoesNotWrite(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			wt, _ := gitRepo(t, true)
 			gitT(t, wt, append([]string{"config"}, args...)...)
-			if code, out, _ := runGitMain("log", "-1"); code != ExitUsage || out != "" {
-				t.Errorf("log = %d %q, want %d and no output", code, out, ExitUsage)
+			if code, out, _ := runGitMain("log", "-1"); code != runner.ExitUsage || out != "" {
+				t.Errorf("log = %d %q, want %d and no output", code, out, runner.ExitUsage)
 			}
 		})
 	}
 }
 
 func TestGitRefusesWithoutItsEnv(t *testing.T) {
-	for _, unset := range []string{core.EnvWorktree, EnvMirror} {
+	for _, unset := range []string{core.EnvWorktree, runner.EnvMirror} {
 		gitRepo(t, false)
 		t.Setenv(unset, "")
-		if code, _, _ := runGitMain("log", "-1"); code != ExitUsage {
+		if code, _, _ := runGitMain("log", "-1"); code != runner.ExitUsage {
 			t.Errorf("without $%s: %d", unset, code)
 		}
 	}
 	// A mirror other than the worktree's origin is a config mismatch.
 	gitRepo(t, false)
-	t.Setenv(EnvMirror, "/elsewhere")
-	if code, _, _ := runGitMain("log", "-1"); code != ExitUsage {
+	t.Setenv(runner.EnvMirror, "/elsewhere")
+	if code, _, _ := runGitMain("log", "-1"); code != runner.ExitUsage {
 		t.Errorf("with another mirror: %d", code)
 	}
 }
@@ -179,7 +180,7 @@ func TestGitNeverFetches(t *testing.T) {
 	if i := slices.Index(argv, "protocol.allow=never"); i < 1 || argv[i-1] != "-c" {
 		t.Errorf("argv = %v", argv)
 	}
-	if !slices.Contains(GitEnv("/wt"), "GIT_NO_LAZY_FETCH=1") {
+	if !slices.Contains(runner.GitEnv("/wt"), "GIT_NO_LAZY_FETCH=1") {
 		t.Error("lazy fetch is on")
 	}
 }
@@ -243,12 +244,12 @@ var forbiddenGitArgs = []string{
 func TestGitRejectsForbiddenOptionsInEveryPosition(t *testing.T) {
 	// No env at all: a rejected option must fail before git could run.
 	t.Setenv(core.EnvWorktree, "")
-	t.Setenv(EnvCheckout, string(core.CheckoutWrite))
+	t.Setenv(runner.EnvCheckout, string(core.CheckoutWrite))
 	for _, sub := range append(slices.Clone(GitReadSubcommands), GitWriteSubcommands...) {
 		for _, bad := range forbiddenGitArgs {
 			for _, args := range [][]string{{bad}, {bad, "HEAD"}, {"HEAD", bad}, {"HEAD", "--", bad}, {"-p", bad, "a.go"}} {
 				code, _, errs := runGitMain(append([]string{sub}, args...)...)
-				if code != ExitUsage || !strings.Contains(errs, "not allowed") {
+				if code != runner.ExitUsage || !strings.Contains(errs, "not allowed") {
 					t.Errorf("%s %v = %d %q", sub, args, code, errs)
 				}
 			}
@@ -258,7 +259,7 @@ func TestGitRejectsForbiddenOptionsInEveryPosition(t *testing.T) {
 
 func TestGitRejectsOtherSubcommands(t *testing.T) {
 	for _, argv := range [][]string{{}, {"push"}, {"fetch"}, {"config", "core.pager"}, {"-c", "x=y", "log"}, {"--git-dir=/x"}} {
-		if code, _, errs := runGitMain(argv...); code != ExitUsage || !strings.Contains(errs, "usage") {
+		if code, _, errs := runGitMain(argv...); code != runner.ExitUsage || !strings.Contains(errs, "usage") {
 			t.Errorf("%v = %d", argv, code)
 		}
 	}
@@ -276,10 +277,10 @@ func TestGitBlameRevsFileRejected(t *testing.T) {
 func TestGitWritesNeedAWriteCheckout(t *testing.T) {
 	for _, checkout := range []string{string(core.CheckoutRead), string(core.CheckoutNone), ""} {
 		wt, _ := gitRepo(t, false)
-		t.Setenv(EnvCheckout, checkout)
+		t.Setenv(runner.EnvCheckout, checkout)
 		writeFile(t, filepath.Join(wt, "a.go"), "package a // x\n")
 		for _, args := range [][]string{{"add", "a.go"}, {"commit", "-am", "x"}} {
-			if code, _, _ := runGitMain(args...); code != ExitUsage {
+			if code, _, _ := runGitMain(args...); code != runner.ExitUsage {
 				t.Errorf("checkout %q: %v = %d", checkout, args, code)
 			}
 		}
@@ -304,7 +305,7 @@ func TestGitCommitsAsTheConfiguredIdentity(t *testing.T) {
 	}
 	// gitT's own -c identity would win over the repo's, so read the commit plainly.
 	cmd := GitArgv("log", []string{"-1", "--format=%an <%ae>|%cn|%s"}, false)
-	got, err := runGit(wt, cmd[1:]...)
+	got, err := runner.RunGit(wt, cmd[1:]...)
 	if want := "jgchn <jgchn@users.noreply.github.com>|jgchn|Fix a"; err != nil || got != want {
 		t.Errorf("commit = %q %v, want %q", got, err, want)
 	}
@@ -343,8 +344,17 @@ func TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused(t *testing.T) {
 		{"add", "--pathspec-from-file=/etc/passwd"},
 		{"rm", "--pathspec-from=/etc/passwd"},
 	} {
-		if code, _, _ := runGitMain(argv...); code != ExitUsage {
+		if code, _, _ := runGitMain(argv...); code != runner.ExitUsage {
 			t.Errorf("%v = %d", argv, code)
 		}
+	}
+}
+
+// jingles-git accepts the config runner.Worktree.Prepare writes, identity included.
+func TestPreparedWorktreeConfigIsSafe(t *testing.T) {
+	m := newTestMirror(t)
+	wt, _ := m.worktree(t, true)
+	if problems, err := UnsafeGitConfig(wt, m.mirror); err != nil || len(problems) > 0 {
+		t.Errorf("a prepared worktree's config is unsafe: %v %v", problems, err)
 	}
 }

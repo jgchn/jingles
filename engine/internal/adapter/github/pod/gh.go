@@ -1,4 +1,9 @@
-package runner
+// Package pod is the GitHub adapter's in-pod helpers, which an agent calls from
+// Bash: jingles-gh and jingles-gh-get (the API through api-proxy), jingles-git
+// (git in the worktree), and jingles-push (a bundle api-proxy pushes). None of
+// them holds a GitHub token. The generic parts (the proxy client, the worktree
+// checkout, exit codes) are in runner.
+package pod
 
 import (
 	"context"
@@ -14,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-gh: GitHub's REST and GraphQL APIs through api-proxy, which decides per
@@ -286,27 +292,27 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		}
 		fmt.Fprintln(stderr, GhUsage)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	conn, err := connection(req.Conn)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
-	c, err := NewProxyClientFromEnv()
+	c, err := runner.NewProxyClientFromEnv()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return ExitUsage
+		return runner.ExitUsage
 	}
 	resp, err := c.Do(ctx, req.Method, "/"+conn+req.Path, req.Body)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return ExitFailed
+		return runner.ExitFailed
 	}
-	code := report("jingles-gh", resp, stdout, stderr)
+	code := runner.Report("jingles-gh", resp, stdout, stderr)
 	if code == 0 && req.Path == ghGraphQLPath && graphQLErrors(resp.Body) {
 		fmt.Fprintln(stderr, "jingles-gh: the GraphQL response has errors")
-		return ExitFailed
+		return runner.ExitFailed
 	}
 	return code
 }

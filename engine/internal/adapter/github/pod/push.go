@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-push [--create BRANCH]: bundle the commits HEAD gained into BundleFile in
@@ -34,7 +35,7 @@ const defaultTip = "refs/remotes/origin/HEAD"
 func Bundle(worktree, base, path string) (string, error) {
 	git := func(args ...string) (string, error) {
 		argv := GitArgv(args[0], args[1:], false)
-		return runGit(worktree, argv[1:]...)
+		return runner.RunGit(worktree, argv[1:]...)
 	}
 	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
@@ -72,54 +73,54 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		req.Create, req.Branch = true, args[1]
 	default:
 		fmt.Fprintln(stderr, PushUsage)
-		return ExitUsage
+		return runner.ExitUsage
 	}
-	if os.Getenv(EnvCheckout) != string(core.CheckoutWrite) {
-		return fail(ExitUsage, "only agents with checkout: write may push")
+	if os.Getenv(runner.EnvCheckout) != string(core.CheckoutWrite) {
+		return fail(runner.ExitUsage, "only agents with checkout: write may push")
 	}
 	worktree, _, err := checkWorktree()
 	if err != nil {
-		return fail(ExitUsage, "%v", err)
+		return fail(runner.ExitUsage, "%v", err)
 	}
-	vals, err := requireEnv(core.EnvRunDir)
+	vals, err := runner.RequireEnv(core.EnvRunDir)
 	if err != nil {
-		return fail(ExitUsage, "%v", err)
+		return fail(runner.ExitUsage, "%v", err)
 	}
 	base := defaultTip
 	if !req.Create {
-		if base = os.Getenv(EnvStartHead); base == "" {
-			return fail(ExitUsage, "$%s is not set", EnvStartHead)
+		if base = os.Getenv(runner.EnvStartHead); base == "" {
+			return fail(runner.ExitUsage, "$%s is not set", runner.EnvStartHead)
 		}
 	}
-	c, err := NewProxyClientFromEnv()
+	c, err := runner.NewProxyClientFromEnv()
 	if err != nil {
-		return fail(ExitUsage, "%v", err)
+		return fail(runner.ExitUsage, "%v", err)
 	}
 	// A push goes to the run's own connection, whose adapter owns the checkout.
 	conn, err := connection("")
 	if err != nil {
-		return fail(ExitUsage, "%v", err)
+		return fail(runner.ExitUsage, "%v", err)
 	}
 	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], core.BundleFile)); err != nil {
-		return fail(ExitFailed, "%v", err)
+		return fail(runner.ExitFailed, "%v", err)
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return fail(ExitFailed, "%v", err)
+		return fail(runner.ExitFailed, "%v", err)
 	}
 	resp, err := c.Do(ctx, http.MethodPost, "/"+conn+core.PushPath, body)
 	if err != nil {
-		return fail(ExitFailed, "%v", err)
+		return fail(runner.ExitFailed, "%v", err)
 	}
-	if code := report("jingles-push", resp, io.Discard, stderr); code != 0 {
-		if code == ExitFailed {
+	if code := runner.Report("jingles-push", resp, io.Discard, stderr); code != 0 {
+		if code == runner.ExitFailed {
 			stdout.Write(resp.Body)
 		}
 		return code
 	}
 	var res core.PushResult
 	if err := json.Unmarshal(resp.Body, &res); err != nil || res.Pushed == "" {
-		return fail(ExitFailed, "unexpected answer from api-proxy: %s", strings.TrimSpace(string(resp.Body)))
+		return fail(runner.ExitFailed, "unexpected answer from api-proxy: %s", strings.TrimSpace(string(resp.Body)))
 	}
 	fmt.Fprintf(stdout, "Pushed %s to %s.\n", res.Pushed, res.Branch)
 	return 0

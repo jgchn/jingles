@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // pushSetup is a write checkout of PR 7 with jingles-push's env and a fake
@@ -18,7 +19,7 @@ func pushSetup(t *testing.T) (wt string, m testMirror, runDir string, p *fakePro
 	wt, m = gitRepo(t, true)
 	runDir = t.TempDir()
 	t.Setenv(core.EnvRunDir, runDir)
-	t.Setenv(EnvStartHead, m.head)
+	t.Setenv(runner.EnvStartHead, m.head)
 	p = newFakeProxy(t)
 	p.respond = func(r recorded) (int, string) {
 		var req core.PushRequest
@@ -116,7 +117,7 @@ func TestPushLeavesOutWhatTheMirrorHas(t *testing.T) {
 
 func TestPushCreatesABranchFromTheDefaultTip(t *testing.T) {
 	wt, m, _, p := pushSetup(t)
-	t.Setenv(EnvStartHead, "")
+	t.Setenv(runner.EnvStartHead, "")
 	commitFile(t, wt, "new.go", "package a\n", "Implement the issue")
 	head := gitT(t, wt, "rev-parse", "HEAD")
 	if r := runMain(PushMain, "--create", "jingles/issue-2819"); r.code != 0 {
@@ -136,32 +137,32 @@ func TestPushRefusals(t *testing.T) {
 	wt, _, _, p := pushSetup(t)
 	commitFile(t, wt, "a.go", "package a // fixed\n", "Fix a")
 	p.respond = refuse(409, "the PR head moved since the run started")
-	if r := runMain(PushMain); r.code != ExitRefused || !strings.Contains(r.stderr, "refused: the PR head moved") {
+	if r := runMain(PushMain); r.code != runner.ExitRefused || !strings.Contains(r.stderr, "refused: the PR head moved") {
 		t.Errorf("409: %+v", r)
 	}
 	p.respond = func(recorded) (int, string) { return 500, `{"message":"boom"}` }
-	if r := runMain(PushMain); r.code != ExitFailed || !strings.Contains(r.stderr, "HTTP 500") {
+	if r := runMain(PushMain); r.code != runner.ExitFailed || !strings.Contains(r.stderr, "HTTP 500") {
 		t.Errorf("500: %+v", r)
 	}
 }
 
 func TestPushRefusesBeforeCallingTheProxy(t *testing.T) {
 	_, m, runDir, p := pushSetup(t)
-	if r := runMain(PushMain); r.code != ExitFailed || !strings.Contains(r.stderr, "nothing to push") {
+	if r := runMain(PushMain); r.code != runner.ExitFailed || !strings.Contains(r.stderr, "nothing to push") {
 		t.Errorf("no commits: %+v", r)
 	}
 	for _, argv := range [][]string{{"--create"}, {"--create", "-x"}, {"--create", "a..b"}, {"--force"}, {"--create", "a", "b"}} {
-		if r := runMain(PushMain, argv...); r.code != ExitUsage {
+		if r := runMain(PushMain, argv...); r.code != runner.ExitUsage {
 			t.Errorf("%v: %+v", argv, r)
 		}
 	}
-	t.Setenv(EnvCheckout, string(core.CheckoutRead))
-	if r := runMain(PushMain); r.code != ExitUsage || !strings.Contains(r.stderr, "checkout: write") {
+	t.Setenv(runner.EnvCheckout, string(core.CheckoutRead))
+	if r := runMain(PushMain); r.code != runner.ExitUsage || !strings.Contains(r.stderr, "checkout: write") {
 		t.Errorf("read checkout: %+v", r)
 	}
-	t.Setenv(EnvCheckout, string(core.CheckoutWrite))
-	t.Setenv(EnvMirror, m.mirror+"x")
-	if r := runMain(PushMain); r.code != ExitUsage {
+	t.Setenv(runner.EnvCheckout, string(core.CheckoutWrite))
+	t.Setenv(runner.EnvMirror, m.mirror+"x")
+	if r := runMain(PushMain); r.code != runner.ExitUsage {
 		t.Errorf("config mismatch: %+v", r)
 	}
 	if len(p.sent()) != 0 {
@@ -176,7 +177,7 @@ func TestPushRefusesHistoryThatDoesNotDescend(t *testing.T) {
 	wt, _, _, p := pushSetup(t)
 	gitT(t, wt, "checkout", "-q", "--orphan", "other")
 	commitFile(t, wt, "x.go", "package x\n", "Unrelated")
-	if r := runMain(PushMain); r.code != ExitFailed || !strings.Contains(r.stderr, "does not descend") {
+	if r := runMain(PushMain); r.code != runner.ExitFailed || !strings.Contains(r.stderr, "does not descend") {
 		t.Errorf("%+v", r)
 	}
 	if len(p.sent()) != 0 {

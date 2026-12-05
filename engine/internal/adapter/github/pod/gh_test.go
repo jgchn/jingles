@@ -1,4 +1,4 @@
-package runner
+package pod
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 func TestGhAPI(t *testing.T) {
@@ -67,7 +68,7 @@ func TestGhGraphQL(t *testing.T) {
 
 	// GraphQL errors come back with 200; they still fail the call.
 	p.respond = func(recorded) (int, string) { return 200, `{"data":null,"errors":[{"message":"bad"}]}` }
-	if r := runMain(ghMain, "graphql", "--query", "{ viewer { login } }"); r.code != ExitFailed || !strings.Contains(r.stdout, "bad") {
+	if r := runMain(ghMain, "graphql", "--query", "{ viewer { login } }"); r.code != runner.ExitFailed || !strings.Contains(r.stdout, "bad") {
 		t.Errorf("errors: %+v", r)
 	}
 }
@@ -77,18 +78,18 @@ func TestGhRefusalsAndHTTPErrors(t *testing.T) {
 	for _, status := range []int{403, 409} {
 		p.respond = refuse(status, "pr.approve: CI is not green")
 		r := runMain(ghMain, "api", "POST", "/repos/"+testRepo+"/pulls/7/reviews", "--input", "-")
-		if r.code != ExitRefused || r.stderr != "jingles-gh: refused: pr.approve: CI is not green\n" || r.stdout != "" {
+		if r.code != runner.ExitRefused || r.stderr != "jingles-gh: refused: pr.approve: CI is not green\n" || r.stdout != "" {
 			t.Errorf("%d: %+v", status, r)
 		}
 	}
 	p.respond = func(recorded) (int, string) { return 422, `{"message":"Validation Failed"}` }
-	if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != ExitFailed ||
+	if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != runner.ExitFailed ||
 		!strings.Contains(r.stdout, "Validation Failed") || !strings.Contains(r.stderr, "HTTP 422") {
 		t.Errorf("422: %+v", r)
 	}
 	// GitHub's own 403 is not a refusal.
 	p.respond = func(recorded) (int, string) { return 403, `{"message":"rate limited"}` }
-	if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != ExitFailed {
+	if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != runner.ExitFailed {
 		t.Errorf("GitHub 403: %+v", r)
 	}
 }
@@ -124,7 +125,7 @@ func TestGhRejectsBadArguments(t *testing.T) {
 		{"graphql", "--query", "{ a }", "-f", "1x=1"},
 		{"graphql", "--query", "{ a }", "--paginate"},
 	} {
-		if r := runMain(ghMain, argv...); r.code != ExitUsage || !strings.Contains(r.stderr, "usage") {
+		if r := runMain(ghMain, argv...); r.code != runner.ExitUsage || !strings.Contains(r.stderr, "usage") {
 			t.Errorf("%q: %+v", argv, r)
 		}
 	}
@@ -138,7 +139,7 @@ func TestGhInputMustBeJSON(t *testing.T) {
 	path := filepath.Join(os.Getenv(core.EnvRunDir), "body.txt")
 	writeFile(t, path, "not json")
 	newFakeProxy(t)
-	if r := runMain(ghMain, "api", "POST", "/repos/o/r/issues/1/comments", "--input", path); r.code != ExitUsage {
+	if r := runMain(ghMain, "api", "POST", "/repos/o/r/issues/1/comments", "--input", path); r.code != runner.ExitUsage {
 		t.Errorf("%+v", r)
 	}
 }

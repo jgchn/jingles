@@ -145,7 +145,4 @@ func TestWriteCheckoutGetsTheCommitIdentity(t *testing.T) {
 	if got := gitT(t, wt, "config", "--local", "user.name") + " " + gitT(t, wt, "config", "--local", "user.email"); got != "jgchn jgchn@users.noreply.github.com" {
 		t.Errorf("identity = %q", got)
 	}
-	if problems, err := UnsafeGitConfig(wt, m.mirror); err != nil || len(problems) > 0 {
-		t.Errorf("a prepared worktree's config is unsafe: %v %v", problems, err)
-	}
 }
