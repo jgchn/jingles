@@ -156,8 +156,8 @@ func (e *Engine) Step(ctx context.Context) {
 }
 
 // Start is the startup reconcile, before the first Step: api-proxy settles calls a
-// crash left unknown, the built-ins settle their own work, runs left by a crash
-// are adopted (their Job exists) or finished (it does not), and stale agents
+// crash left unknown, the built-ins settle their own work, running runs a crash
+// left are finished when their Job ended or is gone, and stale agents
 // ConfigMaps are pruned.
 func (e *Engine) Start(ctx context.Context) error {
 	cfg := e.d.Config()
@@ -179,18 +179,11 @@ func (e *Engine) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A queued run whose Job exists was launched just before a crash. It stays
+	// queued: its next launch adopts the Job and writes the token api-proxy knows.
 	for _, r := range runs {
 		phase, hasJob := jobs[r.ID]
 		switch {
-		case r.Status == core.RunQueued && hasJob:
-			// Launched just before a crash: adopt it.
-			r.Status = core.RunRunning
-			if r.StartedAt.IsZero() {
-				r.StartedAt = e.now()
-			}
-			if err := e.d.Store.UpdateRun(ctx, r); err != nil {
-				return err
-			}
 		case r.Status == core.RunRunning && !hasJob:
 			e.finish(ctx, cfg, r, core.JobMissing, "")
 		case r.Status == core.RunRunning && (phase == core.JobSucceeded || phase == core.JobFailed):

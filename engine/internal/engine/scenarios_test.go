@@ -459,6 +459,7 @@ func TestScenarios(t *testing.T) {
 			name: "startup adopts or finishes runs a crash left",
 			run: func(t *testing.T, h *harness) {
 				h.st.PutSubject(h.ctx, pr(1, mine, checks(green)), t0)
+				h.st.PutSubject(h.ctx, pr(3, checks(green)), t0)
 				mk := func(n int, s core.RunStatus) *core.Run {
 					r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: key(n), Trigger: "first_sight",
 						HeadSHA: shaA, Status: s, AgentsConfigMap: "agents-1", CreatedAt: t0, StartedAt: t0}
@@ -467,13 +468,15 @@ func TestScenarios(t *testing.T) {
 					}
 					return r
 				}
-				adopted, gone, done := mk(1, core.RunQueued), mk(2, core.RunRunning), mk(1, core.RunRunning)
+				adopted, gone, done := mk(3, core.RunQueued), mk(2, core.RunRunning), mk(1, core.RunRunning)
 				h.l.jobs = map[int64]core.JobPhase{adopted.ID: core.JobRunning, done.ID: core.JobSucceeded}
 				h.writeResult(done.ID, core.RunResult{EndState: "CONTINUE", CostUSD: 1})
 				if err := h.e.Start(h.ctx); err != nil {
 					t.Fatal(err)
 				}
-				for r, want := range map[*core.Run]core.RunStatus{adopted: core.RunRunning, gone: core.RunFailed, done: core.RunSucceeded} {
+				// A queued run with a Job stays queued: its launch adopts the Job and
+				// gives it a token api-proxy knows.
+				for r, want := range map[*core.Run]core.RunStatus{adopted: core.RunQueued, gone: core.RunFailed, done: core.RunSucceeded} {
 					if got, _ := h.st.GetRun(h.ctx, r.ID); got.Status != want {
 						t.Errorf("run %d = %s, want %s (%s)", r.ID, got.Status, want, got.Error)
 					}
@@ -486,6 +489,10 @@ func TestScenarios(t *testing.T) {
 				_, isGone := h.l.active[gone.ID]
 				if !isAdopted || isGone || h.l.active[adopted.ID] != adopted.Subject || h.sets.pruned != 1 {
 					t.Errorf("reconcile active = %v, pruned %d", h.l.active, h.sets.pruned)
+				}
+				h.e.Step(h.ctx)
+				if got, _ := h.st.GetRun(h.ctx, adopted.ID); got.Status != core.RunRunning || got.TokenHash == "" {
+					t.Errorf("adopted run after a step = %+v", got)
 				}
 			},
 		},
