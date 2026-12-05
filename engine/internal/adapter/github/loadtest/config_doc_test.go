@@ -97,15 +97,16 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 		t.Errorf("default call limit = %d", got)
 	}
 
-	approve := cfg.Actions("github")["pr.approve"]
+	v := vocab(t, cfg, "github")
+	approve := v.Actions["pr.approve"]
 	if len(approve.REST) != 1 || approve.REST[0].Require[0] != "commit_id" || len(approve.GraphQL) != 0 || len(approve.BodyFields) != 2 {
 		t.Errorf("pr.approve = %+v", approve)
 	}
-	if approve.IsRead() || !cfg.Actions("github")["pr.read"].IsRead() || cfg.Actions("github")["pr.push"].IsRead() {
+	if approve.IsRead() || !v.Actions["pr.read"].IsRead() || v.Actions["pr.push"].IsRead() || !cfg.Actions("github")["pr.read"].Read {
 		t.Error("IsRead is wrong")
 	}
 
-	wg := cfg.Scopes("github")["when-green"]
+	wg := v.Scopes["when-green"]
 	if names := wg.Fetch.Names(); strings.Join(names, ",") != "pr,ci" {
 		t.Errorf("when-green fetches = %v", names)
 	}
@@ -113,14 +114,14 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 	if strings.Join(pr.Paginate.Connections, ",") != "reviewThreads,reviews" || pr.RetryWhile.Times != 3 || pr.RetryWhile.Every.D() != 2*time.Second {
 		t.Errorf("when-green pr fetch = %+v", pr)
 	}
-	c := cfg.Scopes("github")["consented"]
+	c := v.Scopes["consented"]
 	if strings.Join(c.Let.Names(), ",") != "who,reacted,said" || c.Judge.Criteria != "consent-criteria.md" {
 		t.Errorf("consented = %+v", c)
 	}
 	if replies, _ := c.Fetch.Get("replies"); !replies.Paginate.All {
 		t.Error("replies should paginate")
 	}
-	if d := cfg.Scopes("github")["descends-from-base"]; d.Inputs["base"] != "sha" || d.Verify.Image != "sandbox" {
+	if d := v.Scopes["descends-from-base"]; d.Inputs["base"] != "sha" || d.Verify.Image != "sandbox" {
 		t.Errorf("descends-from-base = %+v", d)
 	}
 }
@@ -129,7 +130,7 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 // what today's rules approve.
 func TestWhenGreenEvaluates(t *testing.T) {
 	cfg := parse(t, docConfig(t))
-	allow := cfg.Scopes("github")["when-green"].Allow
+	allow := vocab(t, cfg, "github").Scopes["when-green"].Allow
 	head := "0123456789abcdef0123456789abcdef01234567"
 	marker := "\n\n<!-- pr-reviewer run=3 call=1 sha=" + head + " -->"
 	thread := func(resolved bool, login, body string) map[string]any {

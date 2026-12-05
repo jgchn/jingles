@@ -1,11 +1,12 @@
 package config
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jgchn/jingles/adapterkit/policy"
 )
 
 // Values is config as CEL's config variable sees it on connection conn's
@@ -15,6 +16,9 @@ import (
 func (c *Config) Values(conn string) map[string]any {
 	if v, ok := c.connValues[conn]; ok {
 		return v
+	}
+	if cn := c.Connections[conn]; cn != nil {
+		return c.valuesOn(cn) // added since the load
 	}
 	return c.values
 }
@@ -37,8 +41,8 @@ func (c *Config) valuesOn(cn *Connection) map[string]any {
 	return out
 }
 
-// connSettings is a connection's settings with its repos beside them, as CEL and
-// its adapter see them.
+// connSettings is a connection's settings with its repos beside them, as CEL sees
+// them.
 func connSettings(cn *Connection) map[string]any {
 	out := map[string]any{}
 	for k, v := range toCEL(reflect.ValueOf(cn.Settings)).(map[string]any) {
@@ -136,40 +140,12 @@ func toCEL(v reflect.Value) any {
 }
 
 // Lookup finds a dotted key such as review.ignore_checks in Values(conn).
-func (c *Config) Lookup(conn, key string) (any, bool) {
-	var cur any = c.Values(conn)
-	for part := range strings.SplitSeq(key, ".") {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		if cur, ok = m[part]; !ok {
-			return nil, false
-		}
-	}
-	return cur, true
-}
+func (c *Config) Lookup(conn, key string) (any, bool) { return policy.Lookup(c.Values(conn), key) }
 
 // StringList is Lookup for a key that must hold a list of strings, such as an
 // agent's ignore_checks, on connection conn.
 func (c *Config) StringList(conn, key string) ([]string, error) {
-	if !configKeyRE.MatchString(key) {
-		return nil, fmt.Errorf("%q is not a config key", key)
-	}
-	v, ok := c.Lookup(conn, key)
-	l, isList := v.([]any)
-	if !ok || !isList {
-		return nil, fmt.Errorf("config key %s is not a list", key)
-	}
-	out := make([]string, 0, len(l))
-	for _, e := range l {
-		s, ok := e.(string)
-		if !ok {
-			return nil, fmt.Errorf("config key %s is not a list of strings", key)
-		}
-		out = append(out, s)
-	}
-	return out, nil
+	return policy.StringList(c.Values(conn), key)
 }
 
 func sortedKeys[V any](m map[string]V) []string {

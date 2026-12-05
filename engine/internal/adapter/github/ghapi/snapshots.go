@@ -5,9 +5,7 @@ import (
 	"errors"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -24,7 +22,9 @@ type SnapshotSource interface {
 type StoredSnapshots struct {
 	Store  *store.Store
 	GitHub SnapshotSource
-	Config func() *config.Config
+	// IncludeTeams is the connection's review.include_team_requests, which a live
+	// read's requested_now and requested_ever follow.
+	IncludeTeams bool
 }
 
 var _ Snapshots = (*StoredSnapshots)(nil)
@@ -37,8 +37,7 @@ func (s *StoredSnapshots) Subject(ctx context.Context, kind core.SubjectKind, ke
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	set, _ := ghadapter.DecodeFileSettings(s.Config().Settings(key.Origin)) // checked at load
-	return s.GitHub.Snapshot(ctx, kind, ghclient.RefOf(key), ghclient.SnapshotOptions{IncludeTeams: set.Review.IncludeTeamRequests})
+	return s.GitHub.Snapshot(ctx, kind, ghclient.RefOf(key), ghclient.SnapshotOptions{IncludeTeams: s.IncludeTeams})
 }
 
 func (s *StoredSnapshots) CI(ctx context.Context, key core.SubjectKey, ignoreChecks []string) (ghclient.CI, error) {

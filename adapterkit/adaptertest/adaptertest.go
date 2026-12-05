@@ -4,7 +4,12 @@
 package adaptertest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -42,6 +47,7 @@ func init() {
 			}},
 		},
 		EndActions: map[string]adapter.EndAction{EndClose: {Kind: KindItem, Grant: "item.close"}},
+		Actions:    checkActions,
 	})
 	core.RegisterSnapshot(snapshotType, func(b []byte) (core.Snapshot, error) {
 		var s Subject
@@ -51,6 +57,41 @@ func init() {
 }
 
 const snapshotType = "fake.subject"
+
+// checkActions is Info.Actions: an action is {read, target} and a scope
+// {target}, both optional, each just what the core checks grants against.
+func checkActions(d adapter.Definitions) (adapter.Vocabulary, error) {
+	v := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{}, Scopes: map[string]adapter.ScopeSpec{}}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(d.Actions)) {
+		var a struct {
+			Read   bool   `json:"read"`
+			Target string `json:"target"`
+		}
+		if err := strict(d.Actions[name], &a); err != nil {
+			errs = append(errs, fmt.Errorf("actions.%s: %w", name, err))
+			continue
+		}
+		v.Actions[name] = adapter.ActionSpec{Read: a.Read, Target: a.Target}
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Scopes)) {
+		var s struct {
+			Target string `json:"target"`
+		}
+		if err := strict(d.Scopes[name], &s); err != nil {
+			errs = append(errs, fmt.Errorf("scopes.%s: %w", name, err))
+			continue
+		}
+		v.Scopes[name] = adapter.ScopeSpec{Target: s.Target}
+	}
+	return v, errors.Join(errs...)
+}
+
+func strict(js json.RawMessage, v any) error {
+	d := json.NewDecoder(bytes.NewReader(js))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
 
 // Key is the key of the subject id of kind on the fake connection.
 func Key(kind core.SubjectKind, id string) core.SubjectKey {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,10 +31,10 @@ connections:
     adapter: fake
     repos: [o/r]
     actions:
-      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
-      pr.comment: { rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments" }], body_fields: [body] }
+      pr.read: { read: true }
+      pr.comment: {}
     scopes:
-      own: { allow: "true" }
+      own: {}
 `
 
 // slackConn adds a Slack connection to minimal's connections.
@@ -58,9 +57,13 @@ func TestSlackGrantOffTheSubjectsConnection(t *testing.T) {
 	if err := cfg.CheckAgent("daily-digest", "", "", ""); err != nil {
 		t.Error(err)
 	}
+	if a := cfg.Actions("slack-digest")["slack.post"]; a.Target != "webhook" || a.Read {
+		t.Errorf("slack.post's spec = %+v", a)
+	}
+	// The adapter parses its actions again when it opens: they go to it as written.
 	_, conn, _ := cfg.AdapterConnection("slack-digest")
-	if hooks := conn.Actions["slack.post"]["webhooks"]; !slices.Equal(hooks.([]string), []string{"digest"}) {
-		t.Errorf("slack.post's webhooks = %v", hooks)
+	if got := string(conn.Actions["slack.post"]); got != `{"webhook":"digest"}` {
+		t.Errorf("slack.post as the connection carries it = %s", got)
 	}
 }
 
@@ -83,8 +86,12 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.webhook"},
 		{name: "slack post to an unknown webhook", base: strings.Replace(minimal+slackConn, "webhook: digest", "webhook: [digest, team]", 1), want: `webhook "team" is not one of the connection's secrets`},
 		{name: "slack action unknown", base: minimal + slackConn + "      slack.dm: {}\n", want: "only action is slack.post"},
-		{name: "routes on a slack action", base: strings.Replace(minimal+slackConn, "webhook: digest", "builtin: push", 1), want: "takes only the adapter's settings"},
-		{name: "unknown action field", action: "pr.x: { builtin: push, webhook: a }", want: "unknown field webhook"},
+		{name: "routes on a slack action", base: strings.Replace(minimal+slackConn, "webhook: digest", "builtin: push", 1), want: "unknown field builtin"},
+		// An adapter checks its own actions and scopes; config leads each problem
+		// with its path.
+		{name: "an action the adapter refuses", action: "pr.x: { rest: [] }", want: `connections.fake.actions.pr.x: json: unknown field "rest"`},
+		{name: "a scope the adapter refuses", scope: "s: { allow: 'true' }", want: `connections.fake.scopes.s: json: unknown field "allow"`},
+		{name: "an action defined twice", action: "pr.read: {}", want: `"pr.read" is defined twice`},
 		{name: "missing image", base: strings.Replace(minimal, "sandbox: s", "", 1), want: "images.sandbox: required"},
 		{name: "duplicate key", extra: "owner: other\n", want: "already defined"},
 		{name: "unknown action", extra: "agents: { a: { fake: { act: [pr.nope] } } }\n", want: `unknown action "pr.nope"`},
@@ -101,40 +108,7 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "subjects uses request", extra: "agents: { a: { fake: { subjects: 'request.body == null' } } }\n", want: "undeclared reference"},
 		{name: "subjects not bool", extra: "agents: { a: { fake: { subjects: '\"x\"' } } }\n", want: "must be a bool"},
 		{name: "bad agent name", extra: "agents: { Pr_Reviewer: {} }\n", want: "agent names"},
-		{name: "action without routes", action: "issue.close: {}", want: "needs rest, graphql, or builtin"},
-		{name: "bad method", action: "pr.x: { rest: [{ method: FETCH, path: /a }] }", want: "method"},
-		{name: "bad path", action: "pr.x: { rest: [{ method: POST, path: a }] }", want: "must start with /"},
-		{name: "when compile error", action: "pr.x: { rest: [{ method: POST, path: /a, when: 'request.body.event ==' }] }", want: "actions.pr.x.rest[0].when"},
-		{name: "graphql needs one field", action: "pr.x: { graphql: [{ mutation: a, query: b }] }", want: "exactly one of mutation or query"},
-		{name: "bad node type", action: "pr.x: { graphql: [{ mutation: a, node: { id: thread } }] }", want: "TypeName"},
-		{name: "unknown builtin", action: "pr.x: { builtin: merge }", want: "unknown built-in"},
-		{name: "public write", action: "pr.x: { token: public, rest: [{ method: POST, path: '/repos/{repo}/x' }] }", want: "only REST reads"},
-		{name: "public GraphQL read", action: "pr.x: { token: public, graphql: [{ query: node }] }", want: "only REST reads"},
-		{name: "public read with no repo", action: "pr.x: { token: public, rest: [{ method: GET, path: /search/issues }] }", want: "names its repo"},
-		{name: "write token named", action: "pr.x: { token: write, rest: [{ method: GET, path: '/repos/{repo}' }] }", want: "only token"},
 		{name: "scoped read", extra: "agents: { a: { fake: { read: [pr.read: own] } } }\n", want: "reads take no scope"},
-		{name: "bad action name", action: "comment: { builtin: push }", want: "resource.action"},
-		{name: "redirects on a write", action: "pr.x: { rest: [{ method: POST, path: /a }], redirect_hosts: [h] }", want: "only read actions"},
-		{name: "no allow or verify", scope: "s: { fetch: { a: { snapshot: ci } } }", want: "needs allow or verify"},
-		{name: "allow compile error", scope: "s: { allow: 'request.body.x &&' }", want: "scopes.s.allow"},
-		{name: "let before its dependency", scope: "s: { let: { b: 'a + 1', a: '1' }, allow: 'b > 1' }", want: "undeclared reference to 'a'"},
-		{name: "let shadows a variable", scope: "s: { let: { request: '1' }, allow: 'true' }", want: "cannot be a variable name"},
-		{name: "fetch uses a later fetch", scope: "s: { fetch: { x: { rest: 'GET /a/{y.id}' }, y: { snapshot: ci } }, allow: 'true' }", want: "undeclared reference to 'y'"},
-		{name: "fetch with two kinds", scope: "s: { fetch: { x: { rest: 'GET /a', snapshot: ci } }, allow: 'true' }", want: "exactly one of"},
-		{name: "rest not GET", scope: "s: { fetch: { x: { rest: 'POST /a' } }, allow: 'true' }", want: "GET /path"},
-		{name: "bad snapshot", scope: "s: { fetch: { x: { snapshot: pr } }, allow: 'true' }", want: "must be ci or subject"},
-		{name: "ignore_checks not a list", scope: "s: { fetch: { x: { snapshot: ci, ignore_checks: review.approve } }, allow: 'true' }", want: "not a list"},
-		{name: "ignore_checks missing", scope: "s: { fetch: { x: { snapshot: ci, ignore_checks: review.nope } }, allow: 'true' }", want: "not a list"},
-		{name: "graphql paginate true", scope: "s: { fetch: { x: { graphql: 'query{a}', paginate: true } }, allow: 'true' }", want: "lists the connections"},
-		{name: "retry times", scope: "s: { fetch: { x: { graphql: 'query{a}', retry_while: { expr: 'x.a', times: 50, every: 1s } } }, allow: 'true' }", want: "1 to 10"},
-		{name: "retry expr compile", scope: "s: { fetch: { x: { graphql: 'query{a}', retry_while: { expr: 'x.a ==', times: 1, every: 1s } } }, allow: 'true' }", want: "retry_while.expr"},
-		{name: "audit unknown action", scope: "s: { fetch: { x: { audit: { agent: run.agent, action: pr.nope } } }, allow: 'true' }", want: "unknown action"},
-		{name: "verify image unknown", scope: "s: { verify: { image: gpu, script: 'true' } }", want: "not a key of images"},
-		{name: "bad input shape", scope: "s: { inputs: { base: path }, verify: { image: sandbox, script: 'true' } }", want: "shape must be"},
-		{name: "judge without allow", scope: "s: { judge: { criteria: c.md, input: '[]' }, verify: { image: sandbox, script: 'true' } }", want: "judge only narrows allow"},
-		{name: "judge criteria path", scope: "s: { allow: 'true', judge: { criteria: ../x.md, input: '[]' } }", want: "criteria file name"},
-		{name: "unknown scope key", scope: "s: { allow: 'true', deny: 'false' }", want: "field deny not found"},
-		{name: "bad scope name", scope: "Own: { allow: 'true' }", want: "scope names"},
 	}
 	for _, tt := range tests {
 		y := minimal
@@ -250,20 +224,20 @@ connections:
       posting: { default: manual, auto_authors: [jgchn] }
       review: { approve: true, ignore_checks: [codecov/patch] }
     actions:
-      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
-      pr.review: { rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/reviews" }], builtin: review-delivery }
-      pr.thread.resolve: { graphql: [{ mutation: resolveReviewThread }] }
+      pr.read: { read: true }
+      pr.review: {}
+      pr.thread.resolve: {}
     scopes:
-      own: { allow: "true" }
+      own: {}
   fake-jgchn:
     adapter: fake
     secrets: { write: jingles-fake-jgchn }
     repos: [jgchn/jingles]
     actions:
-      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
-      issue.create: { rest: [{ method: POST, path: "/repos/{repo}/issues" }] }
+      pr.read: { read: true }
+      issue.create: {}
     scopes:
-      filed: { allow: "true", target: repo }
+      filed: { target: repo }
 agents:
   pr-reviewer:
     fake:
@@ -303,7 +277,7 @@ func TestConnections(t *testing.T) {
 		{name: "a read off the subject's connection without a target", agent: digest,
 			old: "fake: { read: [pr.read], target: repo }", new: "fake: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs target: repo"},
 		{name: "a write off the subject's connection without a scope target", agent: digest,
-			old: "filed: { allow: \"true\", target: repo }", new: "filed: { allow: \"true\" }", want: "issue.create is off the subject's connection (none), so it needs a scope"},
+			old: "filed: { target: repo }", new: "filed: {}", want: "issue.create is off the subject's connection (none), so it needs a scope"},
 		{name: "subjects off the source's connection", agent: digest,
 			old: "    fake-jgchn:\n", new: "    fake-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
 		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},

@@ -62,3 +62,46 @@ func TestDurationYAML(t *testing.T) {
 		t.Error("a list accepted as a duration")
 	}
 }
+
+// JSON keeps a block's key order and its scalars' types, and Decode reads it
+// back into YAML types, strictly.
+func TestJSONRoundTrip(t *testing.T) {
+	var n yaml.Node
+	src := "fetch: { b: 1, a: x }\nevery: 2d\nok: true\nnone: ~\nwhen: 2026-12-04\nscript: |\n  echo \"<hi>\"\nlist: &l [1.5, two]\nagain: *l\n"
+	if err := yaml.Unmarshal([]byte(src), &n); err != nil {
+		t.Fatal(err)
+	}
+	js, err := JSON(&n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"fetch":{"b":1,"a":"x"},"every":"2d","ok":true,"none":null,"when":"2026-12-04","script":"echo \"<hi>\"\n","list":[1.5,"two"],"again":[1.5,"two"]}`
+	if string(js) != want {
+		t.Errorf("JSON = %s\nwant %s", js, want)
+	}
+	var v struct {
+		Fetch  Named[string] `yaml:"fetch"`
+		Every  Duration      `yaml:"every"`
+		OK     bool          `yaml:"ok"`
+		None   *int          `yaml:"none"`
+		When   string        `yaml:"when"`
+		Script string        `yaml:"script"`
+		List   []any         `yaml:"list"`
+		Again  []any         `yaml:"again"`
+	}
+	if err := Decode(js, &v); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(v.Fetch.Names(), ",") != "b,a" || v.Every.D() != 48*time.Hour || !v.OK || v.Script != "echo \"<hi>\"\n" {
+		t.Errorf("Decode = %+v", v)
+	}
+	var strict struct{ Fetch Named[string] }
+	if err := Decode(js, &strict); err == nil || strings.Contains(err.Error(), "line ") || !strings.Contains(err.Error(), "field every not found") {
+		t.Errorf("an unknown key: %v, want its message without a line", err)
+	}
+	if err := yaml.Unmarshal([]byte("a: 1\na: 2\n"), &n); err == nil {
+		if _, err := JSON(&n); err == nil || !strings.Contains(err.Error(), "defined twice") {
+			t.Errorf("a duplicate key: %v", err)
+		}
+	}
+}

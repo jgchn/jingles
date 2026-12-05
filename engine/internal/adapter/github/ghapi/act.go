@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
-	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // serveGitHub handles a REST or GraphQL call: classify it, then read or act.
@@ -34,9 +35,9 @@ func (p *API) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.Re
 	}
 	c.entry.Action = req.Action
 	c.entry.Summary = summary(req)
-	a := c.cfg.Actions(c.conn)[req.Action]
+	a := c.voc.Actions[req.Action]
 	switch {
-	case a.Builtin == config.BuiltinPush || a.Builtin == config.BuiltinCreateRef:
+	case a.Builtin == ghconf.BuiltinPush || a.Builtin == ghconf.BuiltinCreateRef:
 		p.refuse(ctx, w, c, deny("%s is a push; ask for it at /%s%s", req.Action, c.conn, core.PushPath))
 	case a.IsRead():
 		p.read(ctx, w, c, req, a, g)
@@ -55,7 +56,7 @@ func summary(req *Request) string {
 // authorize runs the checks every write passes, in order: granted, posting mode,
 // subject binding, approval binding, count, and scope. The count holds the run's
 // lock until the call ends, so it cannot be raced.
-func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Action) *refusal {
+func (p *API) authorize(ctx context.Context, c *call, req *Request, a *ghconf.Action) *refusal {
 	e := c.actEntry(req.Action)
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
@@ -64,13 +65,13 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Ac
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
 	if c.own && c.run.Subject.Kind == core.KindPR && c.mode(author) == ghadapter.ModeManual &&
-		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
+		(a.Builtin != ghconf.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
 	// On the subject's connection a write is bound to the subject unless its own
 	// entry says target: repo; a scope's target applies only off it.
 	mode := bindSubject
-	if s := c.cfg.Scopes(c.conn)[e.Scope]; e.Target == config.TargetRepo || (!c.own && s != nil && s.Target == config.TargetRepo) {
+	if s := c.voc.Scopes[e.Scope]; e.Target == adapter.TargetRepo || (!c.own && s != nil && s.Target == adapter.TargetRepo) {
 		mode = bindRepo
 	}
 	if ref := p.bind(ctx, c, req, mode); ref != nil {
@@ -104,7 +105,7 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Ac
 
 // act carries out a write: idempotency, the pending audit entry, markers, then
 // GitHub or the review built-in.
-func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
+func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *ghconf.Action, g *gqlOp) {
 	if ref := p.authorize(ctx, c, req, a); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
@@ -150,7 +151,7 @@ func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Requ
 			return
 		}
 	}
-	if a.Builtin == config.BuiltinReviewDelivery {
+	if a.Builtin == ghconf.BuiltinReviewDelivery {
 		p.deliver(ctx, w, c, req, m)
 		return
 	}
@@ -219,7 +220,7 @@ func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *
 	}
 	// Off the subject's connection there is no subject to look for it on.
 	if c.entry.Outcome == core.AuditUnknown && posts && c.entry.Marker != "" && c.own {
-		found, ferr := p.findMarker(ctx, c.run, c.cfg.Owner, c.entry.Marker)
+		found, ferr := p.findMarker(ctx, c.run, c.cn.Owner, c.entry.Marker)
 		switch {
 		case ferr != nil:
 			c.entry.Reason += "; cannot look for its marker yet: " + ferr.Error()
@@ -293,7 +294,7 @@ func (p *API) deliver(ctx context.Context, w http.ResponseWriter, c *call, req *
 // (/user/teams, say). Off the subject's connection a read needs target: repo, and
 // reaches only the connection's repos. A read entry's max counts as an act:
 // entry's does.
-func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
+func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *ghconf.Action, g *gqlOp) {
 	e := c.readEntry(req.Action)
 	if e == nil {
 		p.refuse(ctx, w, c, deny("%s is not granted to %s", req.Action, c.run.Agent))
@@ -303,25 +304,25 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 	var ref *refusal
 	switch {
 	case !c.own:
-		if e.Target != config.TargetRepo {
+		if e.Target != adapter.TargetRepo {
 			ref = deny("%s is off the subject's connection, so its grant entry needs target: repo", req.Action)
 		} else {
 			ref = p.bind(ctx, c, req, bindRepo)
 		}
 	case req.Repo == "":
-		if req.GraphQL || e.Target != config.TargetRepo {
+		if req.GraphQL || e.Target != adapter.TargetRepo {
 			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
 		}
-	case a.Token == config.TokenPublic:
+	case a.Token == ghconf.TokenPublic:
 		token = core.TokenPublic
-		if watched(c.cfg.Repos(c.conn), req.Repo) {
+		if watched(c.cn.Repos, req.Repo) {
 			ref = deny("%s reads only repos outside the watched ones", req.Action)
 		}
 	case req.GraphQL && req.Field == "repository":
-		if !watched(c.cfg.Repos(c.conn), req.Repo) {
+		if !watched(c.cn.Repos, req.Repo) {
 			ref = deny("%s reads only the watched repos", req.Action)
 		}
-	case e.Target == config.TargetRepo:
+	case e.Target == adapter.TargetRepo:
 		ref = p.bind(ctx, c, req, bindRepo)
 	default:
 		ref = p.bind(ctx, c, req, bindRead)

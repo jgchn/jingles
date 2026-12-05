@@ -6,10 +6,8 @@
 // its scope, marks it, and forwards it, hands it to a built-in, or refuses it with
 // a core.Refusal.
 //
-// It lives beside the adapter rather than in it because it still reads the global
-// config for its connection's vocabulary and scopes, whose types config defines,
-// and config's tests load the GitHub adapter to check connections. TODO: carry
-// the vocabulary and scopes in adapter.Connection, and fold this in.
+// It reads its connection's vocabulary and scopes from the adapter.Connection it
+// is opened with, through ghconf.
 package ghapi
 
 import (
@@ -23,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -30,9 +29,9 @@ import (
 	"github.com/jgchn/jingles/adapterkit/policy"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/markers"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -83,10 +82,9 @@ type RefusalError struct {
 
 func (e *RefusalError) Error() string { return e.Reason }
 
-// Deps is what one connection's API runs on. Config and AgentSets are funcs
-// because both reload while it runs.
+// Deps is what one connection's API runs on, beside the connection itself.
+// AgentSets is a func because the agents ConfigMaps change while it runs.
 type Deps struct {
-	Conn      string // the connection's name
 	Store     *store.Store
 	GitHub    core.GitHub // must not follow redirects: reads follow them only to declared hosts
 	Snapshots Snapshots
@@ -94,7 +92,8 @@ type Deps struct {
 	Pusher    Pusher
 	Judge     Judge
 	Verifier  adapter.Verifier
-	Config    func() *config.Config
+	// Mirrors are where a verify script reads the run's repo.
+	Mirrors ghadapter.Mirrors
 	// AgentSets returns the agents ConfigMap a run pinned, by name.
 	AgentSets func(configMap string) (*agentfile.Set, error)
 	Clock     core.Clock
@@ -108,13 +107,28 @@ type Deps struct {
 
 // API is one GitHub connection's adapter.API.
 type API struct {
-	d Deps
+	d   Deps
+	cn  adapter.Connection
+	voc *ghconf.Vocabulary
+	set ghadapter.FileSettings
+
+	mu       sync.Mutex
+	subjects map[string]*policy.Expr // grants' subjects: predicates, compiled, by source
 }
 
 var _ adapter.API = (*API)(nil)
 
-// New returns the API over d, filling in defaults for the optional fields.
-func New(d Deps) *API {
+// New returns connection c's API over d, filling in defaults for the optional
+// fields of d.
+func New(c adapter.Connection, d Deps) (*API, error) {
+	voc, err := ghconf.Parse(c)
+	if err != nil {
+		return nil, fmt.Errorf("connection %s: %w", c.Name, err)
+	}
+	set, err := ghadapter.SettingsOf(c)
+	if err != nil {
+		return nil, err
+	}
 	if d.Clock == nil {
 		d.Clock = core.SystemClock{}
 	}
@@ -127,7 +141,7 @@ func New(d Deps) *API {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	return &API{d: d}
+	return &API{d: d, cn: c, voc: voc, set: set.FileSettings, subjects: map[string]*policy.Expr{}}, nil
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -149,16 +163,20 @@ type Conn struct {
 }
 
 // Open opens connection c with ghadapter.Open, and its API over the same client.
-// d's Conn, GitHub, Snapshots, and (from host.Reviews) Reviews are filled in;
-// pusher, when set, makes d.Pusher from the client and the write token.
+// d's GitHub, Snapshots, Mirrors (host's), and (from host.Reviews) Reviews are
+// filled in; pusher, when set, makes d.Pusher from the client and the write token.
 func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps, pusher func(client *ghclient.Client, token string) Pusher) (*Conn, error) {
 	conn, err := ghadapter.Open(ctx, c, host)
 	if err != nil {
 		return nil, err
 	}
 	client := conn.Client()
-	d.Conn, d.GitHub = c.Name, client
-	d.Snapshots = &StoredSnapshots{Store: d.Store, GitHub: client, Config: d.Config}
+	set, err := ghadapter.SettingsOf(c)
+	if err != nil {
+		return nil, err
+	}
+	d.GitHub, d.Mirrors = client, host.Mirrors
+	d.Snapshots = &StoredSnapshots{Store: d.Store, GitHub: client, IncludeTeams: set.Review.IncludeTeamRequests}
 	// Review delivery is the connection's Upkeep and the built-in behind
 	// pr.review; one factory makes both.
 	if host.Reviews != nil {
@@ -168,11 +186,17 @@ func Open(ctx context.Context, c adapter.Connection, host ghadapter.Host, d Deps
 	if pusher != nil {
 		d.Pusher = pusher(client, strings.TrimSpace(string(c.Secrets["write"])))
 	}
-	return NewConn(conn, d), nil
+	return NewConn(conn, c, d)
 }
 
-// NewConn is conn with an API over d, whose Conn must name it.
-func NewConn(conn *ghadapter.Conn, d Deps) *Conn { return &Conn{Conn: conn, API: New(d)} }
+// NewConn is conn, opened as connection c, with an API over d.
+func NewConn(conn *ghadapter.Conn, c adapter.Connection, d Deps) (*Conn, error) {
+	api, err := New(c, d)
+	if err != nil {
+		return nil, err
+	}
+	return &Conn{Conn: conn, API: api}, nil
+}
 
 // Handle serves one call routed to the connection.
 func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) (adapter.Response, error) {
@@ -187,7 +211,7 @@ func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) 
 		r.Header = http.Header{}
 	}
 	c := &call{
-		run: ac.Run, cfg: p.d.Config(), conn: p.d.Conn, own: ac.Own(p.d.Conn), grant: grant,
+		run: ac.Run, cn: &p.cn, voc: p.voc, set: p.set, conn: p.cn.Name, own: ac.Own(p.cn.Name), grant: grant,
 		log: ac.Log, entry: ac.Log.Entry(),
 		targets: map[int]map[string]any{}, nodes: map[string]*Node{}, accept: r.Header.Get("Accept"),
 	}
@@ -231,9 +255,11 @@ func (r *recorder) Write(b []byte) (int, error) {
 // call is one request's state as it goes through the checks.
 type call struct {
 	run   *core.Run
-	cfg   *config.Config
-	conn  string
-	own   bool // the run's subject is on this connection
+	cn    *adapter.Connection
+	voc   *ghconf.Vocabulary
+	set   ghadapter.FileSettings
+	conn  string // cn's name
+	own   bool   // the run's subject is on this connection
 	grant adapter.Grant
 	log   adapter.Ledger
 	entry *core.AuditEntry // log's
@@ -263,7 +289,7 @@ func entry(es []adapter.Act, action string) *adapter.Act {
 func (c *call) repoWide() bool {
 	for _, es := range [][]adapter.Act{c.grant.Read, c.grant.Act} {
 		for _, e := range es {
-			if e.Target == config.TargetRepo {
+			if e.Target == adapter.TargetRepo {
 				return true
 			}
 		}
@@ -272,17 +298,14 @@ func (c *call) repoWide() bool {
 }
 
 // mode is the posting mode of the run's subject on this connection, by author.
-func (c *call) mode(author string) ghadapter.Mode {
-	set, _ := ghadapter.DecodeFileSettings(c.cfg.Settings(c.conn)) // checked at load
-	return set.Mode(author)
-}
+func (c *call) mode(author string) ghadapter.Mode { return c.set.Mode(author) }
 
 // inRepos reports whether repo is one the grant reaches on this connection: its
 // repos, else the connection's.
 func (c *call) inRepos(repo string) bool {
 	repos := c.grant.Repos
 	if len(repos) == 0 {
-		repos = c.cfg.Repos(c.conn)
+		repos = c.cn.Repos
 	}
 	return watched(repos, repo)
 }
@@ -299,16 +322,35 @@ func (p *API) prepare(ctx context.Context, c *call) *refusal {
 		return deny("cannot read %s: %v", c.run.Subject, err)
 	}
 	c.snap, c.subject = snap, snap.CEL()
-	// The compiled predicate; grant.Subjects is its source.
-	if g := c.cfg.Grant(c.run.Agent, c.conn); g != nil && !g.Subjects.IsZero() {
-		ok, err := g.Subjects.Bool(ctx, map[string]any{
-			policy.VarSubject: c.subject, policy.VarMe: c.cfg.Owner, policy.VarConfig: c.cfg.Values(c.conn),
-		})
+	if src := c.grant.Subjects; src != "" {
+		pred, err := p.subjectsPredicate(src)
+		ok := false
+		if err == nil {
+			ok, err = pred.Bool(ctx, map[string]any{
+				policy.VarSubject: c.subject, policy.VarMe: c.cn.Owner, policy.VarConfig: c.cn.Values,
+			})
+		}
 		if err != nil || !ok {
-			return deny("%s is outside %s's grant (subjects: %s)", c.run.Subject, c.run.Agent, g.Subjects.Source)
+			return deny("%s is outside %s's grant (subjects: %s)", c.run.Subject, c.run.Agent, src)
 		}
 	}
 	return nil
+}
+
+// subjectsPredicate is a grant's subjects: compiled, once per source; config.yaml
+// checked it at load.
+func (p *API) subjectsPredicate(src string) (*policy.Expr, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if x := p.subjects[src]; x != nil {
+		return x, nil
+	}
+	x := &policy.Expr{Source: src}
+	if err := x.Compile(policy.MustEnv(policy.SubjectVars...), true); err != nil {
+		return nil, err
+	}
+	p.subjects[src] = x
+	return x, nil
 }
 
 // refusal is a no, with the status the agent gets.

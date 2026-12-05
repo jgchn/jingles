@@ -94,7 +94,7 @@ func TestRender(t *testing.T) {
 	if cfg.Issues.Backfill {
 		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
-	if cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || cfg.Actions("github")["pr.review.request"] == nil {
+	if _, ok := cfg.Actions("github")["pr.review.request"]; cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || !ok {
 		t.Errorf("grants: %v, actions: %v", cfg.Agents, cfg.Actions("github"))
 	}
 	for _, f := range []string{"agents/assigner.py", "agents/pr-fixer.md", "agents/CLAUDE.md"} {

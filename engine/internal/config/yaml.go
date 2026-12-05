@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"go.yaml.in/yaml/v3"
@@ -54,19 +55,29 @@ func (e *GrantEntry) UnmarshalYAML(n *yaml.Node) error {
 	return fmt.Errorf("line %d: %s: want a scope name or {scope, max, target}", v.Line, k.Value)
 }
 
-// Paginate is `true` (follow a REST list's Link pages) or a list of GraphQL
-// connection names to page through.
-type Paginate struct {
-	All         bool
-	Connections []string
-}
+// Definitions are a connection's actions: or scopes: as written: each entry as
+// yamlutil.JSON gives it, for the adapter to parse (adapter.Connection.Actions).
+type Definitions map[string]json.RawMessage
 
-func (p *Paginate) UnmarshalYAML(n *yaml.Node) error {
-	switch n.Kind {
-	case yaml.ScalarNode:
-		return n.Decode(&p.All)
-	case yaml.SequenceNode:
-		return n.Decode(&p.Connections)
+func (d *Definitions) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: want a mapping of names", n.Line)
 	}
-	return fmt.Errorf("line %d: paginate is true or a list of connections", n.Line)
+	out := Definitions{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind != yaml.ScalarNode {
+			return fmt.Errorf("line %d: names must be strings", k.Line)
+		}
+		if _, ok := out[k.Value]; ok {
+			return fmt.Errorf("line %d: %q is defined twice", k.Line, k.Value)
+		}
+		js, err := yamlutil.JSON(v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", k.Value, err)
+		}
+		out[k.Value] = js
+	}
+	*d = out
+	return nil
 }

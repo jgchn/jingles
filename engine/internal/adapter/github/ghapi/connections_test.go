@@ -24,9 +24,9 @@ func TestCallsOffTheSubjectsConnection(t *testing.T) {
 	ghB.on("GET /repos/other/b/pulls/5", 200, map[string]any{"number": 5})
 	ghB.on("GET /repos/other/b/pulls/5/files", 200, []any{})
 	ghB.on("GET /repos/"+repo+"/pulls/42", 200, map[string]any{"number": 42})
-	d := h.deps
-	d.Conn, d.GitHub = "github-b", ghB
-	h.apis["github-b"] = New(d)
+	d := h.deps["github"]
+	d.GitHub = ghB
+	h.deps["github-b"] = d
 	token, run := h.newRun("tester")
 
 	if res := h.do(token, "GET", "/github-b/repos/other/b/pulls/5", nil); res.status != 200 {
@@ -53,7 +53,7 @@ func TestCallsOffTheSubjectsConnection(t *testing.T) {
 // scope names target: repo, which reaches only off that connection.
 func TestScopeTargetOnTheSubjectsConnection(t *testing.T) {
 	h := newHarness(t)
-	h.cfg.Connections["github"].Scopes["anywhere"] = &config.Scope{Target: config.TargetRepo}
+	h.cfg.Connections["github"].Scopes["anywhere"] = raw(t, "{ allow: 'true', target: repo }")
 	h.cfg.Grant("tester", "github").ActEntry("pr.comment").Scope = "anywhere"
 	h.gh.on("POST /repos/"+repo+"/issues/42/comments", 201, map[string]any{"id": 1})
 	h.gh.on("POST /repos/"+repo+"/issues/43/comments", 201, map[string]any{"id": 2})

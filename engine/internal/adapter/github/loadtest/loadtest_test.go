@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -17,4 +18,15 @@ func parse(t *testing.T, b []byte) *config.Config {
 		t.Fatalf("Parse: %v", err)
 	}
 	return cfg
+}
+
+// vocab is connection conn's actions and scopes as its GitHub API parses them.
+func vocab(t *testing.T, cfg *config.Config, conn string) *ghconf.Vocabulary {
+	t.Helper()
+	_, c, _ := cfg.AdapterConnection(conn)
+	v, err := ghconf.Parse(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

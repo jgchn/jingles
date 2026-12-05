@@ -3,9 +3,9 @@
 // capability interfaces here and the registry of compiled-in adapters.
 //
 // Every type that crosses the boundary is plain data, and an adapter is opened
-// with only its own connection's settings, secrets, and grant slice, never the
-// global config. That keeps the door open to running an adapter as its own
-// process, so one system's token never sits beside another's.
+// with only its own connection (Connection), never the global config. That
+// keeps the door open to running an adapter as its own process, so one system's
+// token never sits beside another's.
 //
 // The package imports only core, so the engine and every adapter can depend on it.
 package adapter

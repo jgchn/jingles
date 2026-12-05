@@ -15,16 +15,8 @@ import (
 )
 
 var (
-	actionNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
-	scopeNameRE  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	agentNameRE  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	identRE      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-	typeNameRE   = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
-	placeholder  = regexp.MustCompile(`\{([^{}]*)\}`)
-	bodyFieldRE  = regexp.MustCompile(`^[a-z_]+(\[\])?(\.[a-z_]+(\[\])?)*$`)
-	configKeyRE  = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)*$`)
-	issueRefRE   = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
-	restMethods  = []string{"GET", "POST", "PATCH", "PUT", "DELETE"}
+	agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	issueRefRE  = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
 )
 
 // errs collects validation errors with their paths, so one load reports all of
@@ -173,16 +165,34 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		}
 	}
 	c.connValues[name] = c.valuesOn(cn)
-	if ok && info.Actions != nil {
-		c.adapterActions(path, cn, info, e)
-	} else {
-		for _, an := range sortedKeys(cn.Actions) {
-			c.validateAction(path+".actions."+an, an, cn.Actions[an], e)
+	switch {
+	case !ok: // an unknown adapter, reported above
+	case info.Actions != nil:
+		v, err := info.Actions(adapter.Definitions{
+			Actions: cn.Actions, Scopes: cn.Scopes, Secrets: sortedKeys(cn.Secrets),
+			Values: c.connValues[name], Images: sortedKeys(c.Images),
+		})
+		// Each problem's message leads with its path under the connection.
+		for _, err := range unjoin(err) {
+			*e = append(*e, fmt.Errorf("%s.%w", path, err))
 		}
+		if err == nil {
+			cn.Vocabulary = v
+		}
+	case len(cn.Actions) > 0 || len(cn.Scopes) > 0:
+		e.add(path, "a %s connection has no actions or scopes", cn.Adapter)
 	}
-	for _, sn := range sortedKeys(cn.Scopes) {
-		c.validateScope(path+".scopes."+sn, name, sn, cn.Scopes[sn], e)
+}
+
+// unjoin is a joined error's errors; nil for nil.
+func unjoin(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
 	}
+	if err == nil {
+		return nil
+	}
+	return []error{err}
 }
 
 // subjectFields are the schemas a connection's subjects may have: one per kind
@@ -244,7 +254,7 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 			if ownTarget(c.Actions(other)[en.Action]) {
 				continue
 			}
-			if s := c.Scopes(other)[en.Scope]; s == nil || s.Target == "" {
+			if s, ok := c.Scopes(other)[en.Scope]; !ok || s.Target == "" {
 				e.add(fmt.Sprintf("%s.act[%d]", path, i), "%s is off the subject's connection (%s), so it needs a scope that names its target", en.Action, orNone(conn))
 			}
 		}
@@ -256,7 +266,8 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 // of it off the subject's connection needs no target: or scope: a Slack post
 // (its webhooks), or a jingles API read (the engine's own data, which has no
 // repo to bind to and is read whole, bounded by the API's window).
-func ownTarget(a *Action) bool { return a != nil && a.Spec != nil && a.Spec.Target != "" }
+// An unknown action's zero spec names none.
+func ownTarget(a adapter.ActionSpec) bool { return a.Target != "" }
 
 func orNone(conn string) string {
 	if conn == "" {
@@ -334,11 +345,11 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	actions, scopes := c.Actions(conn), c.Scopes(conn)
 	for i, en := range g.Read {
 		p := fmt.Sprintf("%s.read[%d]", path, i)
-		a := actions[en.Action]
+		a, ok := actions[en.Action]
 		switch {
-		case a == nil:
+		case !ok:
 			e.add(p, "unknown action %q", en.Action)
-		case !a.IsRead():
+		case !a.Read:
 			e.add(p, "%s is not a read action; grant it under act:", en.Action)
 		case en.Scope != "":
 			e.add(p, "reads take no scope")
@@ -350,14 +361,14 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	}
 	for i, en := range g.Act {
 		p := fmt.Sprintf("%s.act[%d]", path, i)
-		a := actions[en.Action]
+		a, ok := actions[en.Action]
 		switch {
-		case a == nil:
+		case !ok:
 			e.add(p, "unknown action %q", en.Action)
-		case a.IsRead():
+		case a.Read:
 			e.add(p, "%s is a read action; grant it under read:", en.Action)
 		}
-		if en.Scope != "" && scopes[en.Scope] == nil {
+		if _, ok := scopes[en.Scope]; en.Scope != "" && !ok {
 			e.add(p, "unknown scope %q", en.Scope)
 		}
 		if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
@@ -366,264 +377,6 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 		if slices.IndexFunc(g.Act, func(o GrantEntry) bool { return o.Action == en.Action }) != i {
 			// Two entries for one action would make matching ambiguous.
 			e.add(p, "%s is granted twice", en.Action)
-		}
-	}
-}
-
-// adapterActions has the adapter check the actions of a connection whose adapter
-// declares its own (Info.Actions), and records each one's spec.
-func (c *Config) adapterActions(path string, cn *Connection, info *adapter.Info, e *errs) {
-	raw := map[string]map[string]any{}
-	for an, a := range cn.Actions {
-		if a != nil && (len(a.REST) > 0 || len(a.GraphQL) > 0 || a.Builtin != "" || len(a.BodyFields) > 0 ||
-			len(a.RedirectHosts) > 0 || a.Token != "") {
-			e.add(path+".actions."+an, "a %s action is the adapter's: it takes only the adapter's settings", cn.Adapter)
-			continue
-		}
-		raw[an] = map[string]any{}
-		if a != nil {
-			raw[an] = toCEL(reflect.ValueOf(a.Settings)).(map[string]any)
-		}
-	}
-	specs, err := info.Actions(raw, sortedKeys(cn.Secrets))
-	if err != nil {
-		e.add(path+".actions", "%v", err)
-		return
-	}
-	for an, spec := range specs {
-		if cn.Actions == nil {
-			cn.Actions = map[string]*Action{}
-		}
-		if cn.Actions[an] == nil {
-			cn.Actions[an] = &Action{}
-		}
-		cn.Actions[an].Spec = &spec
-	}
-}
-
-func (c *Config) validateAction(path, name string, a *Action, e *errs) {
-	if !actionNameRE.MatchString(name) {
-		e.add(path, "action names are resource.action, for example pr.review")
-	}
-	if a != nil && len(a.Settings) > 0 {
-		e.add(path, "unknown field %s", strings.Join(sortedKeys(a.Settings), ", "))
-	}
-	if a == nil || (len(a.REST) == 0 && len(a.GraphQL) == 0 && a.Builtin == "") {
-		e.add(path, "needs rest, graphql, or builtin")
-		return
-	}
-	env := policy.MustEnv(policy.RequestVars...)
-	for i := range a.REST {
-		r := &a.REST[i]
-		p := fmt.Sprintf("%s.rest[%d]", path, i)
-		if !slices.Contains(restMethods, r.Method) {
-			e.add(p+".method", "must be one of %s", strings.Join(restMethods, ", "))
-		}
-		if !strings.HasPrefix(r.Path, "/") {
-			e.add(p+".path", "must start with /")
-		}
-		for _, m := range placeholder.FindAllStringSubmatch(r.Path, -1) {
-			if !identRE.MatchString(m[1]) {
-				e.add(p+".path", "bad placeholder {%s}", m[1])
-			}
-		}
-		if !r.When.IsZero() {
-			e.wrap(p+".when", r.When.Compile(env, true))
-		}
-		for _, f := range r.Require {
-			if !identRE.MatchString(f) {
-				e.add(p+".require", "bad field %q", f)
-			}
-		}
-	}
-	for i := range a.GraphQL {
-		g := &a.GraphQL[i]
-		p := fmt.Sprintf("%s.graphql[%d]", path, i)
-		if (g.Mutation == "") == (g.Query == "") {
-			e.add(p, "needs exactly one of mutation or query")
-		} else if !identRE.MatchString(g.Mutation + g.Query) {
-			e.add(p, "bad field name %q", g.Mutation+g.Query)
-		}
-		if !g.When.IsZero() {
-			e.wrap(p+".when", g.When.Compile(env, true))
-		}
-		for v, typ := range g.Node {
-			if !identRE.MatchString(v) || !typeNameRE.MatchString(typ) {
-				e.add(p+".node", "want variable: TypeName, got %s: %s", v, typ)
-			}
-		}
-	}
-	for _, f := range a.BodyFields {
-		if !bodyFieldRE.MatchString(f) {
-			e.add(path+".body_fields", "bad field %q", f)
-		}
-	}
-	switch a.Builtin {
-	case "", BuiltinReviewDelivery, BuiltinPush, BuiltinCreateRef:
-	default:
-		e.add(path+".builtin", "unknown built-in %q", a.Builtin)
-	}
-	if len(a.RedirectHosts) > 0 && !a.IsRead() {
-		e.add(path+".redirect_hosts", "only read actions follow redirects")
-	}
-	switch {
-	case a.Token == "":
-	case a.Token != TokenPublic:
-		e.add(path+".token", "the only token an action may name is public, got %q", a.Token)
-	case !a.IsRead() || len(a.GraphQL) > 0:
-		e.add(path+".token", "only REST reads may use the public token")
-	default:
-		for i, r := range a.REST {
-			if !strings.HasPrefix(r.Path, "/repos/{repo}") {
-				e.add(fmt.Sprintf("%s.rest[%d].path", path, i), "a public read names its repo: /repos/{repo}...")
-			}
-		}
-	}
-}
-
-func (c *Config) validateScope(path, conn, name string, s *Scope, e *errs) {
-	if !scopeNameRE.MatchString(name) {
-		e.add(path, "scope names are lowercase words joined by -")
-	}
-	if s == nil || (s.Allow.IsZero() && s.Verify == nil) {
-		e.add(path, "needs allow or verify")
-		return
-	}
-	// Each fetch and let sees the engine's variables and the names before it.
-	vars := slices.Clone(policy.RequestVars)
-	declare := func(p, n string) {
-		if !identRE.MatchString(n) || policy.IsBuiltinVar(n) || slices.Contains(vars, n) {
-			e.add(p, "%q cannot be a variable name here", n)
-			return
-		}
-		vars = append(vars, n)
-	}
-	for i := range s.Fetch {
-		it := &s.Fetch[i]
-		p := path + ".fetch." + it.Name
-		c.validateFetch(p, conn, it.Name, &it.Value, vars, e)
-		declare(p, it.Name)
-	}
-	for i := range s.Let {
-		it := &s.Let[i]
-		p := path + ".let." + it.Name
-		e.wrap(p, it.Value.Compile(policy.MustEnv(vars...), false))
-		declare(p, it.Name)
-	}
-	env := policy.MustEnv(vars...)
-	if !s.Allow.IsZero() {
-		e.wrap(path+".allow", s.Allow.Compile(env, true))
-	}
-	if j := s.Judge; j != nil {
-		if s.Allow.IsZero() {
-			e.add(path+".judge", "a judge only narrows allow, which is missing")
-		}
-		if !strings.HasSuffix(j.Criteria, ".md") || strings.Contains(j.Criteria, "/") {
-			e.add(path+".judge.criteria", "want a criteria file name like consent-criteria.md")
-		}
-		if j.Input.IsZero() {
-			e.add(path+".judge.input", "required")
-		} else {
-			e.wrap(path+".judge.input", j.Input.Compile(env, false))
-		}
-		if !j.SkipIf.IsZero() {
-			e.wrap(path+".judge.skip_if", j.SkipIf.Compile(env, true))
-		}
-	}
-	for in, shape := range s.Inputs {
-		if !identRE.MatchString(in) {
-			e.add(path+".inputs", "bad input name %q", in)
-		}
-		if !InputShapes[shape] {
-			e.add(path+".inputs."+in, "shape must be sha, int, or login, got %q", shape)
-		}
-	}
-	if s.Target != "" && s.Target != TargetRepo {
-		e.add(path+".target", "must be repo, got %q", s.Target)
-	}
-	if v := s.Verify; v != nil {
-		if c.Images[v.Image] == "" {
-			e.add(path+".verify.image", "%q is not a key of images", v.Image)
-		}
-		if strings.TrimSpace(v.Script) == "" {
-			e.add(path+".verify.script", "required")
-		}
-	}
-}
-
-func (c *Config) validateFetch(path, conn, name string, f *Fetch, vars []string, e *errs) {
-	kinds := 0
-	for _, set := range []bool{f.GraphQL != "", f.REST != "", f.Audit != nil, f.Snapshot != ""} {
-		if set {
-			kinds++
-		}
-	}
-	if kinds != 1 {
-		e.add(path, "needs exactly one of graphql, rest, audit, or snapshot")
-		return
-	}
-	env := policy.MustEnv(vars...)
-	for v, x := range f.Vars {
-		e.wrap(path+".vars."+v, x.Compile(env, false))
-		f.Vars[v] = x
-	}
-	switch {
-	case f.GraphQL != "":
-		if f.Paginate.All {
-			e.add(path+".paginate", "a GraphQL fetch lists the connections to page through")
-		}
-	case f.REST != "":
-		method, rest, _ := strings.Cut(f.REST, " ")
-		if method != "GET" || !strings.HasPrefix(rest, "/") {
-			e.add(path+".rest", `want "GET /path", got %q`, f.REST)
-		}
-		for _, m := range placeholder.FindAllStringSubmatch(rest, -1) {
-			if _, err := env.Compile(m[1]); err != nil {
-				e.wrap(path+".rest", err)
-			}
-		}
-		if len(f.Paginate.Connections) > 0 {
-			e.add(path+".paginate", "a REST fetch paginates with true")
-		}
-		if len(f.Vars) > 0 {
-			e.add(path+".vars", "REST fetches take values in {placeholders}")
-		}
-	case f.Audit != nil:
-		a := f.Audit
-		if a.Agent.IsZero() {
-			e.add(path+".audit.agent", "required")
-		} else {
-			e.wrap(path+".audit.agent", a.Agent.Compile(env, false))
-		}
-		if c.Actions(conn)[a.Action] == nil {
-			e.add(path+".audit.action", "unknown action %q", a.Action)
-		}
-		if !a.Mentions.IsZero() {
-			e.wrap(path+".audit.mentions", a.Mentions.Compile(env, false))
-		}
-	case f.Snapshot != "":
-		if f.Snapshot != SnapshotCI && f.Snapshot != SnapshotSubject {
-			e.add(path+".snapshot", "must be ci or subject, got %q", f.Snapshot)
-		}
-	}
-	if f.IgnoreChecks != "" {
-		if f.Snapshot != SnapshotCI {
-			e.add(path+".ignore_checks", "only a ci snapshot ignores checks")
-		} else if _, err := c.StringList(conn, f.IgnoreChecks); err != nil {
-			e.wrap(path+".ignore_checks", err)
-		}
-	}
-	if (f.Paginate.All || len(f.Paginate.Connections) > 0) && (f.Audit != nil || f.Snapshot != "") {
-		e.add(path+".paginate", "only GraphQL and REST fetches paginate")
-	}
-	if r := f.RetryWhile; r != nil {
-		// The condition reads the fetch's own result.
-		e.wrap(path+".retry_while.expr", r.Expr.Compile(policy.MustEnv(append(slices.Clone(vars), name)...), true))
-		if r.Times < 1 || r.Times > 10 {
-			e.add(path+".retry_while.times", "must be 1 to 10")
-		}
-		if r.Every.D() <= 0 {
-			e.add(path+".retry_while.every", "must be positive")
 		}
 	}
 }

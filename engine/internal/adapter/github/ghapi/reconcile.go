@@ -82,7 +82,7 @@ func (p *API) alreadyPosted(ctx context.Context, c *call, action, body string) (
 				return false, err
 			}
 			before := e.Outcome
-			landed, err := p.settleByMarker(ctx, run, c.cfg.Owner, e)
+			landed, err := p.settleByMarker(ctx, run, c.cn.Owner, e)
 			if err == nil && e.Outcome != before {
 				err = c.log.Settle(ctx, e)
 			}
@@ -124,20 +124,19 @@ func (p *API) settleByMarker(ctx context.Context, run *core.Run, owner string, e
 // startup or the next identical post, as do posts made off the run's subject's
 // connection, which have no subject here to look on.
 func (p *API) Settle(ctx context.Context, unknown []*core.AuditEntry) error {
-	cfg := p.d.Config()
 	var errs []error
 	for _, e := range unknown {
-		a := cfg.Actions(p.d.Conn)[e.Action]
+		a := p.voc.Actions[e.Action]
 		switch {
 		case a != nil && a.Builtin != "":
 			e.Outcome, e.Reason = core.AuditFailed, "interrupted; the "+a.Builtin+" built-in reconciles its own work"
 		case e.Marker == "" || e.Method != "POST":
 			e.Outcome, e.Reason = core.AuditFailed, "interrupted; it is no post a marker can settle"
-		case e.Subject.Origin != p.d.Conn:
+		case e.Subject.Origin != p.cn.Name:
 		default:
 			run, err := p.d.Store.GetRun(ctx, e.RunID)
 			if err == nil {
-				_, err = p.settleByMarker(ctx, run, cfg.Owner, e)
+				_, err = p.settleByMarker(ctx, run, p.cn.Owner, e)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("run %d call %d: %w", e.RunID, e.Seq, err))

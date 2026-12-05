@@ -8,7 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 )
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -38,22 +38,17 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		p.refuse(ctx, w, c, deny("bad push request: want a JSON object with commit, branch, and create"))
 		return
 	}
-	builtin := config.BuiltinPush
+	builtin := ghconf.BuiltinPush
 	if pr.Create {
-		builtin = config.BuiltinCreateRef
+		builtin = ghconf.BuiltinCreateRef
 	}
-	var actions []string
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
-		if c.cfg.Actions(c.conn)[name].Builtin == builtin {
-			actions = append(actions, name)
-		}
-	}
-	if len(actions) != 1 {
-		p.refuse(ctx, w, c, deny("the vocabulary has %d actions for the %s built-in, not one", len(actions), builtin))
+	action, n := c.voc.Builtin(builtin)
+	if action == "" {
+		p.refuse(ctx, w, c, deny("the vocabulary has %d actions for the %s built-in, not one", n, builtin))
 		return
 	}
 	req := &Request{
-		Action: actions[0], Method: http.MethodPost, Path: core.PushPath,
+		Action: action, Method: http.MethodPost, Path: core.PushPath,
 		Repo: ghclient.RefOf(c.run.Subject).Repo, Number: ghclient.RefOf(c.run.Subject).Number,
 		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
 	}
@@ -70,7 +65,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if ref := p.authorize(ctx, c, req, c.cfg.Actions(c.conn)[req.Action]); ref != nil {
+	if ref := p.authorize(ctx, c, req, c.voc.Actions[req.Action]); ref != nil {
 		p.refuse(ctx, w, c, ref)
 		return
 	}

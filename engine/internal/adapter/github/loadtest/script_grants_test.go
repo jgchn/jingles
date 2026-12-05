@@ -93,7 +93,7 @@ func TestScriptAgentGrantsLoad(t *testing.T) {
 		t.Errorf("daily-digest: %v", err)
 	}
 	for _, a := range []string{"issue.timeline.read", "commits.read", "discussion.read", "search.read", "user.teams.read", "user.read", "actions.runs.read"} {
-		if !cfg.Actions("github")[a].IsRead() {
+		if !cfg.Actions("github")[a].Read {
 			t.Errorf("%s should be a read", a)
 		}
 	}
@@ -112,7 +112,7 @@ func eval(t *testing.T, cfg *config.Config, e *policy.Expr, vars map[string]any)
 
 func TestMeOnce(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	allow := &cfg.Scopes("github")["me-once"].Allow
+	allow := &vocab(t, cfg, "github").Scopes["me-once"].Allow
 	user := func(l string) map[string]any { return map[string]any{"login": l} }
 	vars := func(body map[string]any, prMut func(map[string]any), timeline []any) map[string]any {
 		pr := map[string]any{"state": "open", "user": user("alice"), "requested_reviewers": []any{user("bob")}}
@@ -163,12 +163,12 @@ func TestHeldAtHead(t *testing.T) {
 		}
 	}
 	auto := scriptGrants(t, "ci_approver: { mode: auto }\n")
-	allow := &auto.Scopes("github")["held-at-head"].Allow
+	allow := &vocab(t, auto, "github").Scopes["held-at-head"].Allow
 	if !eval(t, auto, allow, vars(nil, nil)) {
 		t.Error("a held run at the head should be allowed in auto mode")
 	}
 	suggest := scriptGrants(t, "")
-	if eval(t, suggest, &suggest.Scopes("github")["held-at-head"].Allow, vars(nil, nil)) {
+	if eval(t, suggest, &vocab(t, suggest, "github").Scopes["held-at-head"].Allow, vars(nil, nil)) {
 		t.Error("suggest mode approves nothing")
 	}
 	for name, v := range map[string]map[string]any{
@@ -187,7 +187,7 @@ func TestHeldAtHead(t *testing.T) {
 
 func TestDiscussionReadOnlyInWatchedRepos(t *testing.T) {
 	cfg := scriptGrants(t, "")
-	when := &cfg.Actions("github")["discussion.read"].GraphQL[0].When
+	when := &vocab(t, cfg, "github").Actions["discussion.read"].GraphQL[0].When
 	req := func(owner, name string) map[string]any {
 		return map[string]any{"request": map[string]any{"body": map[string]any{"owner": owner, "name": name}}}
 	}

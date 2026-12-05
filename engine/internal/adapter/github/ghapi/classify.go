@@ -12,7 +12,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 )
 
 var (
@@ -116,8 +116,8 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 	}
 	var cands []*Request
 	var elsewhere string // a repo that only an action of another run's repo matched
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
-		a := c.cfg.Actions(c.conn)[name]
+	for _, name := range sortedKeys(c.voc.Actions) {
+		a := c.voc.Actions[name]
 		for i := range a.REST {
 			rt := &a.REST[i]
 			if rt.Method != r.Method {
@@ -141,8 +141,8 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 			}
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
-			if a.Token == config.TokenPublic {
-				if watched(c.cfg.Repos(c.conn), req.Repo) {
+			if a.Token == ghconf.TokenPublic {
+				if watched(c.cn.Repos, req.Repo) {
 					continue
 				}
 			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, ghclient.RefOf(c.run.Subject).Repo) {
@@ -238,8 +238,8 @@ func (p *API) classifyGraphQL(ctx context.Context, c *call, r *http.Request) (*R
 		}
 	}
 	var cands []*Request
-	for _, name := range sortedKeys(c.cfg.Actions(c.conn)) {
-		a := c.cfg.Actions(c.conn)[name]
+	for _, name := range sortedKeys(c.voc.Actions) {
+		a := c.voc.Actions[name]
 		for i := range a.GraphQL {
 			rt := &a.GraphQL[i]
 			if (g.mutation && rt.Mutation != g.field.Name) || (!g.mutation && rt.Query != g.field.Name) {
@@ -396,7 +396,7 @@ func (c *call) vars(req *Request, subject map[string]any) map[string]any {
 		policy.VarRequest: req.cel(),
 		policy.VarSubject: subject,
 		policy.VarRun:     runCEL(c.run),
-		policy.VarMe:      c.cfg.Owner,
-		policy.VarConfig:  c.cfg.Values(c.conn),
+		policy.VarMe:      c.cn.Owner,
+		policy.VarConfig:  c.cn.Values,
 	}
 }

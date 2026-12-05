@@ -64,9 +64,9 @@ func init() {
 }
 
 // Actions is Info.Actions: two reads, nothing to configure.
-func Actions(map[string]map[string]any, []string) (map[string]adapter.ActionSpec, error) {
-	spec := adapter.ActionSpec{Read: true, Target: Target, Settings: map[string]any{}}
-	return map[string]adapter.ActionSpec{ActionRuns: spec, ActionAudit: spec}, nil
+func Actions(adapter.Definitions) (adapter.Vocabulary, error) {
+	spec := adapter.ActionSpec{Read: true, Target: Target}
+	return adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{ActionRuns: spec, ActionAudit: spec}}, nil
 }
 
 // Reader is the part of the store the API reads, and nothing that writes.

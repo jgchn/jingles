@@ -19,15 +19,14 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 )
 
 // checkScope runs a grant entry's scope: its fetches in order, its lets in order,
 // allow, then verify, then judge unless skip_if holds. Every error refuses, with
 // the reason saying which step failed.
 func (p *API) checkScope(ctx context.Context, c *call, req *Request, name string) error {
-	s := c.cfg.Scopes(c.conn)[name]
+	s := c.voc.Scopes[name]
 	if s == nil {
 		return fmt.Errorf("scope %s is not defined", name)
 	}
@@ -68,7 +67,7 @@ func (p *API) checkScope(ctx context.Context, c *call, req *Request, name string
 	return nil
 }
 
-func (p *API) judge(ctx context.Context, c *call, j *config.Judge, vars map[string]any) error {
+func (p *API) judge(ctx context.Context, c *call, j *ghconf.Judge, vars map[string]any) error {
 	if !j.SkipIf.IsZero() {
 		skip, err := j.SkipIf.Bool(ctx, vars)
 		if err != nil {
@@ -117,7 +116,7 @@ var shapes = map[string]*regexp.Regexp{
 
 // verify passes the scope's inputs to its script. An input's value is the scope
 // variable of that name (a fetch or let), else the request body's field.
-func (p *API) verify(ctx context.Context, c *call, s *config.Scope, vars map[string]any, req *Request) error {
+func (p *API) verify(ctx context.Context, c *call, s *ghconf.Scope, vars map[string]any, req *Request) error {
 	env := map[string]string{}
 	for _, name := range sortedKeys(s.Inputs) {
 		var v any
@@ -140,11 +139,11 @@ func (p *API) verify(ctx context.Context, c *call, s *config.Scope, vars map[str
 		}
 		env[strings.ToUpper(name)] = str
 	}
-	if p.d.Verifier == nil {
+	if p.d.Verifier == nil || p.d.Mirrors == nil {
 		return errors.New("no verifier is configured")
 	}
 	// The script reads the mirror of the run's own repo.
-	source := mirror.Dir(p.d.Config().Cluster.DataDir, ghclient.RefOf(c.run.Subject).Repo)
+	source := p.d.Mirrors.Dir(ghclient.RefOf(c.run.Subject).Repo)
 	ok, err := p.d.Verifier.Verify(ctx, adapter.VerifyRequest{Run: c.run, Source: source, Image: s.Verify.Image, Script: s.Verify.Script, Env: env})
 	if err != nil {
 		return fmt.Errorf("verify: %v", err)
@@ -157,7 +156,7 @@ func (p *API) verify(ctx context.Context, c *call, s *config.Scope, vars map[str
 
 // fetch runs one fetch, re-running it while retry_while holds. A GraphQL fetch
 // retries on its first page and pages through its connections once that settles.
-func (p *API) fetch(ctx context.Context, c *call, name string, f *config.Fetch, vars map[string]any) (any, error) {
+func (p *API) fetch(ctx context.Context, c *call, name string, f *ghconf.Fetch, vars map[string]any) (any, error) {
 	var data, gv map[string]any // GraphQL: the first page, and the query's variables
 	if f.GraphQL != "" {
 		var err error
@@ -202,7 +201,7 @@ func (p *API) fetch(ctx context.Context, c *call, name string, f *config.Fetch, 
 	}
 }
 
-func graphQLVars(ctx context.Context, f *config.Fetch, vars map[string]any) (map[string]any, error) {
+func graphQLVars(ctx context.Context, f *ghconf.Fetch, vars map[string]any) (map[string]any, error) {
 	gv := map[string]any{}
 	for _, k := range sortedKeys(f.Vars) {
 		x := f.Vars[k]
@@ -229,7 +228,7 @@ func unwrap(data map[string]any) any {
 }
 
 // fetchOnce runs a REST, audit, or snapshot fetch.
-func (p *API) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars map[string]any) (any, error) {
+func (p *API) fetchOnce(ctx context.Context, c *call, f *ghconf.Fetch, vars map[string]any) (any, error) {
 	switch {
 	case f.REST != "":
 		path, err := interpolate(ctx, strings.TrimPrefix(f.REST, "GET "), vars)
@@ -244,13 +243,13 @@ func (p *API) fetchOnce(ctx context.Context, c *call, f *config.Fetch, vars map[
 		return p.fetchAudit(ctx, c, f.Audit, vars)
 	case f.Snapshot != "" && !c.own:
 		return nil, fmt.Errorf("the run's subject is not on %s, so it has no %s snapshot here", c.conn, f.Snapshot)
-	case f.Snapshot == config.SnapshotSubject:
+	case f.Snapshot == ghconf.SnapshotSubject:
 		return c.subject, nil
-	case f.Snapshot == config.SnapshotCI:
+	case f.Snapshot == ghconf.SnapshotCI:
 		var ignore []string
 		if f.IgnoreChecks != "" {
 			var err error
-			if ignore, err = c.cfg.StringList(c.conn, f.IgnoreChecks); err != nil {
+			if ignore, err = policy.StringList(c.cn.Values, f.IgnoreChecks); err != nil {
 				return nil, err
 			}
 		}
@@ -450,7 +449,7 @@ func walk(v map[string]any, path []string) (map[string]any, error) {
 // fetchAudit reads the engine's audit log: the agent's successful calls of one
 // action on the run's subject, newest first, optionally only those mentioning one
 // of some logins. With latest it is the newest one, or null.
-func (p *API) fetchAudit(ctx context.Context, c *call, a *config.AuditFetch, vars map[string]any) (any, error) {
+func (p *API) fetchAudit(ctx context.Context, c *call, a *ghconf.AuditFetch, vars map[string]any) (any, error) {
 	v, err := a.Agent.Eval(ctx, vars)
 	if err != nil {
 		return nil, fmt.Errorf("agent: %v", err)

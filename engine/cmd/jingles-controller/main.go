@@ -165,8 +165,8 @@ func serve(ctx context.Context, o options) error {
 	// the same client as its Source.
 	apiDeps := ghapi.Deps{
 		Store: st, Judge: llm.Judge{Client: llmClient},
-		Verifier: &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
-		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+		Verifier:  &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
+		AgentSets: pinnedSet(sets), Clock: clock, Log: log,
 	}
 	// The push built-in answers the GitHub API's /<connection>/push. It is made
 	// here because it builds on ghapi's refusals; TODO: fold both into the adapter.

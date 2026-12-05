@@ -20,7 +20,10 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/yamlutil"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/llm"
@@ -72,6 +75,20 @@ func testConfig(t *testing.T) *config.Config {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// raw is y, one action or scope, as config.yaml carries it to the adapter.
+func raw(t *testing.T, y string) json.RawMessage {
+	t.Helper()
+	var n yaml.Node
+	if err := yaml.Unmarshal([]byte(y), &n); err != nil {
+		t.Fatal(err)
+	}
+	js, err := yamlutil.JSON(&n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return js
 }
 
 // merge merges mappings key by key; any other value replaces the one before.
@@ -277,10 +294,14 @@ type harness struct {
 	verify  *fakeVerifier
 	clock   *core.FakeClock
 	http    roundTrip
-	deps    Deps
-	pdeps   proxy.Deps
-	apis    map[string]*API // by connection
-	p       *proxy.Proxy
+	// deps are each connection's; the proxy opens a connection's API over its
+	// deps and h.cfg on every call, so a test may change either first.
+	deps map[string]Deps
+	// vocab, when set, changes each API's vocabulary after it opens, for what
+	// config.yaml would refuse at load.
+	vocab func(*ghconf.Vocabulary)
+	pdeps proxy.Deps
+	p     *proxy.Proxy
 }
 
 func newHarness(t *testing.T) *harness {
@@ -305,17 +326,16 @@ func newHarness(t *testing.T) *harness {
 		reviews: &fakeReviews{}, pusher: &fakePusher{}, judge: &fakeJudge{answer: true},
 		verify: &fakeVerifier{answer: true}, clock: core.NewFakeClock(t0),
 	}
-	h.deps = Deps{
-		Conn: "github", Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		Judge: h.judge, Verifier: h.verify,
-		Config: func() *config.Config { return h.cfg },
-		AgentSets: func(name string) (*agentfile.Set, error) {
-			if name != "jingles-agents-abc" {
-				return nil, fmt.Errorf("no ConfigMap %s", name)
-			}
-			return set, nil
-		},
-		Clock: h.clock,
+	agentSets := func(name string) (*agentfile.Set, error) {
+		if name != "jingles-agents-abc" {
+			return nil, fmt.Errorf("no ConfigMap %s", name)
+		}
+		return set, nil
+	}
+	h.deps = map[string]Deps{"github": {
+		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+		Judge: h.judge, Verifier: h.verify, Mirrors: &mirror.Mirrors{DataDir: h.cfg.Cluster.DataDir},
+		AgentSets: agentSets, Clock: h.clock,
 		HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			if h.http == nil {
 				return nil, errors.New("no network in tests")
@@ -323,15 +343,20 @@ func newHarness(t *testing.T) *harness {
 			return h.http(r)
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
-	}
-	h.apis = map[string]*API{"github": New(h.deps)}
+	}}
 	h.pdeps = proxy.Deps{
-		Store: st, Config: h.deps.Config, AgentSets: h.deps.AgentSets, Clock: h.clock,
+		Store: st, Config: func() *config.Config { return h.cfg }, AgentSets: agentSets, Clock: h.clock,
 		API: func(_ context.Context, conn string) (adapter.API, error) {
-			if a := h.apis[conn]; a != nil {
-				return a, nil
+			d, ok := h.deps[conn]
+			_, c, ok2 := h.cfg.AdapterConnection(conn)
+			if !ok || !ok2 {
+				return nil, fmt.Errorf("no connection %s", conn)
 			}
-			return nil, fmt.Errorf("no connection %s", conn)
+			api, err := New(c, d)
+			if err == nil && h.vocab != nil {
+				h.vocab(api.voc)
+			}
+			return api, err
 		},
 	}
 	h.p = proxy.New(h.pdeps)

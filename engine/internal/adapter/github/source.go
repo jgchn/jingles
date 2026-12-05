@@ -44,7 +44,7 @@ var (
 // NewSource is connection c's Source reading through client; clock nil means the
 // system clock.
 func NewSource(client Client, c adapter.Connection, clock core.Clock) (*Source, error) {
-	set, err := DecodeSettings(c.Settings)
+	set, err := SettingsOf(c)
 	if err != nil {
 		return nil, err
 	}

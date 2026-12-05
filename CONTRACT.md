@@ -21,7 +21,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
-| `internal/config` | `config.yaml`: settings, grants, the action vocabulary, and scopes, parsed and validated; secrets never live in it. |
+| `internal/config` | `config.yaml`: settings, connections, and grants, parsed and validated; each connection's actions and scopes are kept as written and checked by its adapter (`Info.Actions`), whose vocabulary grants are checked against. Secrets never live in it. |
 | `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; an agent set is one agents ConfigMap. |
 | `adapterkit/adapter` | The boundary between the core and an adapter: the four capability interfaces, the kind schema types, and the registry of compiled-in adapters. `internal/adapter` holds the controller's side, `Connections`. |
 | `adapterkit/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
@@ -29,6 +29,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/adapter/github/client` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
 | `internal/adapter/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |
 | `internal/proxy` | api-proxy's front half: finds the run for a token, routes `/<connection>/...` to that connection's adapter API with the agent's grant there, counts calls, and audits every call; at startup hands unknown outcomes to each adapter to settle. Also the state API for script agents. |
+| `internal/adapter/github/ghconf` | A GitHub connection's actions (REST and GraphQL routes, built-ins) and scopes (fetch, let, allow, judge, verify): parsed, checked, and compiled, for the adapter's `Info.Actions` at load and for its API when a connection opens. |
 | `internal/adapter/github/ghapi` | api-proxy's GitHub half: classifies every request into one action, binds it to the run's subject (or off the subject's connection, to the connection's repos with `target: repo`), runs its scope, marks it, and forwards it, hands it to a built-in, or refuses it; settles unknown outcomes. |
 | `internal/adapter/github/review` | Review delivery behind `pr.review` and `pr.approve`: posting modes, the one-pending-review rules, following drafts by id, feedback from my edits. |
 | `internal/adapter/github/push` | The push behind `pr.push` and `repo.branch.create`: bundle checks, trailer policy, fast-forward or create-ref with the write token. |

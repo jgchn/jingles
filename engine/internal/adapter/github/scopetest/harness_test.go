@@ -255,14 +255,18 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	cfg := func() *config.Config { return h.cfg }
 	agentSets := func(string) (*agentfile.Set, error) { return set, nil }
 	clock := core.NewFakeClock(t0)
-	api := ghapi.New(ghapi.Deps{
-		Conn: "github", Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
-		Config: cfg, AgentSets: agentSets, Clock: clock,
+	_, conn, _ := h.cfg.AdapterConnection("github")
+	api, err := ghapi.New(conn, ghapi.Deps{
+		Store: st, GitHub: h.gh, Snapshots: h.snaps, Reviews: h.reviews, Pusher: h.pusher,
+		AgentSets: agentSets, Clock: clock,
 		HTTP: &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("no network in tests")
 		})},
 		Sleep: func(context.Context, time.Duration) error { return nil },
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.p = proxy.New(proxy.Deps{
 		Store: st, Config: cfg, AgentSets: agentSets, Clock: clock,
 		API: func(_ context.Context, conn string) (adapter.API, error) {

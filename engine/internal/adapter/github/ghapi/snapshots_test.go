@@ -8,7 +8,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
-	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -31,7 +30,7 @@ func TestSnapshotsServeTheWatchsSnapshot(t *testing.T) {
 	}
 	defer st.Close()
 	live := &liveSnapshots{}
-	s := &StoredSnapshots{Store: st, GitHub: live, Config: func() *config.Config { return &config.Config{} }}
+	s := &StoredSnapshots{Store: st, GitHub: live}
 	key := func(n int) core.SubjectKey { return ghclient.Key("github", core.KindPR, "o/r", n) }
 	st.PutSubject(ctx, &ghclient.PR{Repo: "o/r", Number: 1, State: "open", HeadSHA: "stored"}, time.Now())
 	if snap, err := s.Subject(ctx, core.KindPR, key(1)); err != nil || snap.Version() != "stored" || live.reads != 0 {

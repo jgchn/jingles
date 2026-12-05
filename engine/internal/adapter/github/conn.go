@@ -82,7 +82,7 @@ func New(c adapter.Connection, api API, host Host) (*Conn, error) {
 
 // Open opens connection c with a client over its tokens.
 func Open(_ context.Context, c adapter.Connection, host Host) (*Conn, error) {
-	set, err := DecodeSettings(c.Settings)
+	set, err := SettingsOf(c)
 	if err != nil {
 		return nil, err
 	}

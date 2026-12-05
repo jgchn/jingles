@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -74,17 +75,35 @@ func checkSettings(raw map[string]any) (map[string]any, error) {
 	return map[string]any{}, nil
 }
 
-// checkActions is Info.Actions: slack.post is the only action, and its webhook:
-// names one or more of the connection's secret roles.
-func checkActions(actions map[string]map[string]any, secrets []string) (map[string]adapter.ActionSpec, error) {
-	out := map[string]adapter.ActionSpec{}
+// checkActions is Info.Actions: slack.post is the only action, its webhook:
+// names one or more of the connection's secret roles, and there are no scopes.
+func checkActions(d adapter.Definitions) (adapter.Vocabulary, error) {
+	hooks, err := actionWebhooks(d.Actions, d.Secrets)
+	v := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{}}
+	for name := range hooks {
+		v.Actions[name] = adapter.ActionSpec{Target: "webhook"}
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Scopes)) {
+		err = errors.Join(err, fmt.Errorf("scopes.%s: a slack connection has no scopes", name))
+	}
+	return v, err
+}
+
+// actionWebhooks is the webhooks each action may post to, by action.
+func actionWebhooks(actions map[string]json.RawMessage, secrets []string) (map[string][]string, error) {
+	out := map[string][]string{}
 	var errs []error
-	for name, set := range actions {
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
 		if name != ActionPost {
-			errs = append(errs, fmt.Errorf("%s: a slack connection's only action is %s", name, ActionPost))
+			errs = append(errs, fmt.Errorf("actions.%s: a slack connection's only action is %s", name, ActionPost))
 			continue
 		}
-		hooks, err := webhookNames(set["webhook"])
+		var set map[string]any
+		err := json.Unmarshal(actions[name], &set)
+		var hooks []string
+		if err == nil {
+			hooks, err = webhookNames(set["webhook"])
+		}
 		for k := range set {
 			if k != "webhook" {
 				err = errors.Join(err, fmt.Errorf("unknown field %s", k))
@@ -96,10 +115,10 @@ func checkActions(actions map[string]map[string]any, secrets []string) (map[stri
 			}
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			errs = append(errs, fmt.Errorf("actions.%s: %w", name, err))
 			continue
 		}
-		out[name] = adapter.ActionSpec{Target: "webhook", Settings: map[string]any{"webhooks": hooks}}
+		out[name] = hooks
 	}
 	return out, errors.Join(errs...)
 }
@@ -153,7 +172,7 @@ func open(c adapter.Connection, client *http.Client, prefix string) (*Conn, erro
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	conn := &Conn{name: c.Name, webhooks: map[string]string{}, allowed: map[string][]string{}, http: client}
+	conn := &Conn{name: c.Name, webhooks: map[string]string{}, http: client}
 	for role, v := range c.Secrets {
 		u := strings.TrimSpace(string(v))
 		if !strings.HasPrefix(u, prefix) {
@@ -161,15 +180,12 @@ func open(c adapter.Connection, client *http.Client, prefix string) (*Conn, erro
 		}
 		conn.webhooks[role] = u
 	}
-	for action, set := range c.Actions {
-		hooks, _ := set["webhooks"].([]string)
-		for _, h := range hooks {
-			if conn.webhooks[h] == "" {
-				return nil, fmt.Errorf("%s: webhook %s has no secret", action, h)
-			}
-		}
-		conn.allowed[action] = hooks
+	// Every webhook an action names must be one of the Secrets read above.
+	allowed, err := actionWebhooks(c.Actions, slices.Sorted(maps.Keys(c.Secrets)))
+	if err != nil {
+		return nil, err
 	}
+	conn.allowed = allowed
 	return conn, nil
 }
 

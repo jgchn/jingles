@@ -2,7 +2,8 @@
 // issues, its Workspace mounts a repo's mirror for a checkout, its Upkeep runs
 // review delivery, and it carries out its end actions, all through ghclient,
 // which it wraps for now. Its API, the GitHub half of api-proxy, is in ghapi,
-// whose Open opens a connection with it.
+// whose Open opens a connection with it; ghconf parses and checks its
+// connections' actions and scopes.
 package github
 
 import (
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 )
 
 // Name is the adapter's name.
@@ -25,6 +27,7 @@ func init() {
 		},
 		EndActions: endActions,
 		Settings:   CheckSettings,
+		Actions:    ghconf.Check,
 	})
 }
 

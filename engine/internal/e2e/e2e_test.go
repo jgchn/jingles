@@ -242,11 +242,15 @@ func newWorld(t *testing.T) *world {
 			if err != nil {
 				return nil, err
 			}
-			return ghapi.NewConn(conn, ghapi.Deps{
-				Conn: c.Name, Store: st, GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Store: st, GitHub: gh, Config: conf},
-				Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, Config: conf, AgentSets: agentSets,
+			set, err := ghadapter.SettingsOf(c)
+			if err != nil {
+				return nil, err
+			}
+			return ghapi.NewConn(conn, c, ghapi.Deps{
+				Store: st, GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Store: st, GitHub: gh, IncludeTeams: set.Review.IncludeTeamRequests},
+				Reviews: reviews, Pusher: pusher, Judge: fakeLLM{}, AgentSets: agentSets,
 				Clock: w.clock, Log: log,
-			}), nil
+			})
 		},
 	}
 	sink := &alert.Sink{Config: conf, Notifier: conns.Notifier, Log: log}
@@ -463,8 +467,7 @@ func (w *world) audit(n int, agent string) []string {
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		a := w.cfg.Actions("github")[e.Action]
-		read := (a != nil && a.IsRead()) || e.Action == proxy.ActionStateRead
+		read := w.cfg.Actions("github")[e.Action].Read || e.Action == proxy.ActionStateRead
 		if !read || e.Outcome == core.AuditRefused {
 			out = append(out, e.Action+"/"+string(e.Outcome))
 		}

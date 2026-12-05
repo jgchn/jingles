@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -22,29 +23,73 @@ const (
 )
 
 // Connection is everything one connection of an adapter is opened with: its own
-// settings, secrets, and each agent's grant slice for it, nothing global.
+// settings, secrets, definitions, and each agent's grant slice for it, and the
+// values CEL's config holds on its subjects, never the global config itself.
+// All of it but Secrets is plain data; Values holds CEL's types (durations as
+// time.Duration), which a wire form must keep.
 type Connection struct {
-	Name     string
+	Name  string
+	Owner string // config.yaml's owner: my login
+	// Repos are the connection's repos: (GitHub's); empty for an adapter without.
+	Repos []string
+	// Settings are the connection's settings: as Info.Settings returned them at
+	// load, with defaults filled in.
 	Settings map[string]any
-	Secrets  map[string][]byte // by role, such as write and read
-	Grants   map[string]Grant  // by agent
-	// Actions are the settings of each action the adapter declares itself
-	// (Info.Actions), as it returned them at load; nil for config-defined ones.
-	Actions map[string]map[string]any
+	// Values are CEL's config on the connection's subjects: config.yaml's
+	// settings, without connections and grants, with the connection's repos and
+	// settings at the top.
+	Values  map[string]any
+	Secrets map[string][]byte // by role, such as write and read
+	Grants  map[string]Grant  // by agent
+	// Actions and Scopes are the connection's actions: and scopes: as written,
+	// each as yamlutil.JSON gives it, which the adapter parses itself; Info.Actions
+	// checked them at load.
+	Actions map[string]json.RawMessage
+	Scopes  map[string]json.RawMessage
 }
 
-// ActionSpec is an action an adapter declares itself rather than config
-// defining it by REST or GraphQL routes, as Info.Actions returns it.
+// Definitions are what Info.Actions checks: a connection's actions: and scopes:
+// as Connection carries them, and what they may refer to.
+type Definitions struct {
+	Actions map[string]json.RawMessage
+	Scopes  map[string]json.RawMessage
+	Secrets []string       // the connection's secret roles
+	Values  map[string]any // as Connection.Values
+	Images  []string       // the keys of config.yaml's images:
+}
+
+// Vocabulary is a connection's actions and scopes as the core checks grants
+// against them, as Info.Actions returns it.
+type Vocabulary struct {
+	Actions map[string]ActionSpec
+	Scopes  map[string]ScopeSpec
+}
+
+// ActionSpec is one action of a connection's vocabulary.
 type ActionSpec struct {
 	Read bool // granted under read:; otherwise act:
 	// Target, when set, says what the action reaches by its own settings (a
 	// Slack post, its webhooks), so a grant off the subject's connection may
 	// name it without a scope.
 	Target string
-	// Settings are the action's settings with defaults filled in, as Open sees
-	// them in Connection.Actions.
-	Settings map[string]any
+	// Reach, when set, is how the run's prompt describes what a read reaches
+	// instead of the subject (GitHub's public reads: any public repo outside
+	// the watched ones).
+	Reach string
 }
+
+// ScopeSpec is one scope of a connection's vocabulary.
+type ScopeSpec struct {
+	// Target is what a write under the scope may reach off the subject's
+	// connection (TargetRepo); "" for nothing, so such a grant is refused at load.
+	Target string
+}
+
+// Grant entry targets, as Act.Target and ScopeSpec.Target carry them.
+const (
+	TargetSubject = "subject" // the default: only the run's subject
+	TargetRepo    = "repo"    // the subject's repo, or off its connection the connection's repos
+)
 
 // EndAction is an action an agent file's ends: do: may name, carried out by the
 // adapter on the run's subject. The grant must list Grant under act:.
@@ -69,11 +114,13 @@ type Info struct {
 	// It returns them with defaults filled in, as CEL's config and Open see
 	// them; an error fails the load. Nil means the adapter takes them as written.
 	Settings func(settings map[string]any) (map[string]any, error)
-	// Actions, when set, means the adapter declares its connections' actions
-	// itself: it gets each action's settings as written in actions: and the
-	// connection's secret roles, and returns every action's spec; an error fails
-	// the load. Nil means config's GitHub-shaped routes (rest, graphql, builtin).
-	Actions func(actions map[string]map[string]any, secrets []string) (map[string]ActionSpec, error)
+	// Actions, when set, means the adapter's connections have actions (and maybe
+	// scopes): it checks a connection's Definitions when config.yaml loads and
+	// returns its Vocabulary; an error fails the load. Each error of a joined
+	// error is one problem, its message led by its path under the connection
+	// (actions.pr.x.rest[0].path: ...). Nil means a connection of the adapter
+	// has neither.
+	Actions func(d Definitions) (Vocabulary, error)
 	// Open starts one connection. Its result implements the interface of each
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)

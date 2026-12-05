@@ -413,10 +413,12 @@ func TestReads(t *testing.T) {
 func TestReadsByNumberAndPublicReads(t *testing.T) {
 	h := newHarness(t)
 	g := h.cfg.Grant("tester", "github")
-	h.cfg.Actions("github")["public.read"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{
-		{Method: "GET", Path: "/repos/{repo}/issues/{number}"},
-		{Method: "GET", Path: "/repos/{repo}/pulls/{number}"},
-	}}
+	h.cfg.Connections["github"].Actions["public.read"] = raw(t, `
+token: public
+rest:
+  - { method: GET, path: "/repos/{repo}/issues/{number}" }
+  - { method: GET, path: "/repos/{repo}/pulls/{number}" }
+`)
 	g.Read = append(g.Read, config.GrantEntry{Action: "public.read", Max: 2})
 	token, run := h.newRun("tester")
 	other := "/github/repos/" + repo + "/pulls/7"
@@ -515,9 +517,7 @@ func TestPushOffTheSubjectsConnection(t *testing.T) {
 	b := *h.cfg.Connections["github"]
 	h.cfg.Connections["github-b"] = &b
 	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
-	d := h.deps
-	d.Conn = "github-b"
-	h.apis["github-b"] = New(d)
+	h.deps["github-b"] = h.deps["github"]
 	token, _ := h.newRun("pr-fixer")
 
 	res := h.do(token, "POST", "/github-b"+core.PushPath, core.PushRequest{Commit: head2})

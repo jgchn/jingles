@@ -195,7 +195,7 @@ func (e *Engine) wrote(ctx context.Context, cfg *config.Config, run *core.Run) (
 		return false, err
 	}
 	return slices.ContainsFunc(entries, func(en *core.AuditEntry) bool {
-		a := cfg.Actions(en.Subject.Origin)[en.Action]
-		return en.Outcome == core.AuditOK && a != nil && !a.IsRead()
+		a, ok := cfg.Actions(en.Subject.Origin)[en.Action]
+		return en.Outcome == core.AuditOK && ok && !a.Read
 	}), nil
 }

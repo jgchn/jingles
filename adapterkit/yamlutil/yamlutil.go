@@ -1,11 +1,14 @@
-// Package yamlutil holds the YAML pieces config.yaml and agent files share:
-// strict decoding below custom unmarshalers, ordered maps, and durations.
+// Package yamlutil holds the YAML pieces config.yaml, agent files, and adapters
+// share: strict decoding below custom unmarshalers, ordered maps, durations, and
+// the JSON form a block of config.yaml crosses the adapter boundary in.
 package yamlutil
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -147,3 +150,104 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 
 // D is the value as a time.Duration.
 func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// JSON is n as JSON text with its mappings' keys in their YAML order, so a block
+// of config.yaml an adapter parses itself (a connection's actions and scopes)
+// crosses the boundary as plain data and still reads in order, as Named does.
+// Decode decodes it.
+func JSON(n *yaml.Node) (json.RawMessage, error) {
+	var b bytes.Buffer
+	if err := writeJSON(&b, n); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+func writeJSON(b *bytes.Buffer, n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if len(n.Content) == 0 {
+			b.WriteString("null")
+			return nil
+		}
+		return writeJSON(b, n.Content[0])
+	case yaml.AliasNode:
+		return writeJSON(b, n.Alias)
+	case yaml.MappingNode:
+		b.WriteByte('{')
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Kind != yaml.ScalarNode {
+				return fmt.Errorf("line %d: keys must be strings", k.Line)
+			}
+			if seen[k.Value] {
+				return fmt.Errorf("line %d: %q is defined twice", k.Line, k.Value)
+			}
+			seen[k.Value] = true
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			_ = writeValue(b, k.Value)
+			b.WriteByte(':')
+			if err := writeJSON(b, v); err != nil {
+				return err
+			}
+		}
+		b.WriteByte('}')
+	case yaml.SequenceNode:
+		b.WriteByte('[')
+		for i, v := range n.Content {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := writeJSON(b, v); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+	case yaml.ScalarNode:
+		// Only YAML's numbers, booleans, and null keep their type; every other
+		// scalar (a timestamp, say) stays the string it was written as.
+		var v any = n.Value
+		switch n.ShortTag() {
+		case "!!int", "!!float", "!!bool", "!!null":
+			if err := n.Decode(&v); err != nil {
+				return fmt.Errorf("line %d: %w", n.Line, err)
+			}
+		}
+		if err := writeValue(b, v); err != nil {
+			return fmt.Errorf("line %d: %w", n.Line, err)
+		}
+	default:
+		return fmt.Errorf("line %d: unexpected YAML node", n.Line)
+	}
+	return nil
+}
+
+// writeValue writes v as JSON, leaving <, >, and & as they are, since the text
+// is read as YAML, never as HTML.
+func writeValue(b *bytes.Buffer, v any) error {
+	enc := json.NewEncoder(b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	b.Truncate(b.Len() - 1) // Encode's newline
+	return nil
+}
+
+// Decode decodes JSON's text into v as YAML (JSON is YAML), rejecting unknown
+// keys, so v's YAML types (Named, Duration, CEL expressions) read it. Its errors
+// leave out yaml.v3's line numbers, which count lines of the JSON, not of the
+// file it came from.
+func Decode(js json.RawMessage, v any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(js))
+	dec.KnownFields(true)
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return errors.New(anyLineRE.ReplaceAllString(unwrapTypeError(err).Error(), ""))
+	}
+	return nil
+}
+
+var anyLineRE = regexp.MustCompile(`line \d+: `)

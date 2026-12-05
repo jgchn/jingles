@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -89,7 +89,7 @@ func TestDiscussionReadIsBoundToWatchedRepos(t *testing.T) {
 		}
 	}
 	// Without its when:, the code still binds it to the watched repos.
-	h.cfg.Actions("github")["discussion.read"].GraphQL[0].When = policy.Expr{}
+	h.cfg.Connections["github"].Actions["discussion.read"] = raw(t, "graphql: [{ query: repository }]")
 	n := len(*sent)
 	if res := h.gql(token, discussion, vars("someone/private")); res.status != 403 || len(*sent) != n {
 		t.Errorf("an unwatched repo: %d %s", res.status, res.body)
@@ -158,8 +158,11 @@ func TestReadsWithoutARepo(t *testing.T) {
 		}
 	}
 
-	// A public search names one repo outside the watched ones.
-	h.cfg.Actions("github")["public.search"] = &config.Action{Token: config.TokenPublic, REST: []config.RESTRoute{{Method: "GET", Path: "/search/code"}}}
+	// A public search names one repo outside the watched ones. config.yaml refuses
+	// a public read whose path names no repo, so the code is the second check.
+	h.vocab = func(v *ghconf.Vocabulary) {
+		v.Actions["public.search"] = &ghconf.Action{Token: ghconf.TokenPublic, REST: []ghconf.RESTRoute{{Method: "GET", Path: "/search/code"}}}
+	}
 	g := h.cfg.Grant("reader", "github")
 	g.Read = append(g.Read, config.GrantEntry{Action: "public.search"})
 	pub := "repo:vllm-project/vllm sampler"

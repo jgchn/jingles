@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
@@ -46,11 +47,11 @@ type FileSettings struct {
 	Review  Review   `json:"review"`
 }
 
-// Settings are a GitHub connection's settings as adapter.Connection.Settings
-// carries them: FileSettings with what the controller adds.
+// Settings are a GitHub connection's settings as it is opened with them:
+// FileSettings with the owner and what the controller adds.
 type Settings struct {
 	FileSettings
-	Owner string `json:"owner"` // my login: whose PRs are mine
+	Owner string `json:"-"` // my login: whose PRs are mine
 	// APIURL is GitHub's API root; default api.github.com. Tests point it at a
 	// fake.
 	APIURL string `json:"api_url"`
@@ -107,18 +108,14 @@ func CheckSettings(m map[string]any) (map[string]any, error) {
 	return out, decode(f, &out, false)
 }
 
-// DecodeFileSettings reads the settings CheckSettings returned.
-func DecodeFileSettings(m map[string]any) (FileSettings, error) {
-	var f FileSettings
-	return f, decode(m, &f, false)
-}
-
-// DecodeSettings reads a connection's settings into Settings.
-func DecodeSettings(m map[string]any) (Settings, error) {
+// SettingsOf reads connection c's settings, as CheckSettings returned them, with
+// its owner and repos.
+func SettingsOf(c adapter.Connection) (Settings, error) {
 	var s Settings
-	if err := decode(m, &s, false); err != nil {
+	if err := decode(c.Settings, &s, false); err != nil {
 		return s, err
 	}
+	s.Owner, s.Repos = c.Owner, c.Repos
 	if s.Owner == "" {
 		return s, errors.New("github settings: owner is required")
 	}
