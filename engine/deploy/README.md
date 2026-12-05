@@ -9,7 +9,7 @@ Every value specific to one install, secrets included, goes in one file, `engine
 | `image/requirements-repos.txt` | Hash-pinned Python test deps of the reviewed repos, for the sandbox |
 | `jingles.env.example` | Every deploy value with its meaning; copy to `jingles.env` (gitignored) |
 | `settings.yaml` | The settings half of `config.yaml`, with nothing per install in it |
-| `configure/` | The renderer (`go run ./deploy/configure` from `engine/`); client-side only, never prints a secret, applies nothing |
+| `configure/` | The renderer (`make engine-deploy-config`), a Go module of its own that checks `config.yaml` and the agent files with every adapter; client-side only, never prints a secret, applies nothing |
 | `base/` | The manifests; the overlay adds the rest, so leave them alone unless the design changes |
 | `base/rbac.yaml` | Role `jingles-controller`: Jobs, pods and their logs, ConfigMaps (agents discovery and retention), Secrets (per-run tokens) |
 | `base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082 |

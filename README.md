@@ -28,9 +28,11 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, `/healthz` |
 | `engine/cmd/jingles-agent-run`, `jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run`, `jingles-llm-proxy` | What runs in a run pod: its entrypoint, the helpers an agent calls, and the LiteLLM sidecar |
 | `engine/internal/engine` | The generic watch and run loop: triggers, holds, runs, ends, pings |
-| `adapterkit/` | The Go module the engine and adapters share: the adapter interfaces and kind schemas, `core` types, the CEL environment, YAML helpers |
-| `engine/internal/proxy`, `engine/internal/adapter/github/ghapi`, `engine/internal/adapter/github/review`, `push` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
-| `engine/internal/adapter/github/client`, `store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
+| `adapterkit/` | The Go module the engine and adapters share: the adapter interfaces and kind schemas, `core` types, the CEL environment, YAML helpers, the RPC between them |
+| `adapters/` | The adapters, each its own Go module (`github`, `slack`, `schedule`, `jingles`) that runs in its own pod; the engine links none |
+| `engine/internal/proxy`, `adapters/github/ghapi`, `review`, `push` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
+| `adapters/github/client`, `engine/internal/store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
+| `engine/adaptertests/` | The tests that run the engine with the real adapters, each over the RPC (a Go module of its own) |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`), settings, verify Jobs, `transcript.sh <run-id>` |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |
 | `runtime/` | The adapter runtime: the supervisor that builds and runs a connection's adapter from its ConfigMap, and its image (`make runtime-image`) |
@@ -45,7 +47,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 Requires Go (the version in `engine/go.mod`) and Python 3.12 or newer.
 
 ```bash
-make go-test       # every Go module's tests; no network, cluster, or real credentials needed
+make go-test       # every Go module's tests, and the module boundaries; no network, cluster, or real credentials needed
 make go-vet
 make go-fmt-check
 make test-agents   # the script agents' tests, in a .venv with pytest (make venv)
@@ -54,6 +56,6 @@ make fmt           # auto-fix lint and formatting
 make test          # go-test and test-agents
 ```
 
-The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/internal/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/internal/adapter/github/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
+The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/adaptertests/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/adaptertests/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
 
 The controller only runs in-cluster; `make engine-deploy-config` renders the manifests to deploy it, and `make engine-image-check` builds the image and checks it as the cluster runs pods, as described in [engine/deploy/README.md](engine/deploy/README.md).
