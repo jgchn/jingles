@@ -497,16 +497,19 @@ func TestCancelDeletesTheJobAndSecret(t *testing.T) {
 	}
 }
 
-func TestCleanupRemovesTheSecretAndCache(t *testing.T) {
+func TestCleanupRemovesTheSecretCacheAndWorktree(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
 	makeMirror(t, dataDir)
-	if err := l.Launch(ctx, claudeSpec()); err != nil {
+	spec := claudeSpec()
+	if err := l.Launch(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(GoModCache(dataDir, 17), 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{GoModCache(dataDir, 17), filepath.Join(WorktreeDir(dataDir, spec.Run.Subject), ".git")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := l.Cleanup(ctx, 17); err != nil {
+	if err := l.Cleanup(ctx, spec.Run); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.CoreV1().Secrets(ns).Get(ctx, TokenSecretName(17), metav1.GetOptions{}); err == nil {
@@ -514,6 +517,9 @@ func TestCleanupRemovesTheSecretAndCache(t *testing.T) {
 	}
 	if _, err := os.Stat(RunCacheDir(dataDir, 17)); !os.IsNotExist(err) {
 		t.Error("cache left")
+	}
+	if _, err := os.Stat(WorktreeDir(dataDir, spec.Run.Subject)); !os.IsNotExist(err) {
+		t.Error("worktree left")
 	}
 }
 
@@ -534,12 +540,18 @@ func TestReconcileAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	busy, idle := core.SubjectKey{Repo: repo, Number: 1}, core.SubjectKey{Repo: repo, Number: 2}
+	for _, key := range []core.SubjectKey{busy, idle} {
+		if err := os.MkdirAll(WorktreeDir(dataDir, key), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	phases, err := l.AgentJobs(ctx)
 	if err != nil || len(phases) != 2 || phases[1] != core.JobPending || phases[3] != core.JobSucceeded {
 		t.Errorf("AgentJobs = %v, %v", phases, err)
 	}
-	if err := l.Reconcile(ctx, map[int64]bool{1: true}); err != nil {
+	if err := l.Reconcile(ctx, map[int64]core.SubjectKey{1: busy}); err != nil {
 		t.Fatal(err)
 	}
 	jobs, _ := client.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{})
@@ -557,6 +569,12 @@ func TestReconcileAfterRestart(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(RunCacheDir(dataDir, 1)))
 	if len(entries) != 1 || entries[0].Name() != "1" {
 		t.Errorf("caches left = %v", entries)
+	}
+	if _, err := os.Stat(WorktreeDir(dataDir, busy)); err != nil {
+		t.Error("the worktree of a subject with an active run was removed")
+	}
+	if _, err := os.Stat(WorktreeDir(dataDir, idle)); !os.IsNotExist(err) {
+		t.Error("a worktree with no run on its subject was left")
 	}
 }
 

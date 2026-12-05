@@ -482,7 +482,9 @@ func TestScenarios(t *testing.T) {
 				if got := h.summary(1); !slices.Contains(got, "fixer/next/queued/a") {
 					t.Errorf("runs = %q", got)
 				}
-				if !h.l.active[adopted.ID] || h.l.active[gone.ID] || h.sets.pruned != 1 {
+				_, isAdopted := h.l.active[adopted.ID]
+				_, isGone := h.l.active[gone.ID]
+				if !isAdopted || isGone || h.l.active[adopted.ID] != adopted.Subject || h.sets.pruned != 1 {
 					t.Errorf("reconcile active = %v, pruned %d", h.l.active, h.sets.pruned)
 				}
 			},

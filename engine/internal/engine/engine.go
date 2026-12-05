@@ -36,9 +36,9 @@ type GitHub interface {
 // Launcher starts and ends run pods; *k8s.Launcher is one.
 type Launcher interface {
 	core.Launcher
-	Cleanup(ctx context.Context, runID int64) error
+	Cleanup(ctx context.Context, run core.Run) error
 	AgentJobs(ctx context.Context) (map[int64]core.JobPhase, error)
-	Reconcile(ctx context.Context, active map[int64]bool) error
+	Reconcile(ctx context.Context, active map[int64]core.SubjectKey) error
 }
 
 // AgentSets are the agents ConfigMaps; *k8s.AgentSets is one.
@@ -195,12 +195,12 @@ func (e *Engine) Start(ctx context.Context) error {
 			e.finish(ctx, cfg, r, phase, "")
 		}
 	}
-	active := map[int64]bool{}
+	active := map[int64]core.SubjectKey{}
 	if runs, err = e.d.Store.ActiveRuns(ctx); err != nil {
 		return err
 	}
 	for _, r := range runs {
-		active[r.ID] = true
+		active[r.ID] = r.Subject
 	}
 	if err := e.d.Launcher.Reconcile(ctx, active); err != nil {
 		e.alert(ctx, "reconcile", "Cleaning up after a restart failed: "+err.Error(), nil)

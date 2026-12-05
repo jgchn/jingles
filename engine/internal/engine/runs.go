@@ -120,7 +120,7 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 		e.d.Log.Error("recording a finished run", "run", r.ID, "err", err)
 		return
 	}
-	if err := e.d.Launcher.Cleanup(ctx, r.ID); err != nil {
+	if err := e.d.Launcher.Cleanup(ctx, *r); err != nil {
 		e.d.Log.Warn("cleaning up a run", "run", r.ID, "err", err)
 	}
 	key := r.Subject

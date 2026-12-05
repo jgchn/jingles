@@ -500,7 +500,7 @@ type fakeLauncher struct {
 	canceled []int64
 	cleaned  []int64
 	failNext error
-	active   map[int64]bool // the Reconcile argument
+	active   map[int64]core.SubjectKey // the Reconcile argument
 }
 
 func newFakeLauncher() *fakeLauncher {
@@ -530,8 +530,8 @@ func (l *fakeLauncher) Cancel(_ context.Context, id int64) error {
 	return nil
 }
 
-func (l *fakeLauncher) Cleanup(_ context.Context, id int64) error {
-	l.cleaned = append(l.cleaned, id)
+func (l *fakeLauncher) Cleanup(_ context.Context, run core.Run) error {
+	l.cleaned = append(l.cleaned, run.ID)
 	return nil
 }
 
@@ -539,7 +539,7 @@ func (l *fakeLauncher) AgentJobs(context.Context) (map[int64]core.JobPhase, erro
 	return l.jobs, nil
 }
 
-func (l *fakeLauncher) Reconcile(_ context.Context, active map[int64]bool) error {
+func (l *fakeLauncher) Reconcile(_ context.Context, active map[int64]core.SubjectKey) error {
 	l.active = active
 	return nil
 }

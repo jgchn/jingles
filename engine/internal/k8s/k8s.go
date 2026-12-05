@@ -79,11 +79,22 @@ func GoModCache(dataDir string, runID int64) string {
 	return filepath.Join(RunCacheDir(dataDir, runID), "go")
 }
 
-// RemoveRunCache deletes a run's cache. Go writes its module cache read-only, so
-// directories are made writable first; a symlink is never chmodded, since that
-// would change its target.
+// RemoveRunCache deletes a run's cache.
 func RemoveRunCache(dataDir string, runID int64) error {
-	dir := RunCacheDir(dataDir, runID)
+	return removeTree(RunCacheDir(dataDir, runID))
+}
+
+// RemoveWorktree deletes a subject's checkout once no run is on it. Every run clones
+// a fresh one and a finished run's commits are in its bundle, so nothing is lost;
+// kept, one full clone per issue filled the PVC.
+func RemoveWorktree(dataDir string, key core.SubjectKey) error {
+	return removeTree(WorktreeDir(dataDir, key))
+}
+
+// removeTree is RemoveAll that gets through read-only directories: Go writes its
+// module cache read-only, so directories are made writable first. A symlink is
+// never chmodded, since that would change its target.
+func removeTree(dir string) error {
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		return nil
 	}

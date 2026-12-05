@@ -181,9 +181,11 @@ func (l *Launcher) Cancel(ctx context.Context, runID int64) error {
 }
 
 // Cleanup is for a run that ended: it deletes the token Secret at once, rather
-// than with the Job's TTL, and the run's dependency cache.
-func (l *Launcher) Cleanup(ctx context.Context, runID int64) error {
-	return errors.Join(l.deleteToken(ctx, runID), RemoveRunCache(l.Config().Cluster.DataDir, runID))
+// than with the Job's TTL, the run's dependency cache, and its subject's worktree
+// (one active run per subject, so no other run is using it).
+func (l *Launcher) Cleanup(ctx context.Context, run core.Run) error {
+	dataDir := l.Config().Cluster.DataDir
+	return errors.Join(l.deleteToken(ctx, run.ID), RemoveRunCache(dataDir, run.ID), RemoveWorktree(dataDir, run.Subject))
 }
 
 // AgentJobs lists every run Job by run id, for the engine to match against its
@@ -203,12 +205,12 @@ func (l *Launcher) AgentJobs(ctx context.Context) (map[int64]core.JobPhase, erro
 	return out, nil
 }
 
-// Reconcile runs at startup, after the engine has settled its runs: active says
-// which runs are still queued or running. It deletes every sandbox and deps Job
-// (nobody waits on them after a restart), and the token Secrets and caches of runs
-// that ended while the controller was down. Agent Jobs are left to AgentJobs and
-// their TTL.
-func (l *Launcher) Reconcile(ctx context.Context, active map[int64]bool) error {
+// Reconcile runs at startup, after the engine has settled its runs: active maps
+// each run still queued or running to its subject. It deletes every sandbox and
+// deps Job (nobody waits on them after a restart), the token Secrets and caches of
+// runs that ended while the controller was down, and every worktree with no run on
+// its subject. Agent Jobs are left to AgentJobs and their TTL.
+func (l *Launcher) Reconcile(ctx context.Context, active map[int64]core.SubjectKey) error {
 	var errs []error
 	for _, role := range []Role{RoleSandbox, RoleDeps} {
 		list, err := l.Client.BatchV1().Jobs(l.Namespace).List(ctx, metav1.ListOptions{LabelSelector: Selector(role, 0)})
@@ -224,7 +226,7 @@ func (l *Launcher) Reconcile(ctx context.Context, active map[int64]bool) error {
 	errs = append(errs, err)
 	if err == nil {
 		for _, s := range secrets.Items {
-			if id, err := strconv.ParseInt(s.Labels[LabelRunID], 10, 64); err == nil && !active[id] {
+			if id, err := strconv.ParseInt(s.Labels[LabelRunID], 10, 64); err == nil && !isActive(active, id) {
 				errs = append(errs, l.deleteToken(ctx, id))
 			}
 		}
@@ -235,8 +237,35 @@ func (l *Launcher) Reconcile(ctx context.Context, active map[int64]bool) error {
 		errs = append(errs, err)
 	}
 	for _, e := range entries {
-		if id, err := strconv.ParseInt(e.Name(), 10, 64); err == nil && !active[id] {
+		if id, err := strconv.ParseInt(e.Name(), 10, 64); err == nil && !isActive(active, id) {
 			errs = append(errs, RemoveRunCache(l.Config().Cluster.DataDir, id))
+		}
+	}
+	return errors.Join(append(errs, l.removeStaleWorktrees(active))...)
+}
+
+func isActive(active map[int64]core.SubjectKey, id int64) bool {
+	_, ok := active[id]
+	return ok
+}
+
+// removeStaleWorktrees deletes worktrees/<owner>/<repo>/<number> for every subject
+// no active run is on: those of runs that ended while the controller was down, and
+// any a crash left behind.
+func (l *Launcher) removeStaleWorktrees(active map[int64]core.SubjectKey) error {
+	dataDir := l.Config().Cluster.DataDir
+	busy := map[string]bool{}
+	for _, key := range active {
+		busy[WorktreeDir(dataDir, key)] = true
+	}
+	dirs, err := filepath.Glob(filepath.Join(dataDir, "worktrees", "*", "*", "*"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, dir := range dirs {
+		if _, err := strconv.Atoi(filepath.Base(dir)); err == nil && !busy[dir] {
+			errs = append(errs, removeTree(dir))
 		}
 	}
 	return errors.Join(errs...)

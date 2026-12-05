@@ -452,12 +452,12 @@ func (l *launcher) Phase(_ context.Context, id int64) (core.JobPhase, error) {
 	return core.JobMissing, nil
 }
 
-func (l *launcher) Cancel(context.Context, int64) error  { return nil }
-func (l *launcher) Cleanup(context.Context, int64) error { return nil }
+func (l *launcher) Cancel(context.Context, int64) error     { return nil }
+func (l *launcher) Cleanup(context.Context, core.Run) error { return nil }
 func (l *launcher) AgentJobs(context.Context) (map[int64]core.JobPhase, error) {
 	return map[int64]core.JobPhase{}, nil
 }
-func (l *launcher) Reconcile(context.Context, map[int64]bool) error { return nil }
+func (l *launcher) Reconcile(context.Context, map[int64]core.SubjectKey) error { return nil }
 
 // sets is the agents ConfigMap: config/agents as shipped.
 type sets struct{ w *world }
