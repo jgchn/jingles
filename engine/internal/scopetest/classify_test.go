@@ -57,7 +57,7 @@ func TestClassification(t *testing.T) {
 		{"approval", "pr", "POST", pr + "/reviews", map[string]any{"event": "APPROVE", "commit_id": head}, "pr.approve"},
 		{"approval without its commit", "pr", "POST", pr + "/reviews", map[string]any{"event": "APPROVE"}, ""},
 		{"request changes", "pr", "POST", pr + "/reviews", map[string]any{"event": "REQUEST_CHANGES", "body": "b"}, ""},
-		{"submit as approval", "pr", "POST", pr + "/reviews/5/events", map[string]any{"event": "APPROVE"}, "pr.approve"},
+		{"submit as approval", "pr", "POST", pr + "/reviews/5/events", map[string]any{"event": "APPROVE"}, ""},
 		{"submit as comment", "pr", "POST", pr + "/reviews/5/events", map[string]any{"event": "COMMENT"}, ""},
 		{"dismissal", "pr", "PUT", pr + "/reviews/5/dismissals", map[string]any{"message": "m"}, "pr.review.dismiss"},
 		{"react inline", "pr", "POST", r + "/pulls/comments/3/reactions", map[string]any{"content": "+1"}, "pr.reaction.add"},
@@ -120,7 +120,7 @@ func TestClassification(t *testing.T) {
 		{"a thread is not a PR", `query($id: ID!) { node(id: $id) { id } }`, map[string]any{"id": "T_1"}, ""},
 		{"resolve", `mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }`, map[string]any{"id": "T_1"}, "pr.thread.resolve"},
 		{"unresolve", `mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { id } } }`, map[string]any{"id": "T_1"}, ""},
-		{"submit approval", `mutation($id: ID!) { submitPullRequestReview(input: {pullRequestReviewId: $id, event: APPROVE}) { pullRequestReview { id } } }`, map[string]any{"id": "R_1"}, "pr.approve"},
+		{"submit approval", `mutation($id: ID!) { submitPullRequestReview(input: {pullRequestReviewId: $id, event: APPROVE}) { pullRequestReview { id } } }`, map[string]any{"id": "R_1"}, ""},
 		{"aliased", `mutation($id: ID!) { a: resolveReviewThread(input: {threadId: $id}) { thread { id } } }`, map[string]any{"id": "T_1"}, ""},
 		{"two fields", `mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } addReaction(input: {subjectId: $id, content: THUMBS_UP}) { subject { id } } }`, map[string]any{"id": "T_1"}, ""},
 	}

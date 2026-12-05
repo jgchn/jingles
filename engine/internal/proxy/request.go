@@ -119,7 +119,7 @@ func readObject(r *http.Request) (map[string]any, error) {
 	}
 	v, err := core.DecodeJSON(b)
 	if err != nil {
-		return nil, fmt.Errorf("body is not JSON: %w", err)
+		return nil, errors.New("body is not JSON")
 	}
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -133,11 +133,11 @@ func readObject(r *http.Request) (map[string]any, error) {
 func singleQuery(raw string) (url.Values, error) {
 	q, err := url.ParseQuery(raw)
 	if err != nil {
-		return nil, fmt.Errorf("bad query: %w", err)
+		return nil, errors.New("the query string does not parse")
 	}
-	for k, v := range q {
+	for _, v := range q {
 		if len(v) != 1 {
-			return nil, fmt.Errorf("query parameter %s is given %d times", k, len(v))
+			return nil, errors.New("a query parameter is given more than once")
 		}
 	}
 	return q, nil

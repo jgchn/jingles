@@ -21,17 +21,14 @@ const (
 func (p *Proxy) bind(ctx context.Context, c *call, req *Request, mode bindMode) *refusal {
 	subj := c.run.Subject
 	if req.Repo == "" {
-		if mode == bindRead {
-			return nil // a GraphQL read with no declared node ids; the read token reaches only watched repos
-		}
 		return deny("cannot tell which repo %s acts on; declare its node ids", req.Action)
 	}
 	if !strings.EqualFold(req.Repo, subj.Repo) {
-		return deny("%s is not this run's repo, %s", req.Repo, subj.Repo)
+		return deny("%s acts on a repo that is not this run's repo, %s", req.Action, subj.Repo)
 	}
-	for _, n := range req.Nodes {
-		if !strings.EqualFold(n.Subject.Repo, subj.Repo) {
-			return deny("node %s belongs to %s, not this run's repo, %s", n.ID, n.Subject.Repo, subj.Repo)
+	for _, v := range sortedKeys(req.Nodes) {
+		if n := req.Nodes[v]; !strings.EqualFold(n.Subject.Repo, subj.Repo) {
+			return deny("the node in %s belongs to %s, not this run's repo, %s", v, n.Subject.Repo, subj.Repo)
 		}
 	}
 	if mode == bindRepo {

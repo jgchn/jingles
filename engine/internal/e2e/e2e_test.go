@@ -322,7 +322,10 @@ func (w *world) expect(agent string, n int, p plan) {
 	for name, v := range p.files {
 		w.writePlanFile(agent, name, v)
 	}
-	w.writePlanFile(agent, fmt.Sprintf("%d.sh", n), "set -e\nP="+filepath.Join(w.plans, agent)+"\n"+p.sh)
+	// The files go into the run dir, where an agent writes them: jingles-gh reads
+	// files only there and in the worktree.
+	w.writePlanFile(agent, fmt.Sprintf("%d.sh", n), "set -e\nP=\"$JINGLES_RUN_DIR\"\n"+
+		"cp "+filepath.Join(w.plans, agent)+"/*.json \"$P\"/ 2>/dev/null || true\n"+p.sh)
 	w.writePlanFile(agent, fmt.Sprintf("%d.result", n), p.result)
 }
 

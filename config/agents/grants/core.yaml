@@ -182,13 +182,13 @@ actions:
       - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: '!has(request.body.event) || request.body.event == "COMMENT"' }
     body_fields: [body, "comments[].body"]
     builtin: review-delivery
+  # Only a new review, which GitHub binds to its commit_id. Submitting a pending
+  # review (POST .../reviews/{id}/events, submitPullRequestReview) takes no commit
+  # and could approve any pending review of mine, so it is no action.
   pr.approve:
     rest:
       - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
-      - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews/{id}/events", when: 'request.body.event == "APPROVE"' }
-    graphql:
-      - { mutation: submitPullRequestReview, when: 'request.body.event == "APPROVE"', node: { pullRequestReviewId: PullRequestReview } }
-    body_fields: [body]
+    body_fields: [body, "comments[].body"]
     builtin: review-delivery
   pr.review.dismiss:
     rest: [{ method: PUT, path: "/repos/{repo}/pulls/{number}/reviews/{id}/dismissals" }]

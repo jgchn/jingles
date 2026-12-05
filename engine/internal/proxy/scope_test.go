@@ -84,7 +84,7 @@ func TestScopeWhenGreen(t *testing.T) {
 			reviews: []any{map[string]any{"author": map[string]any{"login": "jgchn"}, "body": "LGTM\n\n" + marker("pr-reviewer", 2),
 				"commit": map[string]any{"oid": head}}},
 			status: 403, refuse: "when-green"},
-		{name: "another commit", commit: head2, ci: core.CISuccess, status: 403, refuse: "this run started at"},
+		{name: "another commit", commit: head2, ci: core.CISuccess, status: 403, refuse: "must be this run's head"},
 		{name: "the head moved", snapHead: head2, ci: core.CISuccess, status: 409, refuse: "head moved"},
 	}
 	for _, tt := range tests {

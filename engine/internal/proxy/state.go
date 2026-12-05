@@ -79,7 +79,7 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rec); err != nil {
-			p.refuse(ctx, w, c, deny("bad state record: %v", err))
+			p.refuse(ctx, w, c, deny("bad state record: want a JSON object of core.StateRecord's fields"))
 			return
 		}
 		keyed := rec.Key != ""
@@ -90,7 +90,7 @@ func (p *Proxy) serveState(ctx context.Context, w http.ResponseWriter, r *http.R
 		switch {
 		case ref != nil:
 		case !keyed && rec.Subject != c.run.Subject:
-			ref = deny("state is about this run's subject, %s, not %s", c.run.Subject, rec.Subject)
+			ref = deny("state is about this run's subject, %s, not another", c.run.Subject)
 		case rec.Value == nil:
 			ref = deny("a state record needs a value")
 		}

@@ -95,7 +95,7 @@ func TestDesignDocExamplesLoad(t *testing.T) {
 	}
 
 	approve := cfg.Actions["pr.approve"]
-	if len(approve.REST) != 2 || approve.REST[0].Require[0] != "commit_id" || approve.GraphQL[0].Node["pullRequestReviewId"] != "PullRequestReview" {
+	if len(approve.REST) != 1 || approve.REST[0].Require[0] != "commit_id" || len(approve.GraphQL) != 0 || len(approve.BodyFields) != 2 {
 		t.Errorf("pr.approve = %+v", approve)
 	}
 	if approve.IsRead() || !cfg.Actions["pr.read"].IsRead() || cfg.Actions["pr.push"].IsRead() {

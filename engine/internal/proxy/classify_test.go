@@ -75,7 +75,8 @@ func TestParseGraphQL(t *testing.T) {
 		{name: "top inline fragment", query: `query { ... on Query { viewer { login } } }`, err: "hide fields"},
 		{name: "subscription", query: `subscription { x }`, err: "not allowed"},
 		{name: "no input", query: `mutation { addReaction(subjectId: "1") { clientMutationId } }`, err: "input"},
-		{name: "variable in the result", query: `mutation($n: Int) { addReaction(input: {}) { subject { comments(first: $n) { totalCount } } } }`, err: "variables"},
+		{name: "a read of another root", query: `query { viewer { login } }`, err: "starts at node or repository"},
+		{name: "a read leaving its node", query: `query($id: ID!) { node(id: $id) { ... on PullRequest { repository { name } } } }`, err: "repository is not allowed"},
 		{name: "garbage", query: `mutation {`, err: "does not parse"},
 	}
 	for _, tt := range tests {
@@ -98,8 +99,14 @@ func TestParseGraphQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc := g.mutationDocument(); !strings.Contains(doc, "mutation ($input: AddReactionInput!)") || !strings.Contains(doc, "addReaction(input: $input)") {
+	if doc := g.mutationDocument(); !strings.Contains(doc, "mutation ($input: AddReactionInput!)") ||
+		!strings.Contains(doc, "addReaction(input: $input)") || !strings.Contains(doc, "reaction {") {
 		t.Errorf("rewritten mutation = %s", doc)
+	}
+	// Every fixed result parses; mutationDocument panics on one that does not.
+	for name := range mutationResults {
+		g.field.Name = name
+		_ = g.mutationDocument()
 	}
 }
 
@@ -126,7 +133,7 @@ func TestClassification(t *testing.T) {
 		{name: "REQUEST_CHANGES is no action", agent: "reviewer-lite", method: "POST", path: reviews,
 			body: map[string]any{"event": "REQUEST_CHANGES"}, refuse: "no action"},
 		{name: "submitting a pending review as an approval", agent: "reviewer-lite", method: "POST", path: reviews + "/7/events",
-			body: map[string]any{"event": "APPROVE"}, refuse: "pr.approve is not granted"},
+			body: map[string]any{"event": "APPROVE"}, refuse: "no action"},
 		{name: "close", agent: "tester", method: "PATCH", path: "/github/repos/" + repo + "/issues/42",
 			body: map[string]any{"state": "closed"}, action: "issue.close"},
 		{name: "state and title at once", agent: "tester", method: "PATCH", path: "/github/repos/" + repo + "/issues/42",
@@ -199,9 +206,9 @@ func TestGraphQLClassification(t *testing.T) {
 			node: nodeAnswer("IssueComment", "o/other", 42), refuse: "not this run's repo"},
 		{name: "reaction on a node type no route takes", agent: "tester", query: react,
 			node: nodeAnswer("PullRequestReview", repo, 42), refuse: "no action"},
-		{name: "submit as approval needs pr.approve", agent: "reviewer-lite",
+		{name: "submit as approval is no action", agent: "reviewer-lite",
 			query: `mutation { submitPullRequestReview(input: {pullRequestReviewId: "PRR_1", event: APPROVE}) { clientMutationId } }`,
-			node:  nodeAnswer("PullRequestReview", repo, 42), refuse: "pr.approve is not granted"},
+			node:  nodeAnswer("PullRequestReview", repo, 42), refuse: "no action"},
 		{name: "submit as a comment is no action", agent: "reviewer-lite",
 			query: `mutation { submitPullRequestReview(input: {pullRequestReviewId: "PRR_1", event: COMMENT}) { clientMutationId } }`,
 			node:  nodeAnswer("PullRequestReview", repo, 42), refuse: "no action"},

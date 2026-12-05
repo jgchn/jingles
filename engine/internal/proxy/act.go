@@ -58,8 +58,10 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 	if e == nil {
 		return deny("%s is not granted to %s", req.Action, c.run.Agent)
 	}
+	// Posting modes are per PR (my_prs, others_prs): Python enqueued the issue
+	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.cfg.PostingMode(author) == config.ModeManual &&
+	if c.run.Kind == core.KindPR && c.cfg.PostingMode(author) == config.ModeManual &&
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
@@ -77,7 +79,7 @@ func (p *Proxy) authorize(ctx context.Context, c *call, req *Request, a *config.
 		case commit == "":
 			return deny("an approval must name its commit_id")
 		case commit != c.run.HeadSHA:
-			return deny("approval of %s, but this run started at %s", commit, c.run.HeadSHA)
+			return deny("an approval's commit_id must be this run's head, %s", c.run.HeadSHA)
 		case c.snap.Head() != c.run.HeadSHA:
 			return notNow("the head moved to %s since this run started at %s", c.snap.Head(), c.run.HeadSHA)
 		}
@@ -178,7 +180,7 @@ func (p *Proxy) act(ctx context.Context, w http.ResponseWriter, c *call, req *Re
 			body, _ = json.Marshal(req.Body)
 		}
 		resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{
-			Token: core.TokenWrite, Method: req.Method, Path: withQuery(req), Body: body,
+			Token: core.TokenWrite, Method: req.Method, Path: req.Path, Body: body, // classification refused a query
 		})
 	}
 	p.settle(ctx, w, c, resp, err, posts, req.GraphQL)
@@ -231,7 +233,7 @@ func (p *Proxy) settle(ctx context.Context, w http.ResponseWriter, c *call, resp
 		c.entry.ResponseID, c.entry.ResponseURL = created(resp.Body)
 	}
 	if c.entry.Outcome == core.AuditUnknown && posts && c.entry.Marker != "" {
-		found, ferr := p.findMarker(ctx, c.run, c.entry.Marker)
+		found, ferr := p.findMarker(ctx, c.run, c.cfg.Owner, c.entry.Marker)
 		switch {
 		case ferr != nil:
 			c.entry.Reason += "; cannot look for its marker yet: " + ferr.Error()
@@ -303,8 +305,9 @@ func (p *Proxy) deliver(ctx context.Context, w http.ResponseWriter, c *call, req
 
 // read forwards a read with the read token, or a public read with the public one.
 // A read is bound to the run's subject unless its grant entry has target: repo; a
-// public read, which classification kept outside the watched repos, is bound to
-// nothing. A read entry's max counts as an act: entry's does.
+// public read to a repo outside the watched ones; a GraphQL repository read to a
+// watched repo. Only a REST read whose entry has target: repo may name no repo
+// (/user/teams, say). A read entry's max counts as an act: entry's does.
 func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *Request, a *config.Action, g *gqlOp) {
 	e := c.grant.ReadEntry(req.Action)
 	if e == nil {
@@ -312,19 +315,29 @@ func (p *Proxy) read(ctx context.Context, w http.ResponseWriter, c *call, req *R
 		return
 	}
 	token := core.TokenRead
+	var ref *refusal
 	switch {
+	case req.Repo == "":
+		if req.GraphQL || e.Target != config.TargetRepo {
+			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
+		}
 	case a.Token == config.TokenPublic:
 		token = core.TokenPublic
+		if watched(c.cfg, req.Repo) {
+			ref = deny("%s reads only repos outside the watched ones", req.Action)
+		}
+	case req.GraphQL && req.Field == "repository":
+		if !watched(c.cfg, req.Repo) {
+			ref = deny("%s reads only the watched repos", req.Action)
+		}
 	case e.Target == config.TargetRepo:
-		if ref := p.bind(ctx, c, req, bindRepo); ref != nil {
-			p.refuse(ctx, w, c, ref)
-			return
-		}
+		ref = p.bind(ctx, c, req, bindRepo)
 	default:
-		if ref := p.bind(ctx, c, req, bindRead); ref != nil {
-			p.refuse(ctx, w, c, ref)
-			return
-		}
+		ref = p.bind(ctx, c, req, bindRead)
+	}
+	if ref != nil {
+		p.refuse(ctx, w, c, ref)
+		return
 	}
 	if e.Max > 0 {
 		unlock := p.lockRun(c.run.ID)

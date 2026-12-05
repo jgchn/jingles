@@ -178,6 +178,20 @@ func TestManualMode(t *testing.T) {
 	}
 }
 
+// Posting modes are about PRs, as in Python, where the issue agents act in
+// every mode.
+func TestManualModeIsForPRs(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Posting.MyPRs, h.cfg.Posting.OthersPRs = config.ModeManual, config.ModeManual
+	h.issue(7, "frank")
+	path := "/repos/" + repo + "/issues/7/comments"
+	h.gh.on("POST "+path, 201, map[string]any{"id": 1})
+	token, _ := h.newRun("tester")
+	if res := h.do(token, "POST", "/github"+path, map[string]any{"body": "hi"}); res.status != 201 {
+		t.Errorf("an issue comment in manual mode: %d %s", res.status, res.body)
+	}
+}
+
 func TestCountsSurviveARestart(t *testing.T) {
 	h := newHarness(t)
 	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})
@@ -278,7 +292,7 @@ func TestUnknownOutcome(t *testing.T) {
 			token, run := h.newRun("tester")
 			mk := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 			if tt.listed {
-				h.gh.on(list, 200, []any{map[string]any{"id": 9, "html_url": "https://github.com/c/9", "body": "Done.\n\n" + mk.String()}})
+				h.gh.on(list, 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "html_url": "https://github.com/c/9", "body": "Done.\n\n" + mk.String()}})
 			} else {
 				h.gh.on(list, 200, empty)
 			}
@@ -318,7 +332,7 @@ func TestReconcile(t *testing.T) {
 	_, run := h.newRun("tester")
 	landed := policy.Marker{Agent: "tester", Run: run.ID, Call: 1, SHA: head}
 	lost := policy.Marker{Agent: "tester", Run: run.ID, Call: 2, SHA: head}
-	h.gh.on("GET "+issueComments+"?per_page=100", 200, []any{map[string]any{"id": 9, "body": "Done.\n\n" + landed.String()}})
+	h.gh.on("GET "+issueComments+"?per_page=100", 200, []any{map[string]any{"id": 9, "user": map[string]any{"login": "jgchn"}, "body": "Done.\n\n" + landed.String()}})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/comments?per_page=100", 200, []any{})
 	h.gh.on("GET /repos/"+repo+"/pulls/42/reviews?per_page=100", 200, []any{})
 	seed := []core.AuditEntry{

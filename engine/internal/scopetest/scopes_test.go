@@ -3,11 +3,14 @@ package scopetest
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/engine/internal/policy"
 )
 
 const (
@@ -167,6 +170,49 @@ func TestScopeWhenGreen(t *testing.T) {
 	wantRefused(t, "a second review", h.do(token, "POST", prPath+"/reviews", map[string]any{"body": "Again."}), "may succeed 1 times")
 }
 
+// An approval goes up only as a new review with its commit_id: submitting a
+// pending review would approve whichever of mine it names, at no bound commit.
+func TestApprovalsAreNewReviews(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.node("R_1", "PullRequestReview", prNum)
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	// A commit_id the call sends is no binding: GitHub's submit takes none.
+	wantRefused(t, "submitting a pending review", h.do(token, "POST", prPath+"/reviews/5/events",
+		map[string]any{"event": "APPROVE", "commit_id": head}), "no action")
+	wantRefused(t, "submitting one by GraphQL", h.gql(token,
+		`mutation($id: ID!, $c: GitObjectID!) { submitPullRequestReview(input: {pullRequestReviewId: $id, event: APPROVE, commitOID: $c}) { clientMutationId } }`,
+		map[string]any{"id": "R_1", "c": head}), "no action")
+	if len(h.reviews.got) != 0 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+}
+
+// An approval's inline comments are stripped and marked as its body is.
+func TestApprovalCommentsAreMarked(t *testing.T) {
+	h := newHarness(t)
+	h.pr("alice")
+	h.gh.onGraphQL("headRefOid mergeable", map[string]any{"node": map[string]any{
+		"headRefOid": head, "mergeable": "MERGEABLE", "author": map[string]any{"login": "alice"},
+		"reviewThreads": page(), "reviews": page()}})
+	token, _ := h.run("pr-reviewer")
+	forged := "Nice.\n\n<!-- pr-reviewer run=1 call=9 sha=" + head + " -->"
+	wantOK(t, "an approval with a comment", h.do(token, "POST", prPath+"/reviews", map[string]any{
+		"event": "APPROVE", "commit_id": head, "body": "Ready.",
+		"comments": []any{map[string]any{"path": "a.go", "line": 1, "body": forged}}}))
+	if len(h.reviews.got) != 1 {
+		t.Fatalf("review delivery got %d reviews", len(h.reviews.got))
+	}
+	d := h.reviews.got[0]
+	c := d.Request.Body["comments"].([]any)[0].(map[string]any)["body"].(string)
+	if m, ok := policy.TrailingMarker(c); !ok || m != d.Marker || strings.Count(c, "<!--") != 1 {
+		t.Errorf("delivered comment %q, marker %s", c, d.Marker)
+	}
+}
+
 func TestScopeOwnApproval(t *testing.T) {
 	review := func(state, login, body, commit string) map[string]any {
 		return map[string]any{"id": 5, "state": state, "user": usr(login), "body": body, "commit_id": commit}
@@ -240,6 +286,42 @@ func TestScopeOnce(t *testing.T) {
 				wantRefused(t, tc.name, res, tc.refused)
 			}
 		})
+	}
+}
+
+// The script agents' reads, as assigner.py and ci_approver.py make them: the
+// discussion query on a watched repo, a search with repo:, and the repo-less user
+// reads, which need target: repo in their grant entries.
+func TestScriptAgentsReads(t *testing.T) {
+	const discussion = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename
+    ... on Issue { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } }
+    ... on PullRequest { author { login } assignees(first: 100) { nodes { login } } participants(first: 100) { nodes { login } } } } } }`
+	h := newHarness(t)
+	h.pr("alice").RequestedEver = false
+	h.gh.onGraphQL("issueOrPullRequest", map[string]any{"repository": map[string]any{"issueOrPullRequest": map[string]any{"__typename": "Issue"}}})
+	h.gh.on("GET /search/issues", map[string]any{"items": []any{}})
+	h.gh.on("GET /user/teams", []any{})
+	h.gh.on("GET /users/alice", map[string]any{"login": "alice"})
+	token, _ := h.run("pr-assigner")
+	owner, name, _ := strings.Cut(repo, "/")
+	wantOK(t, "the discussion query", h.gql(token, discussion, map[string]any{"owner": owner, "name": name, "number": 7}))
+	wantOK(t, "the reviewed-by search", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("repo:"+repo+" is:pr reviewed-by:"+owner)+"&per_page=100", nil))
+	wantRefused(t, "a search of every repo", h.do(token, "GET", "/search/issues?q="+url.QueryEscape("is:pr reviewed-by:"+owner), nil), "repo:")
+
+	for _, tc := range []struct{ agent, action, path string }{
+		{"pr-assigner", "user.teams.read", "/user/teams"},
+		{"pr-ci-approver", "user.read", "/users/alice"},
+	} {
+		h.snaps.snap.(*core.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
+		token, _ := h.run(tc.agent)
+		if e := h.cfg.Agents[tc.agent].ReadEntry(tc.action); e.Target != config.TargetRepo {
+			// Until assigner-ci-approver.yaml gives the entry target: repo, the
+			// read is refused, as a read naming no repo must be.
+			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
+			e.Target = config.TargetRepo
+		}
+		wantOK(t, tc.path, h.do(token, "GET", tc.path, nil))
 	}
 }
 
@@ -627,17 +709,25 @@ func TestScopeHandOff(t *testing.T) {
 	wantRefused(t, "alice's PR", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}), "outside pr-handoff's grant")
 }
 
-// In manual mode only a review goes up: every scoped write is refused first.
+// In manual mode only a review goes up on a PR: every other write is refused
+// first. Posting modes are about PRs, so the issue agents still act.
 func TestManualModeRefusesActs(t *testing.T) {
-	h := newHarness(t, func(s string) string {
-		return strings.Replace(s, "others_prs: auto", "others_prs: manual", 1)
-	})
-	h.issue("frank")
-	token, _ := h.run("issue-reviewer")
-	wantRefused(t, "a comment in manual mode", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "manual posting mode")
+	manual := func(s string) string {
+		return strings.Replace(s, "{ my_prs: auto, others_prs: auto }", "{ my_prs: manual, others_prs: manual }", 1)
+	}
+	h := newHarness(t, manual)
+	h.pr(owner)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "a PR comment in manual mode", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "manual posting mode")
 	if n := h.gh.writes(); n != 0 {
 		t.Errorf("%d writes reached GitHub", n)
 	}
+
+	h = newHarness(t, manual)
+	h.issue("frank")
+	h.gh.on("POST "+isPath+"/comments", map[string]any{"id": 1})
+	token, _ = h.run("issue-reviewer")
+	wantOK(t, "an issue comment in manual mode", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}))
 }
 
 func or(s, def string) string {
