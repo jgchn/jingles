@@ -1,0 +1,322 @@
+# Parity: today's Python tests against the Go rewrite
+
+Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
+
+569 tests in 34 files; 200 mapped so far: 146 covered, 54 dropped on purpose, 0 open.
+
+Still to map: `test_assigner.py`, `test_ci_approver.py`, `test_controller.py`, `test_core_fix_payload.py`, `test_core_github.py`, `test_core_poller.py`, `test_core_statemachine.py`, `test_deploy_configure.py`, `test_deploy_transcript.py`, `test_e2e.py`, `test_fixing.py`, `test_handoff.py`, `test_image.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+
+Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
+
+
+## test_build_pages.py
+
+29 tests: 29 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_fetch_pages_until_older_than_the_window` | covered | `tests/test_build_pages.py::test_fetch_pages_until_older_than_the_window` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_token_is_sent_and_rate_limits_are_waited_out` | covered | `tests/test_build_pages.py::test_token_is_sent_and_rate_limits_are_waited_out` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_graphql_errors_fail_the_build` | covered | `tests/test_build_pages.py::test_graphql_errors_fail_the_build` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_start_is_ready_for_review_for_a_draft_start` | covered | `tests/test_build_pages.py::test_start_is_ready_for_review_for_a_draft_start` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_first_review_skips_bots_and_the_author` | covered | `tests/test_build_pages.py::test_first_review_skips_bots_and_the_author` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_my_first_review_counts_from_a_team_request` | covered | `tests/test_build_pages.py::test_my_first_review_counts_from_a_team_request` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_my_prs_time_to_merge` | covered | `tests/test_build_pages.py::test_my_prs_time_to_merge` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_window_boundaries` | covered | `tests/test_build_pages.py::test_window_boundaries` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_verdict_is_from_my_latest_marked_review` | covered | `tests/test_build_pages.py::test_verdict_is_from_my_latest_marked_review` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_without_a_verdict_the_detail_says_why` | covered | `tests/test_build_pages.py::test_without_a_verdict_the_detail_says_why` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_a_team_review_request_is_my_move` | covered | `tests/test_build_pages.py::test_a_team_review_request_is_my_move` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_my_pr_with_a_continue_verdict_is_my_move` | covered | `tests/test_build_pages.py::test_my_pr_with_a_continue_verdict_is_my_move` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_my_changes_needed_verdict_on_their_pr_is_their_move` | covered | `tests/test_build_pages.py::test_my_changes_needed_verdict_on_their_pr_is_their_move` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_running_ci_without_a_verdict_is_waiting_on_ci` | covered | `tests/test_build_pages.py::test_running_ci_without_a_verdict_is_waiting_on_ci` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_a_ready_to_merge_verdict_is_ready_to_merge` | covered | `tests/test_build_pages.py::test_a_ready_to_merge_verdict_is_ready_to_merge` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_prs_waiting_on_reviewers_are_their_move` | covered | `tests/test_build_pages.py::test_prs_waiting_on_reviewers_are_their_move` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_wait_clock_durations` | covered | `tests/test_build_pages.py::test_wait_clock_durations` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_only_my_move_colors_the_clock` | covered | `tests/test_build_pages.py::test_only_my_move_colors_the_clock` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_daily_medians_and_share_within_target` | covered | `tests/test_build_pages.py::test_daily_medians_and_share_within_target` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_sparkline_skips_empty_days` | covered | `tests/test_build_pages.py::test_sparkline_skips_empty_days` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_durations` | covered | `tests/test_build_pages.py::test_durations` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_page_shows_public_data_escaped_and_theme_toggle` | covered | `tests/test_build_pages.py::test_page_shows_public_data_escaped_and_theme_toggle` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_page_carries_what_the_live_layer_needs` | covered | `tests/test_build_pages.py::test_page_carries_what_the_live_layer_needs` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_every_link_opens_in_a_new_tab` | covered | `tests/test_build_pages.py::test_every_link_opens_in_a_new_tab` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_the_target_is_configurable` | covered | `tests/test_build_pages.py::test_the_target_is_configurable` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_live_tests_mirror_the_embedded_patterns` | covered | `tests/test_build_pages.py::test_live_tests_mirror_the_embedded_patterns` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_main_writes_index` | covered | `tests/test_build_pages.py::test_main_writes_index` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_pages_workflow_is_pinned_and_scoped` | covered | `tests/test_build_pages.py::test_pages_workflow_is_pinned_and_scoped` (the Jingles Board is unchanged, and this test stays in make test) |
+| `test_pages_ticker_keeps_one_self_renewing_rebuild_loop` | covered | `tests/test_build_pages.py::test_pages_ticker_keeps_one_self_renewing_rebuild_loop` (the Jingles Board is unchanged, and this test stays in make test) |
+
+## test_chime_digest.py
+
+15 tests: 0 covered, 15 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_held_reviews_say_what_they_wait_for` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_sections_and_block_kit` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_empty_sections_omitted` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_status_line_counts_runs_spend_and_pause` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_snoozed_and_closed_prs_left_out` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_llm_failure_falls_back_to_titles_once` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_window_defaults_to_24h_then_follows_scheduled_digest` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_on_demand_digest_does_not_shrink_next_window` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_failed_send_keeps_window` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_long_sections_split_under_slack_limit` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_plain_digest_has_same_sections_without_block_kit` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_plain_sender_gets_plain_digest` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_plain_empty_digest` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_lists_what_jingles_did_on_issues` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_a_backfill_day_of_issue_actions_is_counted_past_the_cap` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+
+## test_chime_llm.py
+
+6 tests: 3 covered, 3 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_complete_sends_anthropic_messages_request` | covered | `engine/internal/llm/llm_test.go:TestGate` (the gate's and judge's Messages request) |
+| `test_complete_raises_llm_error` | covered | `engine/internal/llm/llm_test.go:TestErrors` |
+| `test_complete_wraps_transport_errors` | covered | `engine/internal/llm/llm_test.go:TestErrors` |
+| `test_pr_summary_cached_per_head_sha` | dropped | digest summaries go with Chime (Decisions: alerts and Slack) |
+| `test_issue_summary_key_tracks_edits` | dropped | digest summaries go with Chime (Decisions: alerts and Slack) |
+| `test_failed_summary_is_not_cached` | dropped | digest summaries go with Chime (Decisions: alerts and Slack) |
+
+## test_chime_pings.py
+
+4 tests: 4 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_quiet_hours_wrap_midnight` | covered | `engine/internal/config/config_test.go:TestDefaultsAndHelpers` (InQuietHours across midnight) |
+| `test_quiet_hours_disabled` | covered | `engine/internal/config/config_test.go:TestDefaultsAndHelpers` (quiet_hours: "") |
+| `test_ping_sends_outside_quiet_hours_and_holds_inside` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (quiet hours hold pings until they end)` |
+| `test_ping_never_raises` | covered | `engine/internal/engine/pings_test.go:TestAPingThatFailsDoesNotStopTheOthers` |
+
+## test_chime_scheduler.py
+
+7 tests: 0 covered, 7 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_next_digest_at_dst` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_last_digest_slot` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_missed_digest` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_run_forever_fires_daily_across_dst` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_run_forever_catches_up_once` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_failed_digest_retries_every_15_minutes` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+| `test_failed_digest_retries_stop_at_next_slot` | dropped | the digest's scheduler goes with Chime (Decisions: alerts and Slack) |
+
+## test_chime_sender.py
+
+9 tests: 7 covered, 2 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_posts_message_variable_as_json` | covered | `engine/internal/alert/alert_test.go:TestSlackPostsTheMessageAndRetries` |
+| `test_long_message_split_on_lines_in_order` | dropped | the minimal sink cuts a message at 3,500 characters, keeping its link (alert_test.go:TestFormatKeepsTheURL); only the digest was long |
+| `test_short_message_has_no_label_and_overlong_line_is_cut` | covered | `engine/internal/alert/alert_test.go:TestFormatKeepsTheURL` (no part labels; an overlong message is cut) |
+| `test_retries_429_and_5xx_respecting_retry_after` | covered | `engine/internal/alert/alert_test.go:TestSlackPostsTheMessageAndRetries` |
+| `test_gives_up_after_a_few_tries_without_leaking_url` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` |
+| `test_client_error_is_not_retried` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` |
+| `test_httpx_request_logs_are_redacted` | covered | `engine/internal/alert/alert_test.go:TestSlackErrorsNeverShowTheURL` (transport errors drop the URL) |
+| `test_webhook_url_must_be_slack` | covered | `engine/internal/config/config_test.go:TestDefaultsAndHelpers` (SlackWebhookURL) |
+| `test_slack_mode_defaults_to_webhook_and_app_needs_dm_user` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue |
+
+## test_chime_slack.py
+
+14 tests: 2 covered, 12 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_alert_rate_limited_per_kind_per_hour` | covered | `engine/internal/alert/alert_test.go:TestLimitedSendsOneOfAKindPerHour` |
+| `test_alert_never_raises_and_retries_after_failed_send` | covered | `engine/internal/alert/alert_test.go:TestLimitedSendsOneOfAKindPerHour` (a failed send does not stamp the kind; the engine logs it) |
+| `test_only_owner_may_run_commands` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_pause_resume` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_status_counts_and_spend` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_status_for_pr` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_status_for_unknown_or_bad_url` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_digest_command_and_unavailable` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_send_dm_goes_to_owner` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_slash_command_replies_ephemeral` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_dm_digest_command_sends_digest_without_moving_window` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_dm_from_others_and_bot_echoes_ignored` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_connect_retries_with_backoff` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+| `test_stop_ends_connect_retries` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
+
+## test_control.py
+
+11 tests: 0 covered, 11 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_reads_the_configured_issue` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_pause_and_resume_are_confirmed_with_a_link` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_digest_is_on_demand_and_keeps_the_window` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_only_my_comments_count` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_anything_else_is_ignored_silently` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_each_comment_acts_once_across_restarts` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_rereview_queues_a_manual_reviewer_run` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_rereview_is_refused_outside_watched_open_prs` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+
+## test_jobs_agent_run.py
+
+18 tests: 18 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_render_settings` | covered | `engine/internal/runner/settings_test.go:TestRenderSettings` (dontAsk in TestRenderedSettingsNeverBypass) |
+| `test_claude_env_holds_no_token` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` |
+| `test_build_command` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` |
+| `test_cluster_prompt_is_rendered_from_config` | covered | `engine/internal/runner/result_test.go:TestRenderPrompt` (shipped variables in scopetest/agents_test.go:TestShippedAgents) |
+| `test_parse_transcript` | covered | `engine/internal/runner/result_test.go:TestParseResultLine` (and TestLastResultEvent) |
+| `test_prepare_worktree_clones_from_a_read_only_mirror` | covered | `engine/internal/runner/worktree_test.go:TestPrepareClonesFromAReadOnlyMirror` |
+| `test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with` | covered | `engine/internal/runner/worktree_test.go:TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith` |
+| `test_worktree_symlinks_are_plain_files` | covered | `engine/internal/runner/worktree_test.go:TestWorktreeSymlinksArePlainFiles` |
+| `test_jingles_git_accepts_a_prepared_worktree` | covered | `engine/internal/runner/gitro_test.go:TestGitRunsReadOnlySubcommands` |
+| `test_write_token_files` | covered | `engine/internal/k8s/launcher_test.go:TestClaudeJobSpec` (the run token is a 0400 Secret mount; the read token stays in api-proxy) |
+| `test_main_end_to_end` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` (and engine/internal/e2e) |
+| `test_main_writes_result_on_failure` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunFailures` |
+| `test_main_writes_result_when_setup_fails` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunSetupFailures` |
+| `test_timeout_kills_claude` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunTimeoutKillsClaudeAndItsChildren` |
+| `test_main_fixer_bundles_its_commits` | covered | `engine/internal/runner/push_test.go:TestPushBundlesTheNewCommits` (jingles-push bundles, not the run's end) |
+| `test_main_fixer_without_commits_has_no_bundle` | covered | `engine/internal/runner/push_test.go:TestPushRefusesBeforeCallingTheProxy` |
+| `test_issue_runs_check_out_the_default_branch_tip` | covered | `engine/internal/runner/worktree_test.go:TestIssueRunsCheckOutTheDefaultBranchTip` |
+| `test_issue_runs_are_prompted_with_the_issue` | covered | `engine/internal/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (an issue run's task names its issues/ URL; per-kind task text is gone) |
+
+## test_jobs_claude_config.py
+
+13 tests: 9 covered, 4 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_sync_activates_each_commit_in_its_own_directory` | covered | `engine/internal/k8s/agents_test.go:TestNewestValidSetWins` (hash-named immutable ConfigMaps replace the git sync) |
+| `test_switch_is_atomic_for_readers` | dropped | no symlink switch; each run mounts its own immutable ConfigMap (kubelet layout read in agentfile_test.go:TestLoadDirKubeletLayout) |
+| `test_invalid_commit_keeps_previous_version_and_alerts_once` | covered | `engine/internal/k8s/agents_test.go:TestNewestValidSetWins` |
+| `test_tool_outside_the_allowlist_is_rejected` | covered | `engine/internal/agentfile/agentfile_test.go:TestParseErrors` (unknown tool) |
+| `test_validate_accepts_the_repo_config_and_tool_lists` | covered | `engine/internal/scopetest/agents_test.go:TestShippedAgents` |
+| `test_validate_rejects_web_tools` | covered | `engine/internal/agentfile/agentfile_test.go:TestParseErrors` |
+| `test_validate_rejects_frontmatter_outside_the_allowlist` | covered | `engine/internal/agentfile/agentfile_test.go:TestParseErrors` (hooks, permission mode) |
+| `test_validate_rejects_import_lines` | covered | `engine/internal/agentfile/agentfile_test.go:TestParseErrors` (import in body) |
+| `test_validate_allows_an_at_sign_inside_a_line` | covered | `engine/internal/scopetest/agents_test.go:TestShippedAgents` (issue-reviewer.md has an inline @<login>) |
+| `test_fetch_failure_keeps_last_version_and_alerts_once` | dropped | agents are deployed as ConfigMaps, never fetched from git |
+| `test_first_sync_failure_alerts` | dropped | no sync; with no ConfigMap nothing is current (agents_test.go:TestNewestValidSetWins) |
+| `test_keeps_last_five_and_pinned_versions` | covered | `engine/internal/k8s/agents_test.go:TestPruneKeepsTheNewestAndPinned` |
+| `test_commit_url` | dropped | no config git repo; sets are named by their ConfigMap's hash |
+
+## test_jobs_gh_get.py
+
+10 tests: 10 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_accepts_read_endpoints_and_sends_get_with_read_token` | covered | `engine/internal/runner/ghget_test.go:TestGhGetSendsAGetWithTheRunToken` (to api-proxy with the run token) |
+| `test_refuses_without_the_token_file` | covered | `engine/internal/runner/proxyclient_test.go:TestProxyClientNeedsTheTokenFile` |
+| `test_rejects_everything_else` | covered | `engine/internal/runner/ghget_test.go:TestGhGetRejectsEverythingElse` |
+| `test_http_error_exits_1` | covered | `engine/internal/runner/ghget_test.go:TestGhGetHTTPErrorsAndRefusals` |
+| `test_issue_runs_read_more_of_the_watched_repos_for_free` | covered | `engine/internal/runner/ghget_test.go:TestGhGetIssueRunsReadMore` |
+| `test_searches_not_scoped_to_watched_repos_are_public` | covered | `engine/internal/runner/ghget_test.go:TestGhGetSearchesNotScopedToWatchedReposArePublic` |
+| `test_issue_runs_read_public_repos_within_a_budget` | covered | `engine/internal/scopetest/scopes_test.go:TestIssueAgentsReadByNumberAndPublicRepos` (public.read with max 30; proxy_test.go:TestReadsByNumberAndPublicReads) |
+| `test_issue_runs_never_read_private_repos` | covered | `engine/internal/proxy/proxy_test.go:TestReadsByNumberAndPublicReads` (public reads go with the public token, which sees no private repo, and never to a watched repo) |
+| `test_pr_agents_keep_the_narrow_list` | covered | `engine/internal/runner/ghget_test.go:TestGhGetPRAgentsKeepTheNarrowList` |
+| `test_issue_runs_are_still_refused_other_shapes` | covered | `engine/internal/runner/ghget_test.go:TestGhGetIssueRunsAreStillRefusedOtherShapes` |
+
+## test_jobs_git_ro.py
+
+16 tests: 16 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_planted_hook_does_not_run` | covered | `engine/internal/runner/gitro_test.go:TestGitPlantedHookDoesNotRun` |
+| `test_nested_repo_config_does_not_run` | covered | `engine/internal/runner/gitro_test.go:TestGitNestedRepoConfigDoesNotRun` |
+| `test_refuses_unsafe_repo_config` | covered | `engine/internal/runner/gitro_test.go:TestGitRefusesUnsafeRepoConfig` |
+| `test_refuses_config_prepare_worktree_does_not_write` | covered | `engine/internal/runner/gitro_test.go:TestGitRefusesConfigPrepareDoesNotWrite` |
+| `test_refuses_without_repo` | covered | `engine/internal/runner/gitro_test.go:TestGitRefusesWithoutItsEnv` |
+| `test_never_fetches` | covered | `engine/internal/runner/gitro_test.go:TestGitNeverFetches` |
+| `test_runs_read_only_subcommands` | covered | `engine/internal/runner/gitro_test.go:TestGitRunsReadOnlySubcommands` |
+| `test_ignores_caller_git_env` | covered | `engine/internal/runner/gitro_test.go:TestGitIgnoresCallerGitEnv` |
+| `test_build_argv_prepends_safe_options` | covered | `engine/internal/runner/gitro_test.go:TestGitArgvPrependsSafeOptions` |
+| `test_rejects_forbidden_options_in_every_position` | covered | `engine/internal/runner/gitro_test.go:TestGitRejectsForbiddenOptionsInEveryPosition` |
+| `test_rejects_other_subcommands` | covered | `engine/internal/runner/gitro_test.go:TestGitRejectsOtherSubcommands` |
+| `test_blame_revs_file_rejected` | covered | `engine/internal/runner/gitro_test.go:TestGitBlameRevsFileRejected` |
+| `test_writes_are_only_for_fixer_and_implementer_runs` | covered | `engine/internal/runner/gitro_test.go:TestGitWritesNeedAWriteCheckout` |
+| `test_fixer_commits_as_the_configured_identity` | covered | `engine/internal/runner/gitro_test.go:TestGitCommitsAsTheConfiguredIdentity` |
+| `test_fixer_merges_without_an_editor` | covered | `engine/internal/runner/gitro_test.go:TestGitMergesWithoutAnEditor` |
+| `test_fixer_write_options_that_read_files_or_run_programs_are_refused` | covered | `engine/internal/runner/gitro_test.go:TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused` |
+
+## test_jobs_llm_proxy.py
+
+7 tests: 7 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_forwards_the_messages_paths_with_its_own_key` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyForwardsTheMessagesPathsWithItsOwnKey` |
+| `test_refuses_everything_else` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyRefusesEverythingElse` |
+| `test_refuses_oversize_and_unsized_bodies` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyRefusesOversizeAndUnsizedBodies` |
+| `test_streams_sse_as_it_arrives` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyStreamsSSEAsItArrives` |
+| `test_upstream_failure_is_a_502` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyUpstreamFailureIsA502` |
+| `test_main_requires_the_key_and_upstream` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyMainRequiresTheKeyAndUpstream` |
+| `test_main_exits_cleanly_on_sigterm` | covered | `engine/internal/runner/llmproxy_test.go:TestLLMProxyMainExitsCleanlyWhenStopped` |
+
+## test_jobs_mirror.py
+
+6 tests: 6 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_clones_on_first_use_and_after_a_partial_clone` | covered | `engine/internal/mirror/mirror_test.go:TestSyncClonesThenFetches` |
+| `test_fetches_an_existing_mirror` | covered | `engine/internal/mirror/mirror_test.go:TestSyncClonesThenFetches` |
+| `test_git_runs_with_low_memory_settings_under_a_cap` | covered | `engine/internal/mirror/mirror_test.go:TestGitRunsWithLowMemorySettingsUnderACap` |
+| `test_the_cap_turns_a_runaway_child_into_a_failure` | covered | `engine/internal/mirror/mirror_test.go:TestCapTurnsARunawayChildIntoAFailure` |
+| `test_the_cap_wrapper_passes_arguments_through` | covered | `engine/internal/mirror/mirror_test.go:TestCapWrapperPassesArgumentsThrough` |
+| `test_git_gets_the_token_under_the_cap` | covered | `engine/internal/mirror/mirror_test.go:TestGitGetsTheTokenUnderTheCap` |
+
+## test_jobs_permissions.py
+
+8 tests: 8 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_allow_is_exactly_the_wrappers_and_scoped_paths` | covered | `engine/internal/runner/settings_test.go:TestAllowIsExactlyTheHelpersAndScopedPaths` |
+| `test_deny_covers_raw_tools_and_sensitive_paths` | covered | `engine/internal/runner/settings_test.go:TestDenyCoversRawToolsAndSensitivePaths` |
+| `test_no_raw_allow` | covered | `engine/internal/runner/settings_test.go:TestNoRawAllow` |
+| `test_only_file_the_agent_may_write_is_its_review` | covered | `engine/internal/runner/settings_test.go:TestWriteOnlyToTheRunDirAndEditOnlyWithAWriteCheckout` (the review file became the run dir) |
+| `test_fixer_may_write_its_worktree_and_fix_file_but_never_git` | covered | `engine/internal/runner/settings_test.go:TestGitDirIsNeverEditable` |
+| `test_rendered_settings_never_bypass` | covered | `engine/internal/runner/settings_test.go:TestRenderedSettingsNeverBypass` |
+| `test_allowed_tools_are_the_allow_rules_tools` | covered | `engine/internal/agentfile/agentfile_test.go:TestParseErrors` (only the tool table's tools load) |
+| `test_issue_agents_write_only_their_own_files` | covered | `engine/internal/runner/settings_test.go:TestWriteOnlyToTheRunDirAndEditOnlyWithAWriteCheckout` (per checkout, not per kind) |
+
+## test_jobs_sandbox.py
+
+27 tests: 27 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_sandbox_job_spec_is_locked_down` | covered | `engine/internal/sandbox/jobs_test.go:TestSandboxJobSpecIsLockedDown` |
+| `test_sandbox_copies_worktree_and_node_modules_read_only` | covered | `engine/internal/sandbox/jobs_test.go:TestSandboxCopiesWorktreeAndNodeModulesReadOnly` |
+| `test_deps_job_spec` | covered | `engine/internal/sandbox/jobs_test.go:TestDepsJobSpec` |
+| `test_deps_script_refuses_lockfiles_with_non_registry_sources` | covered | `engine/internal/sandbox/jobs_test.go:TestDepsScriptRefusesLockfilesWithNonRegistrySources` |
+| `test_npm_lock_refuses_a_bad_shrinkwrap_beside_a_clean_package_lock` | covered | `engine/internal/sandbox/npmlock_test.go:TestNpmLockRefusesABadShrinkwrapBesideACleanPackageLock` |
+| `test_npm_lock_dir_problem` | covered | `engine/internal/sandbox/npmlock_test.go:TestDirProblem` |
+| `test_npm_lock_refuses_a_dangling_lockfile_symlink` | covered | `engine/internal/sandbox/npmlock_test.go:TestNpmLockRefusesADanglingLockfileSymlink` |
+| `test_copy_script_merges_node_modules_from_the_run_cache` | covered | `engine/internal/sandbox/jobs_test.go:TestCopyScriptMergesNodeModulesFromTheRunCache` |
+| `test_copy_script_fails_when_an_entry_cannot_be_copied` | covered | `engine/internal/sandbox/jobs_test.go:TestCopyScriptFailsWhenAnEntryCannotBeCopied` |
+| `test_copy_script_leaves_the_destination_root_alone` | covered | `engine/internal/sandbox/jobs_test.go:TestCopyScriptLeavesTheDestinationRootAlone` |
+| `test_npm_lock_problem` | covered | `engine/internal/sandbox/npmlock_test.go:TestLockProblem` |
+| `test_run_deps_passes_notes_on` | covered | `engine/internal/sandbox/server_test.go:TestDepsNotesAndFailuresReachTheAgent` |
+| `test_pull_policy_trusts_only_immutable_images` | covered | `engine/internal/k8s/launcher_test.go:TestPullPolicyTrustsOnlyImmutableImages` |
+| `test_resolve_cwd_rejects_escapes` | covered | `engine/internal/sandbox/jobs_test.go:TestResolveCwd` |
+| `test_resolve_cwd_allows_inside` | covered | `engine/internal/sandbox/jobs_test.go:TestResolveCwd` |
+| `test_exec_runs_job_and_returns_output` | covered | `engine/internal/sandbox/server_test.go:TestExecRunsAJobAndReturnsItsOutput` |
+| `test_deps_job_runs_once_per_run` | covered | `engine/internal/sandbox/server_test.go:TestDepsJobRunsOncePerRun` |
+| `test_deps_failure_is_reported_and_sandbox_still_runs` | covered | `engine/internal/sandbox/server_test.go:TestDepsNotesAndFailuresReachTheAgent` |
+| `test_exec_timeout` | covered | `engine/internal/sandbox/server_test.go:TestExecTimeout` |
+| `test_exec_truncates_output` | covered | `engine/internal/sandbox/server_test.go:TestExecTruncatesOutput` |
+| `test_exec_rejects_bad_token_and_finished_runs` | covered | `engine/internal/sandbox/server_test.go:TestExecRefusals` |
+| `test_exec_rejects_cwd_escape` | covered | `engine/internal/sandbox/server_test.go:TestExecRefusals` |
+| `test_sandbox_run_end_to_end` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunSendsTheRequestAndPassesTheExitOn` |
+| `test_sandbox_run_http_error_exits_125` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunErrors` |
+| `test_sandbox_run_needs_the_token_file` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunErrors` |
+| `test_sandbox_run_outside_worktree` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunErrors` |
+| `test_request_exec_transport_error` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunBadAnswers` |
