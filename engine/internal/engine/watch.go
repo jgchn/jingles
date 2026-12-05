@@ -277,9 +277,6 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		st.Dormant = false
 		marks.ActiveAt = now
 	}
-	if st.Dormant {
-		return save()
-	}
 	if len(fired) > 0 {
 		if t := heldTrigger(a, fired); t != "" {
 			if st.HoldSince.IsZero() || st.HoldHead != snap.Head() {
@@ -319,8 +316,8 @@ func dropHold(st *store.AgentSubject) {
 
 // held re-checks a hold: a new head restarts it, an open hold.until with no run
 // active on the subject releases it into a run, and a hold on a head with no
-// activity for stale_after goes dormant. While it waits, hold.ack acknowledges
-// comments.
+// activity for stale_after goes dormant. While it waits and is not dormant,
+// hold.ack acknowledges comments.
 func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) error {
 	now := e.now()
 	// The agent file changed under the hold, or the subject closed: a hold waits
@@ -348,20 +345,21 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	case open:
 		trigger := st.HoldTrigger
 		dropHold(st)
+		st.Dormant = false
 		return e.queue(ctx, cfg, p, a, st, marks, snap, trigger)
-	default:
+	case !st.Dormant:
 		e.ack(ctx, cfg, a, st, marks, snap)
 	}
 	stale := time.Duration(cfg.Review.StaleAfter)
 	if stale <= 0 {
 		stale = DefaultStaleAfter
 	}
-	// Dormancy keeps a hold on a head's CI from polling forever. A hold on a
-	// subject without a head waits on time or people, such as an ask's timeout,
-	// so its until: must bound it, and dormancy would cut it short.
+	// A hold on a head with no activity for stale_after goes dormant, as today's
+	// sweep: it stops acknowledging comments, but keeps its hold, so green CI still
+	// releases it. A hold on a subject without a head waits on time or people, such
+	// as an ask's timeout, which its until: bounds.
 	if !busy && snap.Head() != "" && now.Sub(marks.ActiveAt) >= stale {
 		st.Dormant = true
-		dropHold(st)
 	}
 	return nil
 }

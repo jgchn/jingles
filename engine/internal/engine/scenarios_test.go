@@ -378,15 +378,33 @@ func TestScenarios(t *testing.T) {
 				h.gh.set(pr(1, checks(pending)))
 				h.step()
 				h.at(48*time.Hour + 2*time.Minute)
-				if st := h.agentSubject("pr-reviewer", 1); !st.Dormant || !st.HoldSince.IsZero() {
-					t.Errorf("not dormant: %+v", st)
+				if st := h.agentSubject("pr-reviewer", 1); !st.Dormant || st.HoldHead != shaA {
+					t.Errorf("not dormant, or the hold is gone: %+v", st)
 				}
-				h.gh.quietly(pr(1, checks(green)))
+				h.gh.set(pr(1, head(shaB), checks(pending)))
 				h.step()
-				h.wantRuns(1)
-				h.gh.set(pr(1, head(shaB), checks(green)))
+				if st := h.agentSubject("pr-reviewer", 1); st.Dormant || st.HoldHead != shaB {
+					t.Errorf("a push did not wake it: %+v", st)
+				}
+				h.gh.quietly(pr(1, head(shaB), checks(green)))
 				h.step()
 				h.wantRuns(1, "reviewer/new_code/running/b")
+			},
+		},
+		{
+			// test_poll_sweeps_dormant: a dormant hold is still polled, and green CI
+			// releases it, as today's held PRs were fetched every cycle.
+			name: "a dormant hold is released when CI goes green",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, checks(pending)))
+				h.step()
+				h.at(72 * time.Hour)
+				h.gh.quietly(pr(1, checks(green)))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/running/a")
+				if st := h.agentSubject("pr-reviewer", 1); st.Dormant {
+					t.Errorf("still dormant: %+v", st)
+				}
 			},
 		},
 		{
