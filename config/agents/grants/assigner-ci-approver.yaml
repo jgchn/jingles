@@ -19,7 +19,7 @@ agents:
       - commits.read                    # the login behind a commit email (core.yaml)
       - discussion.read                 # linked issues and PRs in watched repos
       - search.read                     # the PRs I reviewed (core.yaml)
-      - user.teams.read                 # my teams, for CODEOWNERS, mentions, and requests
+      - user.teams.read: { target: repo } # my teams, for CODEOWNERS, mentions, and requests
     act:
       - pr.review.request: { scope: me-once, max: 1 }
   pr-ci-approver:
@@ -28,7 +28,7 @@ agents:
     subjects: >
       subject.author.lowerAscii() != me.lowerAscii() && !subject.author.endsWith("[bot]") &&
       (config.ci_approver.scope == "all" || subject.requested_ever)
-    read: [pr.read, actions.runs.read, user.read]
+    read: [pr.read, actions.runs.read, user.read: { target: repo }]
     act:
       - actions.runs.approve: held-at-head
 

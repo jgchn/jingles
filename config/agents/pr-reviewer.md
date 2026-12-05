@@ -37,7 +37,12 @@ hold:
 result_line: VERDICT
 ends:
   CONTINUE: { next: pr-fixer, if: subject.author == me }
-  READY: { ping: ready, if: subject.author == me }   # a draft gets none
+  # The implementer's draft gets none: pr-handoff takes it from here.
+  READY:
+    ping: ready
+    if: >
+      subject.author == me && !(subject.draft && config.issues.hand_off &&
+      subject.head_repo == subject.repo && subject.head_ref.matches('^jingles/issue-[1-9][0-9]*$'))
   REJECT: { ping: rejected, if: subject.author == me }
   CLOSED: {}
 ---

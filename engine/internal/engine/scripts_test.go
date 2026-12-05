@@ -9,20 +9,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
-// readyIfNotHandedOff gives pr-reviewer.md's READY the if: that leaves the
-// implementer's draft to pr-handoff (handoff.py's is_jingles_draft), until the
-// shipped file carries it; once it does, this changes nothing.
-func readyIfNotHandedOff(_ *string, files map[string]string) {
-	files["pr-reviewer.md"] = strings.Replace(files["pr-reviewer.md"],
-		"  READY: { ping: ready, if: subject.author == me }   # a draft gets none\n",
-		`  READY:
-    ping: ready
-    if: >
-      subject.author == me && !(subject.draft && config.issues.hand_off &&
-      subject.head_repo == subject.repo && subject.head_ref.matches('^jingles/issue-[1-9][0-9]*$'))
-`, 1)
-}
-
 // Scenarios for what the shipped script agents' files declare.
 func TestShippedScriptAgents(t *testing.T) {
 	t.Run("the assigner waits for auto posting", func(t *testing.T) {
@@ -48,7 +34,7 @@ func TestShippedScriptAgents(t *testing.T) {
 	// green CI and no conflict, hands it to people, in place of the ready ping, and
 	// the undraft that follows is no new review.
 	t.Run("a READY of the implementer's draft hands it off", func(t *testing.T) {
-		h := newHarness(t, readyIfNotHandedOff)
+		h := newHarness(t)
 		draft := func(opts ...prOpt) *core.PR {
 			return pr(5, append([]prOpt{mine, checks(green), func(p *core.PR) {
 				p.Draft, p.HeadRef, p.HeadRepo = true, "jingles/issue-4", repo

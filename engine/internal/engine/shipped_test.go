@@ -2,7 +2,6 @@ package engine
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -39,25 +38,6 @@ func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
 	return func(is *core.Issue) {
 		is.Asks = map[string]core.Ask{"issue-reviewer": {CommentID: id, Mentions: []string{"erin"}, CreatedAt: at, Reactions: reactions}}
 	}
-}
-
-// newIssuesAtFirstSight gives issue-reviewer.md the first_sight that reviews an
-// issue opened after it first watched the repo even without backfill, as today,
-// until the shipped file carries it; once it does, this changes nothing.
-func newIssuesAtFirstSight(_ *string, files map[string]string) {
-	files["issue-reviewer.md"] = strings.Replace(files["issue-reviewer.md"],
-		"\nfirst_sight: config.issues.backfill\n",
-		"\nfirst_sight: config.issues.backfill || new.created_at > watched_since\n", 1)
-}
-
-// asksAtFirstSight gives issue-reviewer.md the first sight that holds an ask it
-// finds open (one Python made before the cutover) until it is answered or times
-// out, until the shipped file carries it; once it does, this changes nothing.
-func asksAtFirstSight(_ *string, files map[string]string) {
-	f := strings.Replace(files["issue-reviewer.md"],
-		"\nfirst_sight: config.issues.backfill\n",
-		"\nfirst_sight: config.issues.backfill || new.created_at > watched_since || (new.state == \"open\" && \"issue-reviewer\" in new.asks)\n", 1)
-	files["issue-reviewer.md"] = strings.Replace(f, "\n  for: [asked]\n", "\n  for: [asked, first_sight]\n", 1)
 }
 
 func TestShippedAgentScenarios(t *testing.T) {
@@ -206,7 +186,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 			// test_new_issue_and_human_comments_start_the_reviewer_but_jingles_comments_dont,
 			// without backfill: only the first watch's backlog waits.
 			name:  "without backfill a new issue is still reviewed",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {"), newIssuesAtFirstSight},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(120))
 				h.step()
@@ -227,7 +207,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 			// The cutover: Python's open asks are not imported, so the first sight of
 			// an issue with an ask holds it as the asked trigger would have.
 			name:  "an ask open at first sight is held until it is answered",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {"), asksAtFirstSight},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(130, asked(9, t0.Add(-time.Hour), nil)))
 				h.gh.setIssue(issue(131))
@@ -245,7 +225,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 		{
 			// With backfill, an issue without an ask still runs at first sight.
 			name:  "first sight without an ask is not held",
-			edits: []func(*string, map[string]string){asksAtFirstSight},
+			edits: nil,
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(131))
 				h.step()
