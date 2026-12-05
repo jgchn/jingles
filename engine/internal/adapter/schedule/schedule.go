@@ -1,7 +1,8 @@
 // Package schedule is the built-in schedule source: each due slot of an agent's
 // cron is a subject, schedule/slot/<agent>@<local time>, which runs once. It has
 // no connection in config.yaml, since it reaches nothing outside and needs no
-// secret.
+// secret. An agent file names it by its options, source: { schedule: <cron>,
+// tz: <zone>, catch_up: <duration> }, which Options checks.
 package schedule
 
 import (
@@ -12,12 +13,14 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/yamlutil"
 )
 
 // Name is the source's name and its subjects' origin.
@@ -57,6 +60,7 @@ func init() {
 		Capabilities: []adapter.Capability{adapter.CapSource},
 		Kinds:        []adapter.KindSchema{Slot},
 		Builtin:      true,
+		Options:      Options,
 		Open:         func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
 	})
 	core.RegisterSnapshot(TypeSlot, func(b []byte) (core.Snapshot, error) {
@@ -64,6 +68,102 @@ func init() {
 		err := json.Unmarshal(b, &s)
 		return &s, err
 	})
+}
+
+// The options of an agent file's schedule source.
+const (
+	OptSchedule = "schedule" // the cron
+	OptTZ       = "tz"
+	OptCatchUp  = "catch_up" // resolved as a Go duration string
+)
+
+// Options is Info.Options: a slot source's schedule, tz, and catch_up (default
+// DefaultCatchUp), which must be at least every, since a slot is open for
+// catch_up only and a slower poll could miss it. They come back resolved, each
+// a string.
+func Options(_ core.SubjectKind, every time.Duration, o map[string]any) (map[string]any, error) {
+	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(o)) {
+		if k != OptSchedule && k != OptTZ && k != OptCatchUp {
+			errs = append(errs, fmt.Errorf("%s: not an option of the schedule (schedule, tz, catch_up)", k))
+		}
+	}
+	str := func(k string) string {
+		s, ok := o[k].(string)
+		if !ok && o[k] != nil {
+			errs = append(errs, fmt.Errorf("%s: want a string", k))
+		}
+		return s
+	}
+	expr, tz := str(OptSchedule), str(OptTZ)
+	catchUp := DefaultCatchUp
+	if v, ok := o[OptCatchUp]; ok {
+		var err error
+		if catchUp, err = duration(v); err != nil {
+			errs = append(errs, fmt.Errorf("catch_up: %w", err))
+		}
+	}
+	if _, err := Parse(expr, tz, catchUp); err != nil {
+		errs = append(errs, parts(err)...)
+	} else if catchUp < every {
+		errs = append(errs, fmt.Errorf("catch_up (%s) must be at least every (%s)", catchUp, every))
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return map[string]any{OptSchedule: expr, OptTZ: tz, OptCatchUp: catchUp.String()}, nil
+}
+
+// duration is a duration option as YAML read through JSON gives it: a string
+// in yamlutil.Duration's forms, or a whole number of seconds.
+func duration(v any) (time.Duration, error) {
+	switch v := v.(type) {
+	case string:
+		return yamlutil.ParseDuration(v)
+	case float64:
+		if v == float64(int64(v)) {
+			return time.Duration(v) * time.Second, nil
+		}
+	}
+	return 0, errors.New("want a duration such as 2h")
+}
+
+func parts(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
+}
+
+// specs caches the parsed Spec of each resolved options, so a poll does not
+// parse every agent's cron and zone again.
+var specs sync.Map // optionsKey -> *Spec
+
+type optionsKey struct{ expr, tz, catchUp string }
+
+// specOf is the Spec of options Options resolved.
+func specOf(options any) (*Spec, error) {
+	o, ok := options.(map[string]any)
+	if !ok {
+		return nil, errors.New("no schedule")
+	}
+	k := optionsKey{}
+	k.expr, _ = o[OptSchedule].(string)
+	k.tz, _ = o[OptTZ].(string)
+	k.catchUp, _ = o[OptCatchUp].(string)
+	if s, ok := specs.Load(k); ok {
+		return s.(*Spec), nil
+	}
+	catchUp, err := time.ParseDuration(k.catchUp)
+	if err != nil {
+		return nil, fmt.Errorf("catch_up: %w", err)
+	}
+	s, err := Parse(k.expr, k.tz, catchUp)
+	if err != nil {
+		return nil, err
+	}
+	specs.Store(k, s)
+	return s, nil
 }
 
 // Spec is an agent file's schedule: a 5-field cron read in a time zone, and how
@@ -180,9 +280,9 @@ func (Source) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error)
 	var errs []error
 	due := map[core.SubjectKey]bool{}
 	for _, agent := range slices.Sorted(maps.Keys(w.Agents)) {
-		spec, ok := w.Options[agent].(*Spec)
-		if !ok {
-			errs = append(errs, fmt.Errorf("schedule: agent %s has no schedule", agent))
+		spec, err := specOf(w.Options[agent])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("schedule: agent %s: %w", agent, err))
 			continue
 		}
 		at, ok := spec.Due(now)

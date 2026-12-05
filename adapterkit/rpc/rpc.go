@@ -30,6 +30,7 @@ const InterfaceVersion = 1
 const (
 	PathInfo        = "/v1/info"
 	PathCheck       = "/v1/check"
+	PathOptions     = "/v1/options"
 	PathOpen        = "/v1/open"
 	PathPoll        = "/v1/source/poll"
 	PathView        = "/v1/source/view"
@@ -64,6 +65,7 @@ const (
 	PathSettleAudit   = "/v1/host/audit/settle"
 	PathAuditBetween  = "/v1/host/audit/between"
 	PathGetSubject    = "/v1/host/subjects/get"
+	PathSubjectLabel  = "/v1/host/subjects/label"
 	PathGetRecord     = "/v1/host/records/get"
 	PathPutRecord     = "/v1/host/records/put"
 	PathDeleteRecord  = "/v1/host/records/delete"
@@ -135,9 +137,11 @@ type Info struct {
 	EndActions       map[string]adapter.EndAction `json:"end_actions,omitempty"`
 	Builtin          bool                         `json:"builtin,omitempty"`
 	// ChecksSettings and ChecksActions say the adapter has Info.Settings and
-	// Info.Actions, which /v1/check runs.
+	// Info.Actions, which /v1/check runs; ChecksOptions that it has
+	// Info.Options, which /v1/options runs.
 	ChecksSettings bool `json:"checks_settings,omitempty"`
 	ChecksActions  bool `json:"checks_actions,omitempty"`
+	ChecksOptions  bool `json:"checks_options,omitempty"`
 }
 
 // InfoOf is info as /v1/info reports it.
@@ -145,7 +149,7 @@ func InfoOf(info adapter.Info) Info {
 	return Info{
 		Name: info.Name, InterfaceVersion: InterfaceVersion, Capabilities: info.Capabilities,
 		Kinds: info.Kinds, EndActions: info.EndActions, Builtin: info.Builtin,
-		ChecksSettings: info.Settings != nil, ChecksActions: info.Actions != nil,
+		ChecksSettings: info.Settings != nil, ChecksActions: info.Actions != nil, ChecksOptions: info.Options != nil,
 	}
 }
 
@@ -248,6 +252,20 @@ func (r CheckRequest) Definitions() adapter.Definitions {
 type CheckResponse struct {
 	Settings   map[string]any      `json:"settings"`
 	Vocabulary *adapter.Vocabulary `json:"vocabulary,omitempty"`
+}
+
+// OptionsRequest is POST /v1/options: an agent file's source options, for
+// Info.Options.
+type OptionsRequest struct {
+	Kind    core.SubjectKind `json:"kind"`
+	Every   time.Duration    `json:"every"` // in nanoseconds
+	Options map[string]any   `json:"options"`
+}
+
+// OptionsResponse is the options resolved; a failed check is the error shape,
+// each problem one part of a joined error.
+type OptionsResponse struct {
+	Options map[string]any `json:"options"`
 }
 
 // OpenResponse answers POST /v1/open, whose body is EncodeConnection's: Hash names the open connection in HeaderOpen, and Capabilities are what
@@ -478,6 +496,12 @@ type EntryRequest struct {
 // SubjectRequest names a subject.
 type SubjectRequest struct {
 	Key core.SubjectKey `json:"key"`
+}
+
+// LabelResponse is a subject's label and URL.
+type LabelResponse struct {
+	Label string `json:"label"`
+	URL   string `json:"url,omitempty"`
 }
 
 // RecordRequest names a record, or with no ID a collection to list.

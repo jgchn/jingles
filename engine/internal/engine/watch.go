@@ -95,8 +95,8 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 		Refresh: e.refresh[g.key], Last: map[core.SubjectKey]core.Snapshot{}, Options: map[string]any{}, Now: e.now()}
 	for _, a := range g.agents {
 		w.Agents[a.Name] = cfg.AdapterGrant(a.Name, g.key.conn)
-		if a.Source.Schedule != nil {
-			w.Options[a.Name] = a.Source.Schedule
+		if a.Source.Options != nil {
+			w.Options[a.Name] = a.Source.Options
 		}
 		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
 		if err != nil {

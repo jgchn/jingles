@@ -72,12 +72,29 @@ type Record struct {
 }
 
 // StoreReader is the bounded, read-only window on the engine's runs and audit
-// that only the jingles adapter is answered on. Its rows carry no transcript,
-// prompt, token, or request body.
+// that only the jingles connection is answered on, whatever its subjects. A
+// window is at most MaxReadWindow long and a page at most MaxReadRows rows; the
+// controller refuses wider ones. Its rows carry what a person sees in a summary
+// and no transcript, prompt, token, or request body: a run has no TokenHash,
+// AgentsConfigMap, or Version, and an entry no Method, Path, Body, Marker,
+// ResponseID, or Version.
 type StoreReader interface {
+	// RunsQueued is the runs queued in [since, until), of agent unless "", with
+	// ids after after, by id.
 	RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error)
+	// AuditBetween is the entries made in [since, until), of agent unless "",
+	// after run afterRun's entry afterSeq, by run and seq.
 	AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error)
+	// SubjectLabel is a stored subject's label and URL, of any connection;
+	// ErrNotFound when the store has no snapshot of it.
+	SubjectLabel(ctx context.Context, key core.SubjectKey) (label, url string, err error)
 }
+
+// StoreReader's bounds.
+const (
+	MaxReadWindow = 31 * 24 * time.Hour
+	MaxReadRows   = 1000
+)
 
 // Errors a Host's methods return, so an adapter tells them apart wherever the
 // Host runs.

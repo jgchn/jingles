@@ -45,6 +45,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/llm"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -139,7 +140,13 @@ func serve(ctx context.Context, o options) error {
 			}
 			return adp, c, nil
 		},
-		Hosted: map[string]any{jingles.Name: jingles.New(st, clock)},
+		// The jingles connection reads the store; no other is answered on it.
+		Host: func(name string) adapter.Host {
+			if name == jingles.Name {
+				return host.ReadsOnly{StoreReads: host.StoreReads{Store: st}}
+			}
+			return nil
+		},
 	}
 
 	kube := o.kube

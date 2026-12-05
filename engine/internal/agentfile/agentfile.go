@@ -7,6 +7,7 @@ package agentfile
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,7 +22,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/adapterkit/yamlutil"
-	"github.com/jgchn/jingles/engine/internal/adapter/schedule"
 )
 
 // Agent is one validated agent file.
@@ -64,15 +64,15 @@ type Source struct {
 	// ClosedWithin also watches subjects closed this recently: their triggers run
 	// on them (a reopen request, say). Zero means open subjects only.
 	ClosedWithin time.Duration
-	// Schedule is set for the built-in schedule source, whose subjects are the
-	// due slots of its cron (Connection and Adapter are then schedule).
-	Schedule *schedule.Spec
+	// Options are the source's options as its adapter resolved them
+	// (Info.Options), which Watch.Options carries; nil for none.
+	Options map[string]any
 }
 
 // Conn is the config.yaml connection the source names: "" for a built-in
 // source, which has none (and so no grant entry).
 func (s *Source) Conn() string {
-	if s == nil || s.Schedule != nil {
+	if s == nil || adapter.Builtin(s.Connection) {
 		return ""
 	}
 	return s.Connection
@@ -161,9 +161,8 @@ type sourceYAML struct {
 	Every        *yamlutil.Duration `yaml:"every"`
 	IgnoreChecks string             `yaml:"ignore_checks"`
 	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
-	Schedule     string             `yaml:"schedule"`
-	TZ           string             `yaml:"tz"`
-	CatchUp      *yamlutil.Duration `yaml:"catch_up"`
+	// Options are its other keys, which its adapter checks (Info.Options).
+	Options map[string]any `yaml:",inline"`
 }
 
 type holdYAML struct {
@@ -374,44 +373,8 @@ func Parse(file, text string) (*Agent, error) {
 
 	watchEnv := policy.MustEnv(policy.WatchVars...)
 	var fields map[string]adapter.Type // the source kind's schema, for old, new, and subject
-	if w := fm.Source; w != nil && (w.Schedule != "" || w.TZ != "" || w.CatchUp != nil) {
-		fields = a.parseSchedule(w, fm, bad)
-	} else if w != nil {
-		a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection),
-			Kind: core.SubjectKind(w.Kind), Every: DefaultEvery,
-			IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
-		if adapter.Builtin(a.Source.Adapter) {
-			bad("source.connection: %s is built in, not a connection: write source: { schedule: <cron>, tz: <zone> }", w.Connection)
-		} else if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
-			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
-				strings.Join(adapter.Names(), ", "), w.Connection)
-		}
-		// old, new, and subject are checked against the kind's schema; without a
-		// known kind they stay unchecked, and the bad source is reported instead.
-		if info, ok := adapter.Lookup(a.Source.Adapter); ok {
-			if schema, ok := info.Kind(a.Source.Kind); ok {
-				t := schema.Type()
-				fields = map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
-			} else {
-				kinds := make([]string, len(info.Kinds))
-				for i, k := range info.Kinds {
-					kinds[i] = string(k.Kind)
-				}
-				bad("source.kind must be %s, got %q", strings.Join(kinds, " or "), w.Kind)
-			}
-		}
-		if w.Every != nil {
-			a.Source.Every = w.Every.D()
-		}
-		if a.Source.Every < 10*time.Second {
-			bad("source.every must be at least 10s")
-		}
-		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
-			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
-		}
-		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
-			bad("source.closed_within must be between 0 and %s", MaxClosedWithin)
-		}
+	if fm.Source != nil {
+		fields = a.parseSource(fm, bad)
 	}
 	needsSource := func(what string) {
 		if a.Source == nil {
@@ -519,44 +482,119 @@ func Parse(file, text string) (*Agent, error) {
 	return a, nil
 }
 
-// parseSchedule reads the schedule form of source:. A slot is new by nature, so
-// its first sight is its run: the agent takes no triggers or first_sight, and
-// gets an implied first_sight of true. It returns the slot kind's CEL fields.
-func (a *Agent) parseSchedule(w *sourceYAML, fm frontmatter, bad func(string, ...any)) map[string]adapter.Type {
-	if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
-		bad("source.schedule takes no connection, kind, ignore_checks, or closed_within")
+// parseSource reads source: and returns its kind's CEL fields for old, new, and
+// subject; nil when the kind is unknown, so they stay unchecked and the bad
+// source is reported instead. A source: without a connection names a built-in
+// source by an option of its name (source: { schedule: <cron>, tz: <zone> }).
+// Its subjects are new by nature (a slot is due once), so its first sight is
+// its run: the agent takes no triggers or first_sight, and gets an implied
+// first_sight of true.
+func (a *Agent) parseSource(fm frontmatter, bad func(string, ...any)) map[string]adapter.Type {
+	w := fm.Source
+	opts, err := plainData(w.Options)
+	if err != nil {
+		bad("source: %w", err)
 	}
-	every, catchUp := DefaultEvery, schedule.DefaultCatchUp
+	every := DefaultEvery
 	if w.Every != nil {
 		every = w.Every.D()
 	}
-	if w.CatchUp != nil {
-		catchUp = w.CatchUp.D()
-	}
-	spec, err := schedule.Parse(w.Schedule, w.TZ, catchUp)
-	if err != nil {
-		bad("source: %w", err)
+	a.Source = &Source{Connection: w.Connection, Adapter: adapter.ForConnection(w.Connection), Kind: core.SubjectKind(w.Kind),
+		Every: every, IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
+	info := builtinSource(opts)
+	if info != nil {
+		if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
+			bad("source.%s takes no connection, kind, ignore_checks, or closed_within", info.Name)
+		}
+		a.Source = &Source{Connection: info.Name, Adapter: info.Name, Kind: info.Kinds[0].Kind, Every: every}
+		if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
+			bad("a %s source runs each subject once, at its first sight; it takes no triggers or first_sight", info.Name)
+		}
+		a.Triggers = nil
+		a.FirstSight = policy.Expr{Source: "true"}
+	} else {
+		if adapter.Builtin(a.Source.Adapter) {
+			bad("source.connection: %s is built in, not a connection: write source: { %s: ... } with its options", w.Connection, w.Connection)
+		} else if !core.ValidOrigin(w.Connection) || a.Source.Adapter == "" {
+			bad("source.connection must name a connection of an adapter (%s, or one with a -suffix), got %q",
+				strings.Join(adapter.Names(), ", "), w.Connection)
+		}
+		info, _ = adapter.Lookup(a.Source.Adapter)
+		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
+			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
+		}
+		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
+			bad("source.closed_within must be between 0 and %s", MaxClosedWithin)
+		}
 	}
 	if every < 10*time.Second {
 		bad("source.every must be at least 10s")
 	}
-	if catchUp < every {
-		// A slot is open for catch_up only, so a slower poll could miss it.
-		bad("source.catch_up (%s) must be at least source.every (%s)", catchUp, every)
+	if info == nil {
+		return nil
 	}
-	a.Source = &Source{Connection: schedule.Name, Adapter: schedule.Name, Kind: schedule.KindSlot,
-		Every: every, Schedule: spec}
-	if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
-		bad("a schedule source runs each due slot once; it takes no triggers or first_sight")
+	schema, ok := info.Kind(a.Source.Kind)
+	if !ok {
+		kinds := make([]string, len(info.Kinds))
+		for i, k := range info.Kinds {
+			kinds[i] = string(k.Kind)
+		}
+		bad("source.kind must be %s, got %q", strings.Join(kinds, " or "), w.Kind)
+		return nil
 	}
-	t := schedule.Slot.Type()
-	fields := map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
-	a.Triggers = nil
-	a.FirstSight = policy.Expr{Source: "true"}
-	if err := a.FirstSight.CompileFields(policy.MustEnv(policy.WatchVars...), true, fields); err != nil {
-		bad("first_sight: %w", err)
+	switch {
+	case info.Options != nil:
+		resolved, err := info.Options(a.Source.Kind, every, opts)
+		for _, p := range errParts(err) {
+			bad("source: %w", p)
+		}
+		if err == nil {
+			if a.Source.Options, err = plainData(resolved); err != nil {
+				bad("source: adapter %s resolved its options to %w", info.Name, err)
+			}
+		}
+	case len(opts) > 0:
+		for _, k := range slices.Sorted(maps.Keys(opts)) {
+			bad("source.%s: a %s source takes no %s", k, info.Name, k)
+		}
 	}
-	return fields
+	t := schema.Type()
+	return map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+}
+
+// builtinSource is the built-in source an option names, if any.
+func builtinSource(opts map[string]any) *adapter.Info {
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		if info, ok := adapter.Lookup(k); ok && info.Builtin && len(info.Kinds) > 0 {
+			return info
+		}
+	}
+	return nil
+}
+
+// plainData is v as plain JSON data (YAML's ints become float64, as on the
+// wire), so an adapter checks the same options in-process as remotely.
+func plainData(v map[string]any) (map[string]any, error) {
+	if len(v) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("options that are not plain data: %w", err)
+	}
+	var out map[string]any
+	return out, json.Unmarshal(b, &out)
+}
+
+// errParts are err's problems: a joined error's parts, else err itself.
+func errParts(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	if err != nil {
+		return []error{err}
+	}
+	return nil
 }
 
 // CheckGrant reports the end actions the agent's do: names that its grant does

@@ -81,7 +81,7 @@ func TestInfoAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Name != adaptertest.FullName || info.InterfaceVersion != rpc.InterfaceVersion || !info.ChecksSettings || !info.ChecksActions ||
+	if info.Name != adaptertest.FullName || info.InterfaceVersion != rpc.InterfaceVersion || !info.ChecksSettings || !info.ChecksActions || !info.ChecksOptions ||
 		!reflect.DeepEqual(info.Kinds, []adapter.KindSchema{adaptertest.ThingSchema}) || info.EndActions[adaptertest.EndFinish].Grant != "thing.finish" {
 		t.Errorf("info is %+v", info)
 	}
@@ -99,6 +99,15 @@ func TestInfoAndCheck(t *testing.T) {
 	_, err = r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{"color": 3}, defs))
 	if parts, ok := err.(interface{ Unwrap() []error }); !ok || len(parts.Unwrap()) != 3 || !strings.Contains(err.Error(), "actions.thing.burn:") {
 		t.Errorf("bad settings and actions: %v", err)
+	}
+
+	opts, err := r.Client.Options(ctx, rpc.OptionsRequest{Kind: adaptertest.KindThing, Every: time.Minute, Options: map[string]any{}})
+	if err != nil || !reflect.DeepEqual(opts, map[string]any{"shade": "plain"}) {
+		t.Errorf("options %v, %v", opts, err)
+	}
+	_, err = r.Client.Options(ctx, rpc.OptionsRequest{Kind: adaptertest.KindThing, Options: map[string]any{"shade": 1, "tint": "x"}})
+	if parts, ok := err.(interface{ Unwrap() []error }); !ok || len(parts.Unwrap()) != 2 || !strings.Contains(err.Error(), "tint: not an option") {
+		t.Errorf("bad options: %v", err)
 	}
 }
 
@@ -394,6 +403,12 @@ func TestHostRoundTrip(t *testing.T) {
 	}
 	if _, err := h.GetSubject(ctx, core.SubjectKey{Origin: "full", Kind: adaptertest.KindThing, ID: "b"}); !errors.Is(err, adapter.ErrNotFound) {
 		t.Errorf("missing subject: %v", err)
+	}
+	if label, url, err := h.SubjectLabel(ctx, key); err != nil || label != th.Label() || url != th.URL() {
+		t.Errorf("subject label %q %q, %v", label, url, err)
+	}
+	if _, _, err := h.SubjectLabel(ctx, core.SubjectKey{Origin: "full", Kind: adaptertest.KindThing, ID: "b"}); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("missing label: %v", err)
 	}
 
 	rec, err := h.PutRecord(ctx, adapter.Record{Collection: "drafts", ID: "1", Value: json.RawMessage(`{"a":1}`)})

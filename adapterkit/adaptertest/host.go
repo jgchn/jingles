@@ -172,6 +172,14 @@ func (h *Host) GetSubject(_ context.Context, key core.SubjectKey) (core.Snapshot
 	return s, nil
 }
 
+func (h *Host) SubjectLabel(ctx context.Context, key core.SubjectKey) (string, string, error) {
+	s, err := h.GetSubject(ctx, key)
+	if err != nil {
+		return "", "", err
+	}
+	return s.Label(), s.URL(), nil
+}
+
 func (h *Host) GetRecord(_ context.Context, collection, id string) (adapter.Record, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

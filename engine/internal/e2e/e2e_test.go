@@ -44,6 +44,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
+	enghost "github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/runner"
@@ -227,7 +228,12 @@ func newWorld(t *testing.T) *world {
 			adp, c, _ := w.cfg.AdapterConnection(name)
 			return adp, c, nil
 		},
-		Hosted: map[string]any{jingles.Name: jingles.New(st, w.clock)},
+		Host: func(name string) adapter.Host {
+			if name == jingles.Name {
+				return enghost.ReadsOnly{StoreReads: enghost.StoreReads{Store: st}}
+			}
+			return nil
+		},
 		// The connection works through the test's client, which has the fake's
 		// tokens, and shares it with its API as jingles-controller does.
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
