@@ -117,7 +117,7 @@ def run(environ: dict[str, str], now: datetime | None = None) -> str:
     limit = int(issues.get("reviewers", 2))
     ctx = json.loads(Path(environ["JINGLES_RUN_CONTEXT"]).read_text())
     proxy = asg.Proxy.from_environ(environ)
-    raw = proxy.get(f"/github/repos/{env.repo}/pulls/{env.number}")
+    raw = proxy.get(proxy.gh(f"/repos/{env.repo}/pulls/{env.number}"))
     head = (raw.get("head") or {}).get("sha") or ""
     done = proxy.state_get(head) if head == ctx.get("version") else None
     if done is not None and done.get("end"):  # a rerun on a head handed off says the same
@@ -149,7 +149,7 @@ def mark_ready(
 
     issue_number = int(BRANCH.match(raw["head"]["ref"])[1])
     try:
-        issue = proxy.get(f"/github/repos/{env.repo}/issues/{issue_number}")
+        issue = proxy.get(proxy.gh(f"/repos/{env.repo}/issues/{issue_number}"))
         issue_author = (issue.get("user") or {}).get("login")
     except GitHubError as e:
         log(f"no issue author: {e}")
@@ -181,7 +181,7 @@ def request_reviewers(proxy: Any, env: Any, who: list[str], limit: int) -> list[
             break
         try:
             proxy.post(
-                f"/github/repos/{env.repo}/pulls/{env.number}/requested_reviewers",
+                proxy.gh(f"/repos/{env.repo}/pulls/{env.number}/requested_reviewers"),
                 {"reviewers": [login]},
             )
         except GitHubError as e:  # 422: not a collaborator GitHub can request

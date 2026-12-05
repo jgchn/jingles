@@ -227,9 +227,14 @@ def _strings(values: list[Any], key: str) -> list[str]:
 class Proxy:
     """api-proxy, with the run token from its 0400 file. The script holds no GitHub token."""
 
-    def __init__(self, base: str, token: str) -> None:
+    def __init__(self, base: str, token: str, connection: str = "github") -> None:
         self.base = base.rstrip("/")
         self.token = token
+        self.connection = connection
+
+    def gh(self, path: str) -> str:
+        """path on the run's own connection, where api-proxy takes GitHub's API."""
+        return f"/{self.connection}{path}"
 
     @classmethod
     def from_environ(cls, environ: dict[str, str]) -> "Proxy":
@@ -240,7 +245,8 @@ class Proxy:
             raise ScriptError(f"cannot read the run token: {e}") from e
         if not token:
             raise ScriptError("the run token file is empty")
-        return cls(_require(environ, "JINGLES_PROXY_URL"), token)
+        connection = environ.get("JINGLES_CONNECTION") or "github"
+        return cls(_require(environ, "JINGLES_PROXY_URL"), token, connection)
 
     def call(self, method: str, path: str, body: Any = None) -> tuple[int, dict[str, str], Any]:
         """One call; returns (status, headers, decoded JSON). Raises GitHubError for any
@@ -284,7 +290,7 @@ class Proxy:
 
     def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """A GraphQL read's data; GitHub's errors in a 200 answer are a GitHubError too."""
-        _, _, doc = self.call("POST", "/github/graphql", {"query": query, "variables": variables})
+        _, _, doc = self.call("POST", self.gh("/graphql"), {"query": query, "variables": variables})
         errors = doc.get("errors") if isinstance(doc, dict) else None
         if errors:
             first = errors[0] if isinstance(errors[0], dict) else {}
@@ -464,7 +470,7 @@ class GitHub:
         self.proxy, self.repo, self.number = proxy, repo, number
 
     def pr(self) -> PR:
-        p = self.proxy.get(f"/github/repos/{self.repo}/pulls/{self.number}")
+        p = self.proxy.get(self.proxy.gh(f"/repos/{self.repo}/pulls/{self.number}"))
         return PR(
             repo=self.repo,
             number=self.number,
@@ -487,7 +493,7 @@ class GitHub:
         them as completed with conclusion action_required. A workflow's current run per
         event is its newest; older ones were superseded and no longer count."""
         runs = self.proxy.get_all(
-            f"/github/repos/{self.repo}/actions/runs",
+            self.proxy.gh(f"/repos/{self.repo}/actions/runs"),
             {"head_sha": head, "per_page": 100},
             "workflow_runs",
         )
@@ -507,7 +513,7 @@ class GitHub:
             return False
         for run_id in run_ids:
             try:
-                r = self.proxy.get(f"/github/repos/{self.repo}/actions/runs/{run_id}")
+                r = self.proxy.get(self.proxy.gh(f"/repos/{self.repo}/actions/runs/{run_id}"))
             except GitHubError as e:
                 if e.status == 404:
                     return False
@@ -517,12 +523,12 @@ class GitHub:
         return True
 
     def account_age_days(self, login: str, now: datetime) -> int:
-        user = self.proxy.get(f"/github/users/{login}")
+        user = self.proxy.get(self.proxy.gh(f"/users/{login}"))
         created = datetime.fromisoformat(str(user["created_at"]).replace("Z", "+00:00"))
         return (now - created).days
 
     def approve_run(self, run_id: int) -> None:
-        self.proxy.post(f"/github/repos/{self.repo}/actions/runs/{run_id}/approve", {})
+        self.proxy.post(self.proxy.gh(f"/repos/{self.repo}/actions/runs/{run_id}/approve"), {})
 
 
 def eligible(pr: PR, s: Settings) -> bool:

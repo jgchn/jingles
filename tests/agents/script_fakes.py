@@ -20,6 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENTS_DIR = REPO_ROOT / "config" / "agents"
 OWNER = "jgchn"
 REPO = "inference-sim/inference-sim"
+# Not the default, github, so the scripts are seen to call $JINGLES_CONNECTION.
+CONNECTION = "github-b"
 ALICE = "alice@example.com"  # commit email of the default PR author
 TOKEN = "run-token-for-tests"
 PAGE = 2  # list endpoints page at this size, so every reader follows Link headers
@@ -87,9 +89,9 @@ class FakeProxy:
         self.calls.append(f"{method} {path}")
         if path == "/state":
             return self._state(method, query, body)
-        if path == "/github/graphql":
+        if path == f"/{CONNECTION}/graphql":
             return self._graphql(body)
-        gh = path.removeprefix("/github")
+        gh = path.removeprefix(f"/{CONNECTION}")
         repo = re.escape(REPO)
         for pattern, fn in [
             (rf"^/repos/{repo}/pulls/(\d+)$", self._pr),
@@ -419,6 +421,7 @@ class Run:
             "JINGLES_RUN_DIR": str(self.tmp),
             "JINGLES_RUN_TOKEN_FILE": str(token),
             "JINGLES_PROXY_URL": self._servers[0].url,
+            "JINGLES_CONNECTION": CONNECTION,
             "JINGLES_MIRROR": str(self.mirror.path),
             "JINGLES_AGENTS_DIR": str(AGENTS_DIR),
             "ANTHROPIC_BASE_URL": self._servers[1].url,

@@ -226,9 +226,14 @@ def _strings(values: list[Any], key: str) -> list[str]:
 class Proxy:
     """api-proxy, with the run token from its 0400 file. The script holds no GitHub token."""
 
-    def __init__(self, base: str, token: str) -> None:
+    def __init__(self, base: str, token: str, connection: str = "github") -> None:
         self.base = base.rstrip("/")
         self.token = token
+        self.connection = connection
+
+    def gh(self, path: str) -> str:
+        """path on the run's own connection, where api-proxy takes GitHub's API."""
+        return f"/{self.connection}{path}"
 
     @classmethod
     def from_environ(cls, environ: dict[str, str]) -> "Proxy":
@@ -239,7 +244,8 @@ class Proxy:
             raise ScriptError(f"cannot read the run token: {e}") from e
         if not token:
             raise ScriptError("the run token file is empty")
-        return cls(_require(environ, "JINGLES_PROXY_URL"), token)
+        connection = environ.get("JINGLES_CONNECTION") or "github"
+        return cls(_require(environ, "JINGLES_PROXY_URL"), token, connection)
 
     def call(self, method: str, path: str, body: Any = None) -> tuple[int, dict[str, str], Any]:
         """One call; returns (status, headers, decoded JSON). Raises GitHubError for any
@@ -283,7 +289,7 @@ class Proxy:
 
     def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """A GraphQL read's data; GitHub's errors in a 200 answer are a GitHubError too."""
-        _, _, doc = self.call("POST", "/github/graphql", {"query": query, "variables": variables})
+        _, _, doc = self.call("POST", self.gh("/graphql"), {"query": query, "variables": variables})
         errors = doc.get("errors") if isinstance(doc, dict) else None
         if errors:
             first = errors[0] if isinstance(errors[0], dict) else {}
@@ -506,7 +512,7 @@ class GitHub:
         ]
 
     def pr(self) -> PR:
-        base = f"/github/repos/{self.repo}"
+        base = self.proxy.gh(f"/repos/{self.repo}")
         p = self.proxy.get(f"{base}/pulls/{self.number}")
         reviews = self._list(f"{base}/pulls/{self.number}/reviews")
         comments = self._list(f"{base}/issues/{self.number}/comments")
@@ -566,7 +572,7 @@ class GitHub:
         """My teams as org/slug, or None when GitHub won't show them (a token without
         Organization members read). Any other failure fails the run."""
         try:
-            teams = self._list("/github/user/teams")
+            teams = self._list(self.proxy.gh("/user/teams"))
         except GitHubError as e:
             if e.status == 403 and not e.refused:
                 return None
@@ -576,7 +582,7 @@ class GitHub:
     def commit_login(self, sha: str) -> str | None:
         """The login GitHub links a commit to, "" for no account, None if GitHub lacks it."""
         try:
-            commit = self.proxy.get(f"/github/repos/{self.repo}/commits/{sha}")
+            commit = self.proxy.get(self.proxy.gh(f"/repos/{self.repo}/commits/{sha}"))
         except GitHubError as e:
             if e.status in (404, 422):
                 return None
@@ -606,7 +612,7 @@ class GitHub:
 
     def reviewed_prs(self) -> set[int]:
         items = self.proxy.get_all(
-            "/github/search/issues",
+            self.proxy.gh("/search/issues"),
             {"q": f"repo:{self.repo} is:pr reviewed-by:{self.owner}", "per_page": 100},
             "items",
         )
@@ -614,7 +620,7 @@ class GitHub:
 
     def request_me(self) -> None:
         self.proxy.post(
-            f"/github/repos/{self.repo}/pulls/{self.number}/requested_reviewers",
+            self.proxy.gh(f"/repos/{self.repo}/pulls/{self.number}/requested_reviewers"),
             {"reviewers": [self.owner]},
         )
 
