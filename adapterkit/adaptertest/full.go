@@ -199,6 +199,19 @@ func FullInfo(things *Things) adapter.Info {
 				Scopes:  map[string]adapter.ScopeSpec{"own": {}},
 			}, errors.Join(errs...)
 		},
+		// A thing source takes one option, shade (default plain).
+		Options: func(kind core.SubjectKind, _ time.Duration, o map[string]any) (map[string]any, error) {
+			var errs []error
+			out := map[string]any{"shade": "plain"}
+			for _, k := range slices.Sorted(maps.Keys(o)) {
+				if v, ok := o[k].(string); k == "shade" && ok {
+					out[k] = v
+				} else {
+					errs = append(errs, fmt.Errorf("%s: not an option of a %s source", k, kind))
+				}
+			}
+			return out, errors.Join(errs...)
+		},
 		Open: func(_ context.Context, c adapter.Connection) (any, error) {
 			return &Full{Conn: c, Things: things}, nil
 		},

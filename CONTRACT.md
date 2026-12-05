@@ -22,13 +22,14 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
 | `internal/config` | `config.yaml`: settings, connections, and grants, parsed and validated; each connection's actions and scopes are kept as written and checked by its adapter (`Info.Actions`), whose vocabulary grants are checked against. Secrets never live in it. |
-| `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; an agent set is one agents ConfigMap. |
+| `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; a source's own options (the schedule's cron) are checked by its adapter (`Info.Options`); an agent set is one agents ConfigMap. |
 | `adapterkit/adapter` | The boundary between the core and an adapter: the four capability interfaces, the kind schema types, `Host` (what an adapter may ask of the controller), and the registry of compiled-in adapters. `internal/adapter` holds the controller's side, `Connections`. |
 | `adapterkit/rpc` | The wire between the controller and an adapter in its own process: HTTP+JSON under `/v1/`, `InterfaceVersion`, the error shape, and the wire snapshot the controller reads by its kind's schema. |
 | `adapterkit/serve` | The adapter's side of the wire: serves an adapter's `Info` and open connections, reads its mounted Secrets, and gives it a `Host` over the controller's host API; an adapter's main is `serve.Main(info)`. |
 | `adapterkit/remote` | The controller's side of the wire: a client whose open handles implement exactly the capabilities the adapter reports, and the host API server. |
 | `adapterkit/conformance` | Tests only: the suite every adapter's tests run over the real wire (Info, snapshots against schemas, Poll, API decisions, Workspace and Upkeep). |
 | `adapterkit/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
+| `internal/host` | The controller's side of `adapter.Host`: the store reads only the `jingles` connection is answered on (bounded windows, rows cut to what a summary shows). |
 | `internal/engine` | The watch and run loop: snapshots, triggers, first sight, holds, gates, the queue under the shared policy (one active run per subject, the global cap, pause, timeout, rounds, dormancy, retries), ends (`next:`, `ping:`), pings, and the stale-approval hook. |
 | `internal/adapter/github/client` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
 | `internal/adapter/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |

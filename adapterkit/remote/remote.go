@@ -56,6 +56,13 @@ func (c *Client) Check(ctx context.Context, req rpc.CheckRequest) (rpc.CheckResp
 	return resp, err
 }
 
+// Options runs the adapter's Info.Options on an agent file's source options.
+func (c *Client) Options(ctx context.Context, req rpc.OptionsRequest) (map[string]any, error) {
+	var resp rpc.OptionsResponse
+	err := c.caller().Call(ctx, rpc.PathOptions, nil, req, &resp)
+	return resp.Options, err
+}
+
 // DecodeSnapshot asks the adapter to read a snapshot the store kept before the
 // wire form (core.EncodeSnapshot), and returns it as the wire form.
 func (c *Client) DecodeSnapshot(ctx context.Context, stored string) (rpc.Wire, error) {

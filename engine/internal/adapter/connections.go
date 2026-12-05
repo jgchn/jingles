@@ -23,9 +23,10 @@ type Connections struct {
 	// Open opens a connection; nil means the registered adapter's Info.Open.
 	// Tests replace it to open adapters over fakes.
 	Open func(ctx context.Context, adapter string, c adapter.Connection) (any, error)
-	// Hosted are the handles of built-ins the controller opens itself, over its
-	// own state (the jingles API over the store), by adapter name.
-	Hosted map[string]any
+	// Host is the Host connection name is opened with, when Connection gave it
+	// none; nil leaves it none. A built-in is opened with only its name and
+	// this Host, as in its own pod.
+	Host func(name string) adapter.Host
 
 	mu   sync.Mutex
 	open map[string]*opened
@@ -47,10 +48,19 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	// What a connection is opened with is compared without its Host, the
+	// controller's own, which need not compare equal to itself.
+	host := c.Host
+	c.Host = nil
 	if o := cs.open[name]; o != nil && o.adapter == adp && reflect.DeepEqual(o.conn, c) {
 		return o.handle, nil
 	}
-	h, err := cs.openOne(ctx, adp, c)
+	if host == nil && cs.Host != nil {
+		host = cs.Host(name)
+	}
+	withHost := c
+	withHost.Host = host
+	h, err := cs.openOne(ctx, adp, withHost)
 	if err != nil {
 		return nil, fmt.Errorf("opening connection %s: %w", name, err)
 	}
@@ -62,9 +72,6 @@ func (cs *Connections) Handle(ctx context.Context, name string) (any, error) {
 }
 
 func (cs *Connections) openOne(ctx context.Context, adp string, c adapter.Connection) (any, error) {
-	if h, ok := cs.Hosted[adp]; ok && adapter.Builtin(adp) {
-		return h, nil
-	}
 	// A built-in has no outside system for a test to fake.
 	if cs.Open != nil && !adapter.Builtin(adp) {
 		return cs.Open(ctx, adp, c)

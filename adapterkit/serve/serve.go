@@ -61,6 +61,7 @@ func Handler(c Config) http.Handler {
 		return rpc.InfoOf(c.Info), nil
 	}))
 	mux.HandleFunc("POST "+rpc.PathCheck, rpc.Handler(s.check))
+	mux.HandleFunc("POST "+rpc.PathOptions, rpc.Handler(s.options))
 	mux.HandleFunc("POST "+rpc.PathOpen, s.openConn)
 	mux.HandleFunc("POST "+rpc.PathDecode, rpc.Handler(func(_ *http.Request, req *rpc.DecodeRequest) (rpc.SnapshotResponse, error) {
 		snap, err := core.DecodeSnapshot(req.Stored)
@@ -94,6 +95,15 @@ func (s *server) check(_ *http.Request, req *rpc.CheckRequest) (rpc.CheckRespons
 		out.Vocabulary = &v
 	}
 	return out, errors.Join(errs...)
+}
+
+func (s *server) options(_ *http.Request, req *rpc.OptionsRequest) (rpc.OptionsResponse, error) {
+	f := s.c.Info.Options
+	if f == nil {
+		return rpc.OptionsResponse{}, fmt.Errorf("%w: adapter %s takes no source options", rpc.ErrNotImplemented, s.c.Info.Name)
+	}
+	opts, err := f(req.Kind, req.Every, req.Options)
+	return rpc.OptionsResponse{Options: opts}, errors.Join(parts(err)...)
 }
 
 // parts are err's problems: a joined error's parts, else err itself.

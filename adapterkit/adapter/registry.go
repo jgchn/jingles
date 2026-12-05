@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
 )
@@ -134,13 +135,25 @@ type Info struct {
 	// (actions.pr.x.rest[0].path: ...). Nil means a connection of the adapter
 	// has neither.
 	Actions func(d Definitions) (Vocabulary, error)
+	// Options, when set, means an agent file's source: on the adapter takes
+	// options of its own: its keys other than connection, kind, every,
+	// ignore_checks, and closed_within, as plain JSON data (the schedule's
+	// schedule, tz, and catch_up). It checks them when the file loads, for a
+	// source of kind polled every every, and returns them resolved (defaults
+	// filled in) as Watch.Options carries them for the agent; they cross the
+	// wire, so they are plain JSON data too. An error fails the file, each part
+	// of a joined error one problem. Nil means its sources take no options.
+	Options func(kind core.SubjectKind, every time.Duration, options map[string]any) (map[string]any, error)
 	// Open starts one connection. Its result implements the interface of each
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)
 	// Builtin marks an adapter with nothing outside to reach and no secret (the
 	// schedule): config.yaml has no connection of it. It is its subjects' origin
-	// under its own name, opened once with an empty Connection, and an agent
-	// needs no grant entry on it.
+	// under its own name, opened once with a Connection of only that name and
+	// its Host, and an agent needs no grant entry on it. An agent file's source:
+	// names a built-in source by an option of its name (source: { schedule:
+	// <cron> }); its subjects are new by nature, so the agent runs once on each
+	// one's first sight and takes no triggers or first_sight.
 	Builtin bool
 }
 

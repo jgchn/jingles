@@ -11,7 +11,8 @@
 // the run's subject, and secrets stay in the engine.
 //
 // It has no connection in config.yaml, since it reaches nothing outside and
-// needs no secret; the controller opens it over its store.
+// needs no secret. It reads the engine's data through its Host's StoreReader,
+// which only the jingles connection is answered on.
 package jingles
 
 import (
@@ -44,8 +45,9 @@ const (
 
 const (
 	// MaxWindow bounds since..until, so one call reads at most a month.
-	MaxWindow = 31 * 24 * time.Hour
-	// DefaultLimit and MaxLimit bound the rows of one page.
+	MaxWindow = adapter.MaxReadWindow
+	// DefaultLimit and MaxLimit bound the rows of one page (one more is read,
+	// within adapter.MaxReadRows, to tell whether there is a next).
 	DefaultLimit = 200
 	MaxLimit     = 500
 	maxText      = 200 // bytes of an error or summary kept per row
@@ -57,8 +59,11 @@ func init() {
 		Capabilities: []adapter.Capability{adapter.CapAPI},
 		Builtin:      true,
 		Actions:      Actions,
-		Open: func(context.Context, adapter.Connection) (any, error) {
-			return nil, errors.New("the jingles API is opened by the controller, over its store")
+		Open: func(_ context.Context, c adapter.Connection) (any, error) {
+			if c.Host == nil {
+				return nil, errors.New("the jingles API reads the engine's store through its Host, and has none")
+			}
+			return New(c.Host, nil), nil
 		},
 	})
 }
@@ -69,23 +74,16 @@ func Actions(adapter.Definitions) (adapter.Vocabulary, error) {
 	return adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{ActionRuns: spec, ActionAudit: spec}}, nil
 }
 
-// Reader is the part of the store the API reads, and nothing that writes.
-type Reader interface {
-	RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error)
-	AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error)
-	GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapshot, error)
-}
-
 // API is the open jingles API.
 type API struct {
-	r     Reader
+	r     adapter.StoreReader
 	clock core.Clock
 }
 
 var _ adapter.API = (*API)(nil)
 
 // New is the API over r; clock gives until's default, now.
-func New(r Reader, clock core.Clock) *API {
+func New(r adapter.StoreReader, clock core.Clock) *API {
 	if clock == nil {
 		clock = core.SystemClock{}
 	}
@@ -240,8 +238,8 @@ func (a *API) runs(ctx context.Context, p page) (any, error) {
 		l, ok := labels[r.Subject]
 		if !ok {
 			// A subject retention dropped has no label; its key still names it.
-			if snap, err := a.r.GetSubject(ctx, r.Subject); err == nil {
-				l = [2]string{snap.Label(), snap.URL()}
+			if label, link, err := a.r.SubjectLabel(ctx, r.Subject); err == nil {
+				l = [2]string{label, link}
 			}
 			labels[r.Subject] = l
 		}

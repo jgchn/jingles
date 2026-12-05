@@ -429,7 +429,7 @@ Listener and script pods get their own role labels, no service account token, an
 
 ### The engine's own data
 
-Built in as the `jingles` API (`engine/internal/adapter/jingles`): read-only, through `api-proxy`, with no connection in `config.yaml` (it reaches nothing outside and needs no secret; the controller opens it over its store, through a read-only interface). It serves two actions:
+Built in as the `jingles` API (`engine/internal/adapter/jingles`): read-only, through `api-proxy`, with no connection in `config.yaml` (it reaches nothing outside and needs no secret; it reads the engine's store through its Host, a bounded read-only window that only the `jingles` connection is answered on). It serves two actions:
 
 | Path | Action | Each row |
 |---|---|---|

@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -88,6 +87,9 @@ func (hs *Hosts) For(conn string) *Host {
 	h := hs.m[conn]
 	if h == nil {
 		h = &Host{d: &hs.d, conn: conn}
+		if conn == Jingles {
+			h.StoreReads = StoreReads{Store: hs.d.Store}
+		}
 		hs.m[conn] = h
 	}
 	return h
@@ -106,6 +108,8 @@ func DataDir(dataDir, conn string) string { return filepath.Join(dataDir, "adapt
 
 // Host is one connection's adapter.Host.
 type Host struct {
+	// StoreReads has the store only for the jingles connection.
+	StoreReads
 	d    *Deps
 	conn string
 }
@@ -317,33 +321,4 @@ func (h *Host) Alert(ctx context.Context, kind, text string) error {
 		return errors.New("no alerts are configured")
 	}
 	return h.d.Alerts(ctx, core.Alert{Kind: kind, Text: text})
-}
-
-func (h *Host) storeReads() error {
-	if h.conn != Jingles {
-		return fmt.Errorf("connection %s may not read the store", h.conn)
-	}
-	return nil
-}
-
-func (h *Host) RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error) {
-	if err := h.storeReads(); err != nil {
-		return nil, err
-	}
-	runs, err := h.d.Store.RunsQueued(ctx, since, until, agent, after, limit)
-	for _, r := range runs {
-		r.TokenHash = ""
-	}
-	return runs, err
-}
-
-func (h *Host) AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error) {
-	if err := h.storeReads(); err != nil {
-		return nil, err
-	}
-	es, err := h.d.Store.AuditBetween(ctx, since, until, agent, afterRun, afterSeq, limit)
-	for _, e := range es {
-		e.Body = ""
-	}
-	return es, err
 }

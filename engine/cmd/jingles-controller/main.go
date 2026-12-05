@@ -33,7 +33,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
-	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -150,7 +149,8 @@ func serve(ctx context.Context, o options) error {
 			}
 			return adp, c, nil
 		},
-		Hosted: map[string]any{jingles.Name: jingles.New(st, clock)},
+		// Built-ins have no config.yaml connection; they open with their Host only.
+		Host: func(name string) adapter.Host { return hosts.For(name) },
 	}
 
 	sets = k8s.NewAgentSets(kube, ns, first.Cluster.AgentsLabel, func(cm string, err error) {

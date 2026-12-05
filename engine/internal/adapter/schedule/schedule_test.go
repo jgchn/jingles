@@ -3,7 +3,9 @@ package schedule
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,12 +60,12 @@ func TestFallBackRunsEachSlotOnce(t *testing.T) {
 		{"30 1 * * *", []string{"digest@2026-11-01T01:30"}},
 		{"0 8 * * *", []string{"digest@2026-11-01T08:00"}},
 	} {
-		spec, err := Parse(tt.cron, "America/New_York", time.Hour)
+		opts, err := Options(KindSlot, time.Minute, map[string]any{OptSchedule: tt.cron, OptTZ: "America/New_York"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := adapter.Watch{Kind: KindSlot, Agents: map[string]adapter.Grant{"digest": {}},
-			Options: map[string]any{"digest": spec}, Last: map[core.SubjectKey]core.Snapshot{}}
+			Options: map[string]any{"digest": opts}, Last: map[core.SubjectKey]core.Snapshot{}}
 		var keys []string
 		for now := time.Date(2026, 11, 1, 0, 0, 0, 0, ny); now.Before(time.Date(2026, 11, 1, 9, 0, 0, 0, ny)); now = now.Add(time.Minute) {
 			w.Now = now
@@ -99,4 +101,34 @@ func hourly(n int) []string {
 		out = append(out, fmt.Sprintf("digest@2026-11-01T%02d:00", h))
 	}
 	return out
+}
+
+// Options are checked as an agent file gives them (YAML read as JSON) and come
+// back as strings, so they cross the wire unchanged.
+func TestOptions(t *testing.T) {
+	got, err := Options(KindSlot, time.Minute, map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC"})
+	want := map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: "1h0m0s"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("defaults: %v, %v", got, err)
+	}
+	if got, err := Options(KindSlot, time.Minute, map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: float64(7200)}); err != nil || got[OptCatchUp] != "2h0m0s" {
+		t.Errorf("catch_up in seconds: %v, %v", got, err)
+	}
+	for _, tt := range []struct {
+		name string
+		o    map[string]any
+		want []string
+	}{
+		{"bad cron and tz", map[string]any{OptSchedule: "0 8 * *", OptTZ: "EST"}, []string{"want 5 cron fields", "an IANA time zone"}},
+		{"under every", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: "1m"}, []string{"catch_up (1m0s) must be at least every (5m0s)"}},
+		{"unknown option", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", "cron": "x"}, []string{"cron: not an option"}},
+		{"not a duration", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: true}, []string{"catch_up: want a duration"}},
+	} {
+		_, err := Options(KindSlot, 5*time.Minute, tt.o)
+		for _, w := range tt.want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, w)
+			}
+		}
+	}
 }

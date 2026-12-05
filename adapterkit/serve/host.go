@@ -126,6 +126,12 @@ func (h *host) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapsh
 	return rpc.Local(resp.Snapshot)
 }
 
+func (h *host) SubjectLabel(ctx context.Context, key core.SubjectKey) (string, string, error) {
+	var resp rpc.LabelResponse
+	err := h.call(ctx, rpc.PathSubjectLabel, rpc.SubjectRequest{Key: key}, &resp)
+	return resp.Label, resp.URL, err
+}
+
 func (h *host) GetRecord(ctx context.Context, collection, id string) (adapter.Record, error) {
 	var resp rpc.RecordResponse
 	err := h.call(ctx, rpc.PathGetRecord, rpc.RecordRequest{Collection: collection, ID: id}, &resp)

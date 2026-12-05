@@ -113,6 +113,10 @@ func hostRoutes(mux *http.ServeMux) {
 		w, err := rpc.Encode(snap)
 		return rpc.SnapshotResponse{Snapshot: w}, err
 	})
+	hostRoute(mux, rpc.PathSubjectLabel, func(ctx context.Context, h adapter.Host, req *rpc.SubjectRequest) (rpc.LabelResponse, error) {
+		label, url, err := h.SubjectLabel(ctx, req.Key)
+		return rpc.LabelResponse{Label: label, URL: url}, err
+	})
 	hostRoute(mux, rpc.PathGetRecord, func(ctx context.Context, h adapter.Host, req *rpc.RecordRequest) (rpc.RecordResponse, error) {
 		rec, err := h.GetRecord(ctx, req.Collection, req.ID)
 		return rpc.RecordResponse{Record: rec}, err

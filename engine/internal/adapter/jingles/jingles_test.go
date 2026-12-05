@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/conformance"
 	"github.com/jgchn/jingles/adapterkit/core"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
@@ -59,7 +62,7 @@ func TestRunsThroughProxy(t *testing.T) {
 	clock := core.NewFakeClock(t0)
 	conns := &engadapter.Connections{
 		Connection: func(string) (string, adapter.Connection, error) { return "", adapter.Connection{}, fmt.Errorf("none") },
-		Hosted:     map[string]any{jingles.Name: jingles.New(st, clock)},
+		Host:       func(string) adapter.Host { return host.New(host.Deps{Store: st}).For(host.Jingles) },
 	}
 	px := proxy.New(proxy.Deps{
 		Store: st, Config: func() *config.Config { return cfg }, Clock: clock,
@@ -104,7 +107,8 @@ func TestRunsThroughProxy(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 
-	since := t0.Add(-24 * time.Hour).Format(time.RFC3339)
+	// The adapter's clock is the system's, so every window names its until.
+	since := t0.Add(-24*time.Hour).Format(time.RFC3339) + "&until=" + t0.Format(time.RFC3339)
 	code, body := get(digest, "/jingles/runs?since="+since+"&limit=1")
 	var got struct {
 		Runs []jingles.Run
@@ -129,10 +133,31 @@ func TestRunsThroughProxy(t *testing.T) {
 	for name, c := range map[string]struct{ tok, path, want string }{
 		"no grant on jingles": {reviewer, "/jingles/runs?since=" + since, "no grant on jingles"},
 		"audit not granted":   {digest, "/jingles/audit?since=" + since, "no grant for jingles.audit.read"},
-		"window too long":     {digest, "/jingles/runs?since=" + t0.Add(-32*24*time.Hour).Format(time.RFC3339), "at most 31 days"},
+		"window too long":     {digest, "/jingles/runs?since=" + t0.Add(-32*24*time.Hour).Format(time.RFC3339) + "&until=" + t0.Format(time.RFC3339), "at most 31 days"},
 	} {
 		if code, body := get(c.tok, c.path); code/100 != 4 || !strings.Contains(body, c.want) {
 			t.Errorf("%s: %d %s", name, code, body)
 		}
+	}
+}
+
+// Opened with only its name and a Host, as in its own pod, the API reads the
+// store through the host API.
+func TestOverRPC(t *testing.T) {
+	ctx := context.Background()
+	h := adaptertest.NewHost()
+	pr := adaptertest.Key(adaptertest.KindItem, "7")
+	h.AddRun(&core.Run{ID: 1, Agent: "pr-reviewer", Subject: pr, Status: core.RunSucceeded, EndState: "READY", CreatedAt: t0.Add(-time.Hour)})
+	h.AddSubject(&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "7"})
+	info, _ := adapter.Lookup(jingles.Name)
+	api := conformance.Start(t, *info, adapter.Connection{Name: jingles.Name}, h).Handle.(adapter.API)
+	call := adapter.Call{Run: &core.Run{ID: 2, Agent: "daily-digest"}, Method: http.MethodGet, Path: "/runs",
+		RawQuery: "since=" + t0.Add(-24*time.Hour).Format(time.RFC3339) + "&until=" + t0.Format(time.RFC3339),
+		Log:      &adaptertest.Ledger{Host: h, E: core.AuditEntry{RunID: 2, Agent: "daily-digest"}}}
+	resp, err := api.Handle(ctx, call, adapter.Grant{Agent: "daily-digest", Read: []adapter.Act{{Action: jingles.ActionRuns}}})
+	var got struct{ Runs []jingles.Run }
+	if err != nil || resp.Status != http.StatusOK || json.Unmarshal(resp.Body, &got) != nil ||
+		len(got.Runs) != 1 || got.Runs[0].EndState != "READY" || got.Runs[0].Label != "7" {
+		t.Errorf("runs: %v %d %s", err, resp.Status, resp.Body)
 	}
 }
