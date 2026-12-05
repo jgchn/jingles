@@ -128,6 +128,10 @@ func TestAssignerRequestsMe(t *testing.T) {
 	if got := w.gh.subs[1].requested; !slices.Equal(got, []string{owner}) {
 		t.Errorf("requested = %v", got)
 	}
+	// The request is the reviewer's trigger on the next look, as the next poll's today.
+	w.step()
+	w.step()
+	w.wantRuns(1, "pr-assigner/first_sight/succeeded/ASSIGN", "pr-reviewer/first_request/succeeded/CLOSED")
 	// Its caches (commit emails, my reviewed PRs), the request, then the decision.
 	w.wantAudit(1, "pr-assigner", "state.write/ok", "state.write/ok", "pr.review.request/ok", "state.write/ok")
 	if v, _, err := w.st.GetScriptKey(w.ctx, "pr-assigner", "commit_emails"); err != nil || !strings.Contains(string(v), "alice") {

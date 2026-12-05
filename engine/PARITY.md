@@ -2,12 +2,51 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 200 mapped so far: 146 covered, 54 dropped on purpose, 0 open.
+569 tests in 34 files; 272 mapped so far: 203 covered, 69 dropped on purpose, 0 open.
 
-Still to map: `test_assigner.py`, `test_ci_approver.py`, `test_controller.py`, `test_core_fix_payload.py`, `test_core_github.py`, `test_core_poller.py`, `test_core_statemachine.py`, `test_deploy_configure.py`, `test_deploy_transcript.py`, `test_e2e.py`, `test_fixing.py`, `test_handoff.py`, `test_image.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+Still to map: `test_core_github.py`, `test_core_poller.py`, `test_core_statemachine.py`, `test_deploy_configure.py`, `test_fixing.py`, `test_handoff.py`, `test_issues.py`, `test_jobs_launcher.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
+
+## test_assigner.py
+
+32 tests: 31 covered, 1 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_lines_i_wrote_go_to_the_model_and_assign_requests_my_review` | covered | `tests/agents/test_assigner_script.py::test_lines_i_wrote_go_to_the_model_and_assign_requests_my_review` |
+| `test_model_skip_is_recorded_without_a_request` | covered | `tests/agents/test_assigner_script.py::test_model_skip_is_recorded_without_a_request` |
+| `test_nothing_connecting_me_skips_without_the_model` | covered | `tests/agents/test_assigner_script.py::test_nothing_connecting_me_skips_without_the_model` |
+| `test_a_mention_assigns_without_the_model` | covered | `tests/agents/test_assigner_script.py::test_a_mention_assigns_without_the_model` |
+| `test_a_mention_in_code_does_not_count` | covered | `tests/agents/test_assigner_script.py::test_a_mention_in_code_does_not_count` |
+| `test_a_sensitive_path_assigns` | covered | `tests/agents/test_assigner_script.py::test_a_sensitive_path_assigns` |
+| `test_reverting_my_commit_assigns` | covered | `tests/agents/test_assigner_script.py::test_reverting_my_commit_assigns` |
+| `test_reverting_my_pr_assigns` | covered | `tests/agents/test_assigner_script.py::test_reverting_my_pr_assigns` |
+| `test_an_approval_covers_it` | covered | `tests/agents/test_assigner_script.py::test_an_approval_covers_it` |
+| `test_a_bot_approval_does_not_cover_it` | covered | `tests/agents/test_assigner_script.py::test_a_bot_approval_does_not_cover_it` |
+| `test_a_bigger_owner_reviewing_covers_it` | covered | `tests/agents/test_assigner_script.py::test_a_bigger_owner_reviewing_covers_it` |
+| `test_the_default_branch_comes_from_github_not_the_mirror_head` | covered | `tests/agents/test_assigner_script.py::test_the_default_branch_comes_from_github_not_the_mirror_head` |
+| `test_a_base_branch_of_mine_is_building_on_my_work` | covered | `tests/agents/test_assigner_script.py::test_a_base_branch_of_mine_is_building_on_my_work` |
+| `test_linked_discussion_i_took_part_in_is_evidence` | covered | `tests/agents/test_assigner_script.py::test_linked_discussion_i_took_part_in_is_evidence` |
+| `test_a_reference_to_nothing_is_skipped_not_unknown` | covered | `tests/agents/test_assigner_script.py::test_a_reference_to_nothing_is_skipped_not_unknown` |
+| `test_a_bot_mention_does_not_assign` | covered | `tests/agents/test_assigner_script.py::test_a_bot_mention_does_not_assign` |
+| `test_codeowners_and_past_reviews_are_evidence` | covered | `tests/agents/test_assigner_script.py::test_codeowners_and_past_reviews_are_evidence` |
+| `test_commit_emails_resolve_once_through_the_api` | covered | `tests/agents/test_assigner_script.py::test_commit_emails_resolve_once_through_the_api_and_are_kept` (kept across PRs in the keyed record commit_emails) |
+| `test_an_email_github_cant_resolve_is_tried_once_per_decision` | covered | `tests/agents/test_assigner_script.py::test_an_email_github_cant_resolve_is_tried_once_per_decision` |
+| `test_candidates_leave_out_drafts_mine_requested_and_decided` | covered | `tests/agents/test_assigner_script.py::test_no_candidate_is_decided` (and the grant's subjects and pr-assigner.md's candidate trigger (engine/internal/e2e/scenarios_test.go:TestAssignerRequestsMe)) |
+| `test_a_pr_that_requested_me_before_is_no_candidate` | covered | `tests/agents/test_assigner_script.py::test_a_pr_that_requested_me_before_is_no_candidate` |
+| `test_bad_replies_record_an_error_after_three_tries` | covered | `tests/agents/test_assigner_script.py::test_bad_replies_record_an_error_after_three_tries` |
+| `test_llm_failure_alerts_and_skips_the_model_for_the_cycle` | covered | `tests/agents/test_assigner_script.py::test_a_model_failure_leaves_the_head_undecided` (the engine reruns it with backoff: engine/internal/engine/retry_test.go:TestRetries; skipping the model for the rest of a cycle is a per-cycle cap, dropped) |
+| `test_a_refused_request_records_an_error` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
+| `test_poller_requests_and_the_next_poll_starts_the_reviewer` | covered | `engine/internal/e2e/scenarios_test.go:TestAssignerRequestsMe` (the request, then the reviewer's first_request run) |
+| `test_digest_says_why_i_was_self_assigned` | dropped | the digest goes with Chime (Decisions: alerts and Slack) |
+| `test_parse_reply_takes_the_last_line` | covered | `tests/agents/test_assigner_script.py::test_parse_reply_takes_the_last_line` |
+| `test_no_rule_skip_when_the_lookup_budget_runs_out` | covered | `tests/agents/test_assigner_script.py::test_no_rule_skip_when_the_lookup_budget_runs_out` |
+| `test_glob_regex` | covered | `tests/agents/test_script_shared.py::test_glob_regex` |
+| `test_codeowners_last_match_wins_and_gitignore_anchoring` | covered | `tests/agents/test_assigner_script.py::test_codeowners_last_match_wins_and_gitignore_anchoring` |
+| `test_references_and_mentions_skip_code` | covered | `tests/agents/test_assigner_script.py::test_references_and_mentions_skip_code` |
+| `test_old_ranges_and_go_symbols` | covered | `tests/agents/test_assigner_script.py::test_old_ranges_and_go_symbols` |
 
 ## test_build_pages.py
 
@@ -142,6 +181,38 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_connect_retries_with_backoff` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
 | `test_stop_ends_connect_retries` | dropped | Chime's Slack bot goes (Decisions: alerts and Slack); the digest, commands, and summaries come back as later agents |
 
+## test_ci_approver.py
+
+25 tests: 20 covered, 5 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_ordinary_code_goes_to_the_model_and_suggest_mode_only_tells_me` | covered | `tests/agents/test_ci_approver_script.py::test_ordinary_code_goes_to_the_model_and_suggest_mode_only_tells_me` |
+| `test_auto_mode_approves_what_the_model_finds_safe` | covered | `tests/agents/test_ci_approver_script.py::test_auto_mode_approves_what_the_model_finds_safe` |
+| `test_not_safe_escalates_with_the_concerns_even_in_auto_mode` | covered | `tests/agents/test_ci_approver_script.py::test_not_safe_escalates_with_the_concerns_even_in_auto_mode` |
+| `test_a_dependency_change_is_pointed_out_to_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_a_dependency_change_is_pointed_out_to_the_model` |
+| `test_bad_replies_retry_then_record_an_error` | covered | `tests/agents/test_ci_approver_script.py::test_bad_replies_record_an_error_that_needs_my_look` |
+| `test_model_down_skips_the_rest_of_the_cycle` | covered | `tests/agents/test_ci_approver_script.py::test_a_model_failure_leaves_the_head_undecided` (the engine reruns it with backoff (retry_test.go:TestRetries); the per-cycle skip is a per-cycle cap, dropped) |
+| `test_what_a_person_must_see_escalates_without_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_what_a_person_must_see_escalates_without_the_model` |
+| `test_a_diff_too_long_to_judge_escalates` | covered | `tests/agents/test_ci_approver_script.py::test_a_diff_too_long_to_judge_escalates` |
+| `test_a_new_account_with_no_contributions_escalates` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_account_with_no_contributions_escalates` |
+| `test_a_new_account_that_contributed_goes_to_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_account_that_contributed_goes_to_the_model` |
+| `test_docs_only_are_approved_without_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_docs_only_are_approved_without_the_model` |
+| `test_merging_the_base_branch_keeps_the_approval_without_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_merging_the_base_branch_keeps_the_approval_without_the_model` |
+| `test_a_new_push_is_judged_on_what_changed_since_the_approval` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_push_is_judged_on_what_changed_since_the_approval` |
+| `test_a_new_push_that_touches_ci_escalates_again` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_push_that_touches_ci_escalates_again` |
+| `test_candidates` | covered | `tests/agents/test_ci_approver_script.py::test_no_candidate_is_decided` (and pr-ci-approver.md's held trigger and the grant's subjects (engine/internal/e2e/scenarios_test.go:TestCIApproverSuggests); the per-cycle cap is dropped) |
+| `test_runs_approved_on_github_are_recorded_as_someone_elses` | covered | `tests/agents/test_ci_approver_script.py::test_runs_i_approved_on_github_are_recorded_when_they_leave_the_hold` (the released trigger brings the script back: engine/internal/engine/scripts_test.go:TestShippedScriptAgents) |
+| `test_a_push_before_the_approval_leaves_the_runs_held` | covered | `tests/agents/test_ci_approver_script.py::test_a_push_before_the_approval_leaves_the_runs_held` |
+| `test_a_token_without_actions_write_alerts_and_tells_me` | covered | `tests/agents/test_ci_approver_script.py::test_a_refused_approval_tells_me` (through the ci_approve_failed ping) |
+| `test_no_agent_config_means_no_decision` | dropped | the criteria ship in the pinned agents ConfigMap with the script, so a run always has them (tests/agents/test_assigner_script.py::test_the_criteria_are_the_agent_files_body) |
+| `test_approve_command_approves_whatever_the_verdict` | dropped | /approveci goes with the control issue (Decisions); approve on GitHub, which the CI approver records |
+| `test_approve_command_on_an_undecided_head_records_my_decision` | dropped | /approveci goes with the control issue (Decisions) |
+| `test_parse_reply_reads_the_last_line` | covered | `tests/agents/test_ci_approver_script.py::test_parse_reply_reads_the_last_line` |
+| `test_the_poller_decides_and_refetches_held_prs` | covered | `engine/internal/e2e/scenarios_test.go:TestCIApproverSuggests` (held CI is re-snapshotted every cycle: engine/internal/engine/scenarios_test.go:TestScenarios (CI awaiting approval keeps the hold shut)) |
+| `test_approveci_on_the_control_issue` | dropped | the control issue goes at cutover (Decisions) |
+| `test_the_digest_says_ci_waits_for_approval` | dropped | the digest goes with Chime (Decisions: alerts and Slack) |
+
 ## test_control.py
 
 11 tests: 0 covered, 11 dropped, 0 open.
@@ -159,6 +230,56 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
 | `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
 | `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+
+## test_controller.py
+
+3 tests: 1 covered, 2 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_main_serves_health_and_stops_on_sigterm` | covered | `engine/cmd/jingles-controller/main_test.go:TestServesHealthAndStopsOnCancel` |
+| `test_controller_module_does_not_load_slack_bolt` | dropped | there is no Slack bot to load (Decisions: alerts and Slack) |
+| `test_control_issue_is_read_with_the_read_only_token` | dropped | the control issue goes at cutover (Decisions) |
+
+## test_core_fix_payload.py
+
+3 tests: 0 covered, 3 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_parse_fix_keeps_known_fields_only` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
+| `test_parse_fix_rejects` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
+| `test_run_result_round_trips_fix_fields` | dropped | $FIX_OUT goes; the fixer pushes, replies, and comments through api-proxy (Part 4), and its result is core.RunResult |
+
+## test_deploy_transcript.py
+
+4 tests: 0 covered, 4 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_cats_the_run_transcript_in_the_controller` | dropped | deploy/transcript.sh is the Python deploy's, which stays until the Python controller is deleted; a Go run's transcript is runs/<id>/transcript.jsonl on jingles-engine-data |
+| `test_namespace_from_env_file_or_variable` | dropped | deploy/transcript.sh is the Python deploy's, which stays until the Python controller is deleted; a Go run's transcript is runs/<id>/transcript.jsonl on jingles-engine-data |
+| `test_rejects_a_non_numeric_run_id` | dropped | deploy/transcript.sh is the Python deploy's, which stays until the Python controller is deleted; a Go run's transcript is runs/<id>/transcript.jsonl on jingles-engine-data |
+| `test_needs_exactly_one_argument` | dropped | deploy/transcript.sh is the Python deploy's, which stays until the Python controller is deleted; a Go run's transcript is runs/<id>/transcript.jsonl on jingles-engine-data |
+
+## test_e2e.py
+
+1 tests: 1 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_team_request_to_submitted_pending_review` | covered | `engine/internal/e2e/scenarios_test.go:TestMyPRLoop` (the whole loop in one process; team requests in engine/internal/github/snapshot_test.go:TestReviewRequests, a submitted pending review in engine/internal/builtin/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback) |
+
+## test_image.py
+
+4 tests: 4 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_worktree_copy_into_an_unowned_mount_root` | covered | `engine/internal/sandbox/image_test.go:TestImageCopiesIntoAnUnownedMountRoot` (gated on JINGLES_IMAGE_TEST) |
+| `test_worktree_copy_fails_on_an_unreadable_entry` | covered | `engine/internal/sandbox/image_test.go:TestImageCopyFailsOnAnUnreadableEntry` (gated on JINGLES_IMAGE_TEST) |
+| `test_deps_prefetch_with_real_npm_and_go` | covered | `engine/internal/sandbox/image_test.go:TestImageDepsPrefetchWithRealNpmAndGo` (gated on JINGLES_IMAGE_TEST) |
+| `test_mirror_clone_of_a_large_repo_stays_small` | covered | `engine/internal/mirror/image_test.go:TestImageMirrorCloneOfALargeRepoStaysSmall` (gated on JINGLES_IMAGE_TEST) |
 
 ## test_jobs_agent_run.py
 
