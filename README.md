@@ -5,6 +5,12 @@
   </picture>
 </h1>
 
+## The Go rewrite
+
+The controller is being rewritten in Go as a generic engine that runs agents defined by files: the engine is in [`engine/`](engine/), its design is [generic-agents.md](generic-agents.md), the agents and their grants are in [`config/agents/`](config/agents/), and deploying it, with the cutover from the Python controller and the rollback, is [engine/deploy/README.md](engine/deploy/README.md). Until that cutover, the Python controller this README describes is what runs, and it is legacy: it goes once the Go controller has replaced it.
+
+## The Python controller
+
 Always-on personal PR assistant. **Jingles** is a single controller process that polls GitHub for PRs that request my review (directly or through a team) and my own PRs, runs one Claude Code agent Job per PR, runs the agent's tests in network-isolated sandbox Jobs, and puts every review on GitHub as my pending review, which only I see until I submit it there (or, in `auto` mode, as a COMMENT review). With `FIXER=on`, a fixer loop keeps my own PRs conflict-free, green, and answered: the agent commits locally and the controller pushes for it. With `assigner.enabled`, the assigner requests my review on others' PRs that need me (I wrote the lines they change, I'm in their discussion, they touch sensitive paths), so those get a reviewer too. With `ci_approver.enabled`, the CI approver judges whether an outside contributor's PR is safe to run in CI when GitHub holds its runs for approval, and tells me (or, in `auto` mode, approves it), so CI and the reviewer don't stall. With `issues.enabled`, an issue reviewer handles every open issue as I would (closes what no longer holds, comments when it adds something, assigns me or asks the right person), and assigning me starts an issue implementer that opens a draft PR for the reviewer and fixer. Nothing on the cluster accepts inbound traffic but the kubelet probes and the agents' sandbox API. **Chime** is its Slack bot: a daily digest with a status line, `/pr` commands, and alerts; pause, resume, digest, and re-review also work as comments on a public control issue. A GitHub Actions workflow publishes a public PR board, the Jingles Board, with turnaround metrics to GitHub Pages.
 
 - Design: [DESIGN.md](DESIGN.md)

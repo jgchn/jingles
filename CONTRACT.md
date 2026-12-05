@@ -1,5 +1,7 @@
 # v0 build contract
 
+> This is the build contract of the Python controller in `src/jingles/`, which is legacy until the cutover to the Go rewrite. For the Go engine, see [generic-agents.md](generic-agents.md) and [`engine/`](engine/).
+
 Four owners build v0 in parallel against the scaffold on `main`: **core**, **jobs**, **chime**, **deploy**. (The status page and its **web** owner are gone since DESIGN.md rev 11.) They can't talk to each other, so this file plus the docstrings in the stub modules are the whole agreement. DESIGN.md is the source for behavior; where it and a docstring disagree on an interface, the docstring wins.
 
 ## Ground rules
