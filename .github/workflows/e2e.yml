@@ -4,7 +4,12 @@ name: End to end
 # adapter wired to its mock connection, an agent run through real triggers, proxy calls,
 # and end actions, then an adapter-only change that must leave the controller alone.
 # The images build here from main's layer caches (image.yml's and runtime-image.yml's),
-# which this workflow only reads, and are loaded into kind, never pushed.
+# and are loaded into kind, never pushed. This workflow only reads those caches, as a PR
+# does in image.yml: they hold what main's image needs, and a PR's layers would take the
+# repo's cache space from main's and evict them. A PR that changes only code rebuilds the
+# engine's binaries layer; one that changes engine/Dockerfile or go.sum rebuilds more.
+# The adapters' Go caches, which the script seeds the adapter pods with, are kept in the
+# Actions cache too, saved only by main.
 
 on:
   push:
@@ -64,9 +69,23 @@ jobs:
           load: true
           tags: localhost/jingles-adapter-runtime:${{ github.sha }}
           cache-from: type=gha,scope=runtime
+      - name: Restore the adapters' Go caches
+        id: adaptercache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/adapter-cache
+          key: e2e-adapter-cache-v1-${{ hashFiles('adapterkit/go.sum', 'adapters/*/go.mod', 'adapters/*/go.sum', 'runtime/Dockerfile') }}
+          restore-keys: e2e-adapter-cache-v1-
       - name: Deploy on kind and run the checks
         env:
           SKIP_BUILD: "1"
           ENGINE_IMAGE: localhost/jingles:${{ github.sha }}
           RUNTIME_IMAGE: localhost/jingles-adapter-runtime:${{ github.sha }}
+          JINGLES_ADAPTER_CACHE: ${{ runner.temp }}/adapter-cache
         run: scripts/kind-e2e.sh run
+      - name: Save the adapters' Go caches
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.adaptercache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/adapter-cache
+          key: e2e-adapter-cache-v1-${{ hashFiles('adapterkit/go.sum', 'adapters/*/go.mod', 'adapters/*/go.sum', 'runtime/Dockerfile') }}

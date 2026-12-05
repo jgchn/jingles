@@ -12,9 +12,11 @@
 #   run     builds the images, creates the cluster, deploys, checks, and deletes it
 # Env: DOCKER (docker, or podman), KIND_CLUSTER (jingles-e2e), KEEP=1 keeps the cluster,
 #   ENGINE_IMAGE and RUNTIME_IMAGE (default localhost/<name>:<HEAD sha>; with SKIP_BUILD=1
-#   they must already be built). Needs kind, kubectl, git, go, and python3; render needs
-#   only kubectl, git, and go. Adapter pods download modules from proxy.golang.org, so
-#   the cluster needs the internet.
+#   they must already be built), JINGLES_ADAPTER_CACHE (a directory kept across runs for
+#   the adapters' Go build and module caches; default a temporary one). Needs kind,
+#   kubectl, git, go, and python3; render needs only kubectl, git, and go. Adapter pods
+#   download any module the seeded cache lacks from proxy.golang.org, so the cluster
+#   needs the internet.
 set -euo pipefail
 
 mode=${1:-run}
@@ -29,6 +31,9 @@ tag=$(git -C "$repo" rev-parse HEAD)
 engine_image=${ENGINE_IMAGE:-localhost/jingles:$tag}
 runtime_image=${RUNTIME_IMAGE:-localhost/jingles-adapter-runtime:$tag}
 mocks_image=localhost/jingles-e2e-mocks:e2e # kind/mocks.yaml's
+adapter_cache=${JINGLES_ADAPTER_CACHE:-$work/adapter-cache}
+node=$cluster-control-plane
+data=/var/local/jingles-e2e # kind/pv.yaml's hostPath
 repo_slug=jingles-e2e/sim                    # fakegithub's default repo, kind's REPOS
 if [ "$docker" = podman ]; then
   export KIND_EXPERIMENTAL_PROVIDER=podman
@@ -84,21 +89,9 @@ for tool in kind kubectl git go python3 "$docker"; do
   command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
 
-# --- Images -----------------------------------------------------------------------------
-if [ -z "${SKIP_BUILD:-}" ]; then
-  log "building $engine_image and $runtime_image"
-  "$docker" build -t "$engine_image" -f "$repo/engine/Dockerfile" "$repo"
-  "$docker" build -t "$runtime_image" -f "$repo/runtime/Dockerfile" "$repo"
-fi
-log "building $mocks_image"
-rm -rf "$work/mocks"
-tracked "$work/mocks" adapterkit adapters/github adapters/slack
-"$docker" build -t "$mocks_image" --build-arg "RUNTIME_IMAGE=$runtime_image" \
-  -f "$kind_dir/mocks.Dockerfile" "$work/mocks"
-
-render
-
-# --- Cluster ----------------------------------------------------------------------------
+# --- Images and the cluster -------------------------------------------------------------
+up= # set once the cluster is ready, so a failure before it dumps nothing
+kind_pid=
 dump() {
   set +e
   log "diagnostics"
@@ -118,7 +111,8 @@ dump() {
 }
 finish() {
   local code=$?
-  if [ "$code" != 0 ]; then dump; fi
+  if [ -n "$kind_pid" ]; then wait "$kind_pid" || true; fi
+  if [ "$code" != 0 ] && [ -n "$up" ]; then dump; fi
   if [ -z "${KEEP:-}" ]; then
     kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
   else
@@ -127,19 +121,67 @@ finish() {
   rm -rf "$work"
   exit "$code"
 }
+if [ -z "${SKIP_BUILD:-}" ]; then
+  log "building $engine_image and $runtime_image"
+  "$docker" build -t "$engine_image" -f "$repo/engine/Dockerfile" "$repo"
+  "$docker" build -t "$runtime_image" -f "$repo/runtime/Dockerfile" "$repo"
+fi
+# The cluster comes up while the mocks, the render, and the caches build.
 kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-log "creating kind cluster $cluster"
-kind create cluster --name "$cluster" --wait 3m
+log "creating kind cluster $cluster in the background"
 trap finish EXIT
-kubectl config use-context "kind-$cluster" >/dev/null
-# pv.yaml's hostPath: pods run as non-root UIDs the node's root-owned directory would refuse.
-"$docker" exec "$cluster-control-plane" sh -c 'mkdir -p /var/local/jingles-e2e && chmod 0777 /var/local/jingles-e2e'
-for image in "$engine_image" "$runtime_image" "$mocks_image"; do
-  log "loading $image"
-  "$docker" save -o "$work/image.tar" "$image"
-  kind load image-archive --name "$cluster" "$work/image.tar"
+kind create cluster --name "$cluster" --wait 3m >"$work/kind.log" 2>&1 &
+kind_pid=$!
+
+# --- Builds on this host ----------------------------------------------------------------
+# The pods' GOARCH, as the runtime image's Go reports it.
+arch=$("$docker" run --rm --entrypoint go "$runtime_image" env GOARCH)
+log "building $mocks_image"
+mkdir -p "$work/mocks"
+for main in github/cmd/fakegithub slack/cmd/fakeslack; do
+  (cd "$repo/adapters/${main%%/*}" && GOOS=linux GOARCH=$arch CGO_ENABLED=0 GOWORK=off \
+    go build -trimpath -o "$work/mocks/${main##*/}" "./${main#*/}")
 done
-rm -f "$work/image.tar"
+"$docker" build -t "$mocks_image" --build-arg "RUNTIME_IMAGE=$runtime_image" \
+  -f "$kind_dir/mocks.Dockerfile" "$work/mocks"
+
+render
+
+# The adapter pods' shared Go caches (kind/adapters/env.yaml): every adapter built here as
+# runtime/supervisor builds it (its goEnv; -buildvcs=false, as its source has no .git), so
+# the compiled packages match the pods' and their first builds only link. Modules come
+# from this host's module cache first. -modcacherw lets the temporary directory go.
+log "seeding the adapters' Go caches"
+mkdir -p "$adapter_cache"
+adapter_cache=$(cd "$adapter_cache" && pwd) # the builds run in each adapter's directory
+proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+for mod in "$repo"/adapters/*/go.mod; do
+  (cd "$(dirname "$mod")" && GOOS=linux GOARCH=$arch CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off \
+    GOFLAGS="-trimpath -buildvcs=false -modcacherw" GOPROXY=$proxy \
+    GOCACHE=$adapter_cache/build GOMODCACHE=$adapter_cache/mod go build -o /dev/null .)
+done
+
+# --- Deploy -----------------------------------------------------------------------------
+created=0
+wait "$kind_pid" || created=$?
+kind_pid=
+cat "$work/kind.log"
+[ "$created" = 0 ] || fail "kind create cluster exited $created"
+up=1
+kubectl config use-context "kind-$cluster" >/dev/null
+# pv.yaml's hostPath, with the seeded caches at cache/go: pods run as non-root UIDs the
+# node's root-owned directories would refuse.
+log "copying the adapters' Go caches to the node"
+"$docker" exec "$node" mkdir -p "$data/cache/go"
+COPYFILE_DISABLE=1 tar -C "$adapter_cache" -cf - build mod | "$docker" exec -i "$node" tar -C "$data/cache/go" -xf -
+"$docker" exec "$node" chmod -R a+rwX "$data"
+# One archive, so the layers the mocks share with the runtime image load once.
+log "loading $engine_image, $runtime_image, and $mocks_image"
+save=("$docker" save -o "$work/images.tar")
+if [ "$docker" = podman ]; then save+=(--multi-image-archive); fi
+"${save[@]}" "$engine_image" "$runtime_image" "$mocks_image"
+kind load image-archive --name "$cluster" "$work/images.tar"
+rm -f "$work/images.tar"
 
 log "applying engine/deploy/kind"
 kubectl create namespace "$ns"
@@ -153,14 +195,14 @@ kubectl wait --for=condition=available deployment -l jingles.io/role=adapter --t
 # --- Agents -----------------------------------------------------------------------------
 # finished waits for the controller to log the end of e2e-commenter's run on PR $1, or fails after $2 seconds.
 finished() {
-  local pr=$1 limit=$2 waited=0
+  local pr=$1 limit=$2
+  local deadline=$((SECONDS + limit))
   until kubectl logs deployment/jingles-controller | grep -E "msg=finished .*agent=e2e-commenter subject=github/pr/$repo_slug#$pr end=DONE"; do
     if kubectl logs deployment/jingles-controller | grep -E "agent=e2e-commenter subject=github/pr/$repo_slug#$pr .*(why|err)="; then
       fail "e2e-commenter's run on PR $pr failed"
     fi
-    waited=$((waited + 5))
-    [ "$waited" -lt "$limit" ] || fail "no finished run of e2e-commenter on PR $pr in ${limit}s"
-    sleep 5
+    [ "$SECONDS" -lt "$deadline" ] || fail "no finished run of e2e-commenter on PR $pr in ${limit}s"
+    sleep 1
   done
 }
 fake() { kubectl exec deployment/fakegithub -- curl -fsS "$@"; }
@@ -181,13 +223,14 @@ echo "$calls" | expect "not any(c['path'].endswith('/requested_reviewers') for c
 echo "$calls" | expect "any(c['method'] == 'PUT' and c['path'].startswith('$pulls/reviews/') and c['path'].endswith('/dismissals') for c in j)" \
   "the end action did not dismiss the stale approval"
 fake localhost:8092$pulls/reviews | expect "[r['state'] for r in j] == ['DISMISSED']" "the stale approval is not dismissed"
-# The ping goes out on the controller's next flush.
-for _ in $(seq 60); do
+# The ping goes out on the controller's next flush; 2 minutes for it.
+deadline=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$deadline" ]; do
   posts=$(kubectl exec deployment/fakeslack -- curl -fsS localhost:8091/_fake/posts)
   if echo "$posts" | python3 -c 'import json, sys; sys.exit(0 if any(p["webhook"] == "triggers/E2E/kind" and "commented (e2e-commenter)" in json.dumps(p["body"]) for p in json.load(sys.stdin)) else 1)'; then
     break
   fi
-  sleep 2
+  sleep 1
 done
 echo "$posts" | expect "any('commented (e2e-commenter)' in json.dumps(p['body']) for p in j)" "no commented ping reached Slack"
 kubectl get jobs -l jingles.io/role=agent -o jsonpath='{range .items[*]}{.metadata.name} {.status.succeeded}{"\n"}{end}'

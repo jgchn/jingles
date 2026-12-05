@@ -7,7 +7,7 @@ run: e2e_commenter.py
 source:
   connection: github
   kind: pr
-  every: 15s
+  every: 10s                # the shortest every: allows
 triggers:
   pushed: new.state == "open" && new.version != old.version
 first_sight: new.state == "open" && new.version != last_version
