@@ -117,6 +117,7 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 	for _, s := range stored {
 		w.Last[s.Key()] = s
 	}
+	w.Unfinished = func(k core.SubjectKey) bool { return e.unfinished(ctx, k) }
 	w.Listed = func(scope string, agents []string) {
 		for _, a := range agents {
 			e.watchedSince(ctx, a, g.key.conn, scope) // recorded at the first listing, before any subject
@@ -360,6 +361,37 @@ func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur map[str
 	}
 	ours, err := e.d.Store.Produced(ctx, key, head)
 	return !ours, err
+}
+
+// unfinished reports whether the subject's newest run is not final: queued,
+// running, or failed with a retry to come. An error says yes, so a slot is not
+// closed under a run.
+func (e *Engine) unfinished(ctx context.Context, key core.SubjectKey) bool {
+	runs, err := e.d.Store.SubjectRuns(ctx, key, "", 1)
+	if err != nil {
+		return true
+	}
+	if len(runs) == 0 {
+		return false
+	}
+	r := runs[0]
+	if r.Status.Active() {
+		return true
+	}
+	if r.Status != core.RunFailed || e.now().Sub(r.EndedAt) > retryWindow {
+		return false
+	}
+	n, err := e.failedInARow(ctx, r)
+	if err != nil {
+		return true
+	}
+	_, set := e.d.Agents.Current()
+	var a *agentfile.Agent
+	if set != nil {
+		a = set.Agents[r.Agent]
+	}
+	_, retries := retryIn(n, isScript(a))
+	return retries
 }
 
 // busy reports whether a run is queued or running on the subject.

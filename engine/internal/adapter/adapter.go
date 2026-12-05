@@ -180,6 +180,10 @@ type Watch struct {
 	// Now is the core's clock at this Poll, for a source that computes subjects
 	// from time.
 	Now time.Time
+	// Unfinished reports whether a subject has a run that has not reached a final
+	// state: queued, running, or failed with a retry to come. A source that
+	// closes subjects on its own (a schedule slot) keeps them open until then.
+	Unfinished func(core.SubjectKey) bool
 }
 
 // Change is one subject Poll looked at.

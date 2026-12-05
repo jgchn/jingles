@@ -130,8 +130,8 @@ type Snapshot struct {
 	At    time.Time `json:"at"`
 	TZ    string    `json:"tz"`
 	Wall  string    `json:"wall"` // At in TZ, as wallLayout
-	// ClosedAt is when the slot left its catch-up window, or stopped being
-	// watched; zero while it is open.
+	// ClosedAt is when the slot was past its catch-up window with its run (if
+	// any) final, or stopped being watched; zero while it is open.
 	ClosedAt time.Time `json:"closed_at,omitzero"`
 }
 
@@ -166,8 +166,9 @@ var _ adapter.Source = Source{}
 func (Source) Kinds() []adapter.KindSchema { return []adapter.KindSchema{Slot} }
 
 // Poll reports each watching agent's due slot, open, and closes every other slot
-// in Last: a slot is open only while it may run, so the store's open slots stay
-// few and retention forgets the rest. Whether a due slot has run is the core's
+// in Last once its run is final (Unfinished): the window decides only whether a
+// slot is queued, and a run held past it by the global cap or a retry still
+// runs. The store's open slots stay few, and retention forgets the rest. Whether a due slot has run is the core's
 // to tell from the store (a slot's first sight queues its run), so a restart
 // does not run it again.
 func (Source) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error) {
@@ -195,7 +196,9 @@ func (Source) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error)
 	}
 	for _, k := range slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) }) {
 		last, ok := w.Last[k].(*Snapshot)
-		if due[k] || !ok {
+		// A slot kept open is not reported, so it is never first seen past its
+		// window.
+		if due[k] || !ok || (w.Unfinished != nil && w.Unfinished(k)) {
 			continue
 		}
 		closed := *last

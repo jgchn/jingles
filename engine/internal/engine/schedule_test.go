@@ -66,9 +66,38 @@ func TestScheduleRunsADueSlotOnce(t *testing.T) {
 		t.Fatalf("after a restart the slot has runs %+v, want its one succeeded run", runs)
 	}
 
-	// Past catch_up the slot closes, so retention can forget it.
+	// Past catch_up, with its run final, the slot closes, so retention can
+	// forget it.
 	h.at(3*time.Hour + time.Minute)
 	if snap, err := h.st.GetSubject(h.ctx, slotKey); err != nil || snap.Open() {
 		t.Fatalf("slot after its window: %v, %v; want closed", snap, err)
+	}
+}
+
+// The window decides only whether a slot is queued: a run the global cap holds
+// past it still starts, and the slot closes once the run is final.
+func TestScheduleRunHeldPastItsWindowStillRuns(t *testing.T) {
+	h := scheduleHarness(t)
+	h.cfg.Limits.AgentJobs = 0
+	h.step()
+	h.at(4 * time.Hour)
+	if runs := h.slotRuns(); len(runs) != 1 || runs[0].Status != core.RunQueued {
+		t.Fatalf("runs past the window = %+v, want one still queued", runs)
+	}
+	h.cfg.Limits.AgentJobs = 8
+	h.step()
+	runs := h.slotRuns()
+	if len(runs) != 1 || runs[0].Status != core.RunRunning {
+		t.Fatalf("runs once the cap frees = %+v, want one running", runs)
+	}
+	if snap, err := h.st.GetSubject(h.ctx, slotKey); err != nil || !snap.Open() {
+		t.Fatalf("slot under its run: %v, %v; want open", snap, err)
+	}
+	h.writeResult(runs[0].ID, core.RunResult{EndState: "DONE"})
+	h.l.phase[runs[0].ID] = core.JobSucceeded
+	h.step()
+	h.step()
+	if snap, err := h.st.GetSubject(h.ctx, slotKey); err != nil || snap.Open() {
+		t.Fatalf("slot after its run: %v, %v; want closed", snap, err)
 	}
 }
