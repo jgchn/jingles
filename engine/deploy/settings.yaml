@@ -110,7 +110,8 @@ retention:
                                    # also how far back jingles-closed and consented scopes can prove an act
   closed_state: 90d                # pings and agents' state on a subject, after it closed
 
-# Deployment wiring: the names and ports here must match base/, which configure checks.
+# Deployment wiring: the names and ports here must match base/ and the adapter pods
+# configure renders, which it checks.
 cluster:
   pvc: jingles-engine-data
   data_dir: /data
@@ -119,6 +120,8 @@ cluster:
   health_port: 8080
   sandbox_api_port: 8081
   api_proxy_port: 8082
+  host_api_port: 8083              # adapter pods' calls back to the controller
+  adapter_url: http://jingles-adapter-{connection}:8090   # each connection's adapter Service
   job_ttl: 1h
   config_map: jingles-config
   agents_label: jingles.io/agents

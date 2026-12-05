@@ -15,7 +15,7 @@ The agents it ships:
 - **`pr-ci-approver`** judges whether an outside contributor's PR is safe to run in CI when GitHub holds its runs for approval, and tells me (or, in `auto` mode, approves it), so CI and the reviewer don't stall.
 - **`issue-reviewer`** handles every open issue as I would: closes what no longer holds, comments when it adds something, and assigns me or asks the right person. Assigning me starts **`issue-implementer`**, which opens a draft PR for the reviewer and fixer, and **`pr-handoff`** hands that draft to reviewers once my self-review says READY.
 
-Agents never hold a GitHub token: they reach GitHub only through api-proxy in the controller, which checks every call against the agent's grant, marks what it posts, and audits it. Tests run in network-isolated sandbox Jobs with no secrets. Nothing on the cluster accepts inbound traffic but the kubelet probes and the controller's two ports for run pods. Pings (ready to merge, blocked, the CI approver's verdicts) go to a Slack workflow webhook or a GitHub issue; **Chime** is the name for that Slack side.
+Agents never hold a GitHub token: they reach GitHub only through api-proxy in the controller, which checks every call against the agent's grant, marks what it posts, and audits it. Tests run in network-isolated sandbox Jobs with no secrets. Each adapter runs in its own pod per connection, built from a ConfigMap and holding only that connection's secrets, so an adapter change is an apply of its ConfigMap, not a new controller. Nothing on the cluster accepts inbound traffic but the kubelet probes, the controller's two ports for run pods and its host API for adapter pods, and the adapter pods' RPC port for the controller. Pings (ready to merge, blocked, the CI approver's verdicts) go to a Slack workflow webhook or a GitHub issue; **Chime** is the name for that Slack side.
 
 - Design: [DESIGN.md](DESIGN.md), and the engine's: [generic-agents.md](generic-agents.md)
 - Packages and the agents' contract: [CONTRACT.md](CONTRACT.md)
@@ -25,7 +25,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 
 | Path | What it is |
 |---|---|
-| `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, `/healthz` |
+| `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, the host API for adapter pods, `/healthz` |
 | `engine/cmd/jingles-agent-run`, `jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run`, `jingles-llm-proxy` | What runs in a run pod: its entrypoint, the helpers an agent calls, and the LiteLLM sidecar |
 | `engine/internal/engine` | The generic watch and run loop: triggers, holds, runs, ends, pings |
 | `adapterkit/` | The Go module the engine and adapters share: the adapter interfaces and kind schemas, `core` types, the CEL environment, YAML helpers, the RPC between them |
@@ -33,7 +33,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `engine/internal/proxy`, `adapters/github/ghapi`, `review`, `push` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
 | `adapters/github/client`, `engine/internal/store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
 | `engine/adaptertests/` | The tests that run the engine with the real adapters, each over the RPC (a Go module of its own) |
-| `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`), settings, verify Jobs, `transcript.sh <run-id>` |
+| `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`, which also packs each adapter's source and renders its pods), settings, verify Jobs, `transcript.sh <run-id>` |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |
 | `runtime/` | The adapter runtime: the supervisor that builds and runs a connection's adapter from its ConfigMap, and its image (`make runtime-image`) |
 | `config/agents/` | The agent files, the script agents' code (`assigner.py`, `ci_approver.py`, `handoff.py`), `CLAUDE.md`, `cluster-prompt.md` |
