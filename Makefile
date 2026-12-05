@@ -2,7 +2,7 @@ VENV := .venv
 PY := $(VENV)/bin/python
 STAMP := $(VENV)/.installed
 
-.PHONY: venv test test-agents test-js lint fmt clean deploy-config go-test go-vet go-fmt-check \
+.PHONY: venv test test-agents lint fmt clean deploy-config go-test go-vet go-fmt-check \
 	engine-deploy-config engine-image engine-image-check
 
 venv: $(STAMP)
@@ -20,10 +20,6 @@ test: venv
 # only the standard library, so their tests skip the jingles package's conftest.
 test-agents: venv
 	$(PY) -m pytest tests/agents --confcutdir=tests/agents
-
-# The Pages board's live layer (scripts/pages_live.mjs), on the system's Node.
-test-js:
-	node --test tests/test_pages_live.mjs
 
 lint: venv
 	$(VENV)/bin/ruff check .
