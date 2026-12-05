@@ -279,7 +279,7 @@ connections:
           subject.version == run.head_sha &&
           thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
 
-      # reviewing._reaction_target and ReactionContent: +1 or eyes on a person's
+      # reviewing._reaction_target and ReactionContent: +1, eyes, heart, or rocket on a person's
       # comment (not mine, Jingles', or a bot's) that is a reply in a Jingles thread
       # or another reviewer's (not the PR author's), while the head is the PR's.
       reactable:
@@ -299,7 +299,7 @@ connections:
             threads.reviewThreads.nodes.exists(t, t.comments.nodes.size() > 0 && marked(t.comments.nodes[0]) &&
               t.comments.nodes.exists(c, c.databaseId == request.params.id))
         allow: >
-          request.body.all(k, k == "content") && request.body.content in ["+1", "eyes"] &&
+          request.body.all(k, k == "content") && request.body.content in ["+1", "eyes", "heart", "rocket"] &&
           subject.version == run.head_sha &&
           comment.user.type != "Bot" && !who.endsWith("[bot]") && who != me.lowerAscii() && !marked(comment) &&
           (in_ours || who != subject.author.lowerAscii())

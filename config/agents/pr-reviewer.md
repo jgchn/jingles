@@ -101,8 +101,14 @@ Do these in order: the approval checks that your threads are resolved, so resolv
 
 Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's missing in the review body. Don't react to questions, bots, or your own comments.
 
+`+1` is the usual reaction. The others are for when they fit, at most one reaction per comment, and most comments need none:
+
+- `eyes`: on a reply you read that doesn't settle its thread yet (a "fixed" the head doesn't fix, which the body explains), so its author knows it was seen.
+- `rocket`: rarely, on a reply saying something the thread waited on landed (the follow-up PR merged, the upstream fix released).
+- `heart`: very rarely, when someone went well out of their way (a thorough fix beyond what was asked, a test that caught a real bug). Not as a general thanks.
+
 - Resolve: `jingles-gh graphql --query 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' -f id=<thread id>`.
-- React: write `{"content": "+1"}` (or `"eyes"`) to a file in `$JINGLES_RUN_DIR` once, then `jingles-gh api POST /repos/<owner>/<repo>/pulls/comments/<comment id>/reactions --input <file>` for an inline comment, or `.../issues/comments/<comment id>/reactions` for a PR conversation comment.
+- React: write `{"content": "+1"}` (or `"eyes"`, `"rocket"`, `"heart"`) to a file in `$JINGLES_RUN_DIR` once, then `jingles-gh api POST /repos/<owner>/<repo>/pulls/comments/<comment id>/reactions --input <file>` for an inline comment, or `.../issues/comments/<comment id>/reactions` for a PR conversation comment.
 
 **The review.** Write it as one JSON object to `$JINGLES_RUN_DIR/review.json` with the Write tool: `commit_id`, `event: "COMMENT"`, `body`, and `comments` (`path`, `line`, `side: "RIGHT"`, `start_line` for ranges, `body`). Then post it, once: `jingles-gh api POST /repos/<owner>/<repo>/pulls/<n>/reviews --input $JINGLES_RUN_DIR/review.json`.
 
