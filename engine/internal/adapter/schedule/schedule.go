@@ -54,15 +54,17 @@ var Slot = adapter.KindSchema{Kind: KindSlot, Fields: map[string]adapter.Type{
 	"closed_at": adapter.Timestamp,
 }}
 
+// Info is the schedule adapter.
+var Info = adapter.Info{
+	Name:         Name,
+	Capabilities: []adapter.Capability{adapter.CapSource},
+	Kinds:        []adapter.KindSchema{Slot},
+	Builtin:      true,
+	Options:      Options,
+	Open:         func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
+}
+
 func init() {
-	adapter.Register(adapter.Info{
-		Name:         Name,
-		Capabilities: []adapter.Capability{adapter.CapSource},
-		Kinds:        []adapter.KindSchema{Slot},
-		Builtin:      true,
-		Options:      Options,
-		Open:         func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
-	})
 	core.RegisterSnapshot(TypeSlot, func(b []byte) (core.Snapshot, error) {
 		var s Snapshot
 		err := json.Unmarshal(b, &s)

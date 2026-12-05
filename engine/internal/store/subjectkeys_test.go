@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
@@ -192,9 +191,6 @@ type ghRow struct {
 }
 
 func init() {
-	fields := map[string]adapter.Type{"state": adapter.String, "author": adapter.String}
-	adapter.Register(adapter.Info{Name: "github", Capabilities: []adapter.Capability{adapter.CapSource},
-		Kinds: []adapter.KindSchema{{Kind: core.KindPR, Fields: fields}, {Kind: core.KindIssue, Fields: fields}}})
 	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
 		core.RegisterSnapshot("github."+string(kind), func(b []byte) (core.Snapshot, error) {
 			r := &ghRow{kind: kind}

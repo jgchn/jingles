@@ -3,8 +3,8 @@
 // checkout, its Upkeep runs review delivery, and it carries out its end
 // actions, all through ghclient, which it wraps for now. Its API, the GitHub
 // half of api-proxy, is in ghapi, whose Open opens a connection with it; ghconf
-// parses and checks its connections' actions and scopes; wire registers the
-// adapter and opens a connection with all of them.
+// parses and checks its connections' actions and scopes; wire is the adapter's
+// Info, which opens a connection with all of them.
 package github
 
 import (
@@ -18,8 +18,8 @@ import (
 // Name is the adapter's name.
 const Name = "github"
 
-// Info is the adapter's Info with open as its Open. wire registers it with the
-// Open that makes every part; ghapi's tests register it without one.
+// Info is the adapter's Info with open as its Open. wire's has the Open that
+// makes every part; ghapi's tests use it without one.
 func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.Info {
 	return adapter.Info{
 		Name:         Name,

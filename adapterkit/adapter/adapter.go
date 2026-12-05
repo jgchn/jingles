@@ -1,6 +1,6 @@
 // Package adapter is the boundary between the core and the code for one kind of
 // outside system (GitHub, Slack). The core knows adapters only through the four
-// capability interfaces here and the registry of compiled-in adapters.
+// capability interfaces here and the Info each adapter reports.
 //
 // Every type that crosses the boundary is plain data, and an adapter is opened
 // with only its own connection (Connection), never the global config. That

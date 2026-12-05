@@ -138,8 +138,8 @@ func (i Info) Kind(kind core.SubjectKind) (adapter.KindSchema, bool) {
 	return a.Kind(kind)
 }
 
-// Validate checks what adapter.Register checks, the interface version, and that
-// every schema is well formed, so a bad Info is refused before it is used.
+// Validate checks the name, capabilities, and interface version, and that every
+// schema is well formed, so a bad Info is refused before it is used.
 func (i Info) Validate() error {
 	if i.InterfaceVersion != InterfaceVersion {
 		return fmt.Errorf("adapter %s: interface version %d, want %d", i.Name, i.InterfaceVersion, InterfaceVersion)

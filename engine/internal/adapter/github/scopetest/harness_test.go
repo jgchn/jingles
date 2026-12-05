@@ -21,7 +21,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/remote"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
@@ -90,7 +90,7 @@ func shippedConfig(t *testing.T, edit ...func(string) string) *config.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := localtest.Parse(t, b)
+	cfg, err := localtest.Parse(t, b, all.Infos...)
 	if err != nil {
 		t.Fatalf("the shipped config does not load: %v", err)
 	}

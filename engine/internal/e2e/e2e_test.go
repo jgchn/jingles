@@ -28,8 +28,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghapi"
@@ -38,6 +37,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/github/review"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/wire"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/adapter/slack"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
@@ -218,8 +218,9 @@ func newWorld(t *testing.T) *world {
 	// Each connection's adapter runs as its pod would. It works through the
 	// test's client, which has the fake's tokens, and shares it with its API
 	// as the adapter does.
-	w.ads = localtest.New(t, func() *config.Config { return w.cfg }, &engadapter.Local{
-		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+	w.ads = localtest.New(t, func() *config.Config { return w.cfg }, &loopback.Adapters{
+		Infos: all.Infos,
+		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
 			if c.Name == "slack-digest" {
 				c.Secrets = map[string][]byte{"digest": []byte(slack.WebhookPrefix + "services/test")}

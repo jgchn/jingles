@@ -15,8 +15,8 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/k8s"
@@ -102,8 +102,9 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 		clock: core.NewFakeClock(t0), alerts: &recordSink{},
 	}
 	// The fake adapter runs as an adapter pod would, its source the harness's.
-	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &engadapter.Local{
-		Open: func(context.Context, string, adapter.Connection) (any, error) { return h.src, nil },
+	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &loopback.Adapters{
+		Infos: []adapter.Info{fakeInfo},
+		Open:  func(context.Context, string, adapter.Connection) (any, error) { return h.src, nil },
 	}, nil)
 	st.Schemas = h.ads.Registry.Schema
 	set, err := agentfile.Load(files, h.ads.Registry)

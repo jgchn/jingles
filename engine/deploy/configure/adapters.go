@@ -7,17 +7,18 @@ import (
 	"slices"
 
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all" // registers the compiled-in adapters
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // checkAdapters checks cfg's connections and grants as the controller will,
-// with the adapters compiled into this binary run as the controller runs them
-// (engadapter.Local), and returns the checked config and the registry agent
+// with every adapter linked into this binary, each run as its pod runs it
+// (loopback), and returns the checked config and the registry agent
 // files are checked against, whose adapters keep running until done is
 // called.
 func checkAdapters(ctx context.Context, cfg *config.Config) (_ *config.Config, _ *engadapter.Registry, done func(), _ error) {
-	local := &engadapter.Local{}
+	local := &loopback.Adapters{Infos: all.Infos}
 	reg := &engadapter.Registry{}
 	conns := &engadapter.Connections{Registry: reg, Adapters: cfg.Adapters, Client: local.Client}
 	conns.Discover(ctx)

@@ -84,9 +84,6 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "bad quiet hours", extra: "alerts: { quiet_hours: late }\n", want: "alerts.quiet_hours"},
 		{name: "alerts on no connection", extra: "alerts: { connection: chime }\n", want: "alerts.connection: no connection chime"},
 		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.webhook"},
-		{name: "slack post to an unknown webhook", base: strings.Replace(minimal+slackConn, "webhook: digest", "webhook: [digest, team]", 1), want: `webhook "team" is not one of the connection's secrets`},
-		{name: "slack action unknown", base: minimal + slackConn + "      slack.dm: {}\n", want: "only action is slack.post"},
-		{name: "routes on a slack action", base: strings.Replace(minimal+slackConn, "webhook: digest", "builtin: push", 1), want: "unknown field builtin"},
 		// An adapter checks its own actions and scopes; config leads each problem
 		// with its path.
 		{name: "an action the adapter refuses", action: "pr.x: { rest: [] }", want: `connections.fake.actions.pr.x: json: unknown field "rest"`},

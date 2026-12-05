@@ -15,10 +15,10 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/conformance"
 	"github.com/jgchn/jingles/adapterkit/core"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/jingles"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -59,8 +59,9 @@ func TestRunsThroughProxy(t *testing.T) {
 	defer st.Close()
 	clock := core.NewFakeClock(t0)
 	hosts := host.New(host.Deps{Store: st})
-	ads := localtest.New(t, func() *config.Config { return raw }, &engadapter.Local{
-		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+	ads := localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
+		Infos: all.Infos,
+		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
 	}, nil)
 	if err := ads.Config().CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
 		t.Errorf("CheckAgent: %v", err)
@@ -151,8 +152,7 @@ func TestOverRPC(t *testing.T) {
 	pr := adaptertest.Key(adaptertest.KindItem, "7")
 	h.AddRun(&core.Run{ID: 1, Agent: "pr-reviewer", Subject: pr, Status: core.RunSucceeded, EndState: "READY", CreatedAt: t0.Add(-time.Hour)})
 	h.AddSubject(&adaptertest.Subject{Kind: adaptertest.KindItem, ID: "7"})
-	info, _ := adapter.Lookup(jingles.Name)
-	api := conformance.Start(t, *info, adapter.Connection{Name: jingles.Name}, h).Handle.(adapter.API)
+	api := conformance.Start(t, jingles.Info, adapter.Connection{Name: jingles.Name}, h).Handle.(adapter.API)
 	call := adapter.Call{Run: &core.Run{ID: 2, Agent: "daily-digest"}, Method: http.MethodGet, Path: "/runs",
 		RawQuery: "since=" + t0.Add(-24*time.Hour).Format(time.RFC3339) + "&until=" + t0.Format(time.RFC3339),
 		Log:      &adaptertest.Ledger{Host: h, E: core.AuditEntry{RunID: 2, Agent: "daily-digest"}}}

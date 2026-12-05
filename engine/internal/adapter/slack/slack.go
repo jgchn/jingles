@@ -52,16 +52,15 @@ const (
 	maxWait = 60 * time.Second
 )
 
-func init() {
-	adapter.Register(adapter.Info{
-		Name:         Name,
-		Capabilities: []adapter.Capability{adapter.CapAPI},
-		Settings:     checkSettings,
-		Actions:      checkActions,
-		Open: func(_ context.Context, c adapter.Connection) (any, error) {
-			return Open(c, nil)
-		},
-	})
+// Info is the Slack adapter.
+var Info = adapter.Info{
+	Name:         Name,
+	Capabilities: []adapter.Capability{adapter.CapAPI},
+	Settings:     checkSettings,
+	Actions:      checkActions,
+	Open: func(_ context.Context, c adapter.Connection) (any, error) {
+		return Open(c, nil)
+	},
 }
 
 // checkSettings is Info.Settings: a Slack connection has no settings or repos.

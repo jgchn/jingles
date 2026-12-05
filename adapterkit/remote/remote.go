@@ -1,7 +1,7 @@
 // Package remote is the controller's side of package rpc: Client opens a
 // connection on an adapter's process and gives back a handle that has the
-// capabilities the adapter reports (asked with adapter.As), so the core uses it
-// as it uses one compiled in; HostHandler serves the adapter's calls back to
+// capabilities the adapter reports (asked with adapter.As), so the core needs
+// no adapter code of its own; HostHandler serves the adapter's calls back to
 // the controller.
 package remote
 

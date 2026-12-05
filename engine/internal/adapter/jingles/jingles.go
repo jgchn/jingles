@@ -53,19 +53,18 @@ const (
 	maxText      = 200 // bytes of an error or summary kept per row
 )
 
-func init() {
-	adapter.Register(adapter.Info{
-		Name:         Name,
-		Capabilities: []adapter.Capability{adapter.CapAPI},
-		Builtin:      true,
-		Actions:      Actions,
-		Open: func(_ context.Context, c adapter.Connection) (any, error) {
-			if c.Host == nil {
-				return nil, errors.New("the jingles API reads the engine's store through its Host, and has none")
-			}
-			return New(c.Host, nil), nil
-		},
-	})
+// Info is the jingles adapter.
+var Info = adapter.Info{
+	Name:         Name,
+	Capabilities: []adapter.Capability{adapter.CapAPI},
+	Builtin:      true,
+	Actions:      Actions,
+	Open: func(_ context.Context, c adapter.Connection) (any, error) {
+		if c.Host == nil {
+			return nil, errors.New("the jingles API reads the engine's store through its Host, and has none")
+		}
+		return New(c.Host, nil), nil
+	},
 }
 
 // Actions is Info.Actions: two reads, nothing to configure.

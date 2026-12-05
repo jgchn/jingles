@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 )
@@ -23,7 +24,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		t.Skip("python3 is not installed")
 	}
 	const repo = "inference-sim/inference-sim"
-	cfg, err := localtest.Parse(t, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"))
+	cfg, err := localtest.Parse(t, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"), all.Infos...)
 	if err != nil {
 		t.Fatal(err)
 	}

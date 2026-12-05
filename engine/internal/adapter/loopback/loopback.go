@@ -1,4 +1,9 @@
-package adapter
+// Package loopback runs adapters in this process as the controller reaches
+// them: each connection's adapter on its own loopback listener through serve,
+// reached over the RPC with a remote.Client. Tests run adapters over fakes
+// with it, and configure checks config.yaml with the adapters it links. The
+// controller never uses it: it reaches only adapter pods.
+package loopback
 
 import (
 	"context"
@@ -7,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -14,17 +20,19 @@ import (
 	"github.com/jgchn/jingles/adapterkit/remote"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapterkit/serve"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
-// Local runs the adapters compiled into this binary, each connection's on its
-// own loopback listener through serve, as its own pod runs it, so the
-// controller reaches them only as it reaches a remote adapter (Client). It is
-// how the controller runs them until they leave its binary, and how tests run
-// adapters over fakes. It is safe for concurrent use.
-type Local struct {
-	// Open opens connection c of adapter adp; nil means the registered
-	// adapter's Info.Open. Tests open adapters over fakes with it; a built-in
-	// always opens with its own.
+// Adapters runs the adapters it is given, each connection's as its own pod
+// runs it, so a client (Client, engadapter.Connections' Client) reaches them
+// only as the controller reaches an adapter pod. It is safe for concurrent
+// use.
+type Adapters struct {
+	// Infos are the adapters it runs, by Info.Name.
+	Infos []adapter.Info
+	// Open opens connection c of adapter adp; nil means the adapter's
+	// Info.Open. Tests open adapters over fakes with it; a built-in always
+	// opens with its own.
 	Open func(ctx context.Context, adp string, c adapter.Connection) (any, error)
 	// Host is connection conn's Host; nil leaves the adapter none.
 	Host func(conn string) adapter.Host
@@ -32,7 +40,7 @@ type Local struct {
 	// it with none.
 	Secrets func(conn string) (map[string][]byte, error)
 	// Calls is the clients' Calls, through which an adapter's Host reaches
-	// the Ledger of a call it handles; nil gives Local its own.
+	// the Ledger of a call it handles; nil gives Adapters its own.
 	Calls *remote.Calls
 
 	mu      sync.Mutex
@@ -49,23 +57,23 @@ type localServer struct {
 
 // Client is the client of connection conn's adapter adp, started on first
 // use.
-func (l *Local) Client(conn, adp string) (*remote.Client, error) {
+func (l *Adapters) Client(conn, adp string) (*remote.Client, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil, errors.New("local adapters are closed")
+		return nil, errors.New("loopback adapters are closed")
 	}
 	if s := l.servers[conn]; s != nil && s.adapter == adp {
 		return s.client, nil
 	} else if s != nil {
 		s.srv.Close()
 	}
-	reg, ok := adapter.Lookup(adp)
-	if !ok {
-		return nil, fmt.Errorf("adapter %s is not compiled in", adp)
+	i := slices.IndexFunc(l.Infos, func(info adapter.Info) bool { return info.Name == adp })
+	if i < 0 {
+		return nil, fmt.Errorf("adapter %s is not linked in", adp)
 	}
-	info := *reg
-	if l.Open != nil && !Builtin(adp) {
+	info := l.Infos[i]
+	if l.Open != nil && !engadapter.Builtin(adp) {
 		info.Open = func(ctx context.Context, c adapter.Connection) (any, error) { return l.Open(ctx, adp, c) }
 	}
 	calls := l.Calls
@@ -94,7 +102,7 @@ func (l *Local) Client(conn, adp string) (*remote.Client, error) {
 }
 
 // Close stops every adapter.
-func (l *Local) Close() {
+func (l *Adapters) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
@@ -125,4 +133,22 @@ func (h localHost) GetSubject(ctx context.Context, key core.SubjectKey) (core.Sn
 
 func (h localHost) Ledger(callID string) (adapter.Ledger, error) {
 	return h.calls.Ledger(h.conn, callID)
+}
+
+// Registry is a registry of infos, each reported as the controller hears it,
+// from a connection named after its adapter. close stops them.
+func Registry(infos ...adapter.Info) (reg *engadapter.Registry, close func()) {
+	l := &Adapters{Infos: infos}
+	reg = &engadapter.Registry{}
+	want := map[string]string{}
+	for _, info := range infos {
+		want[info.Name] = info.Name
+	}
+	conns := &engadapter.Connections{Registry: reg, Client: l.Client, Adapters: func() map[string]string { return want }}
+	for _, ev := range conns.Discover(context.Background()) {
+		if ev.Err != nil {
+			panic(fmt.Sprintf("loopback: %v", ev.Err))
+		}
+	}
+	return reg, l.Close
 }

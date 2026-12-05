@@ -114,12 +114,18 @@ func TestOptions(t *testing.T) {
 	if got, err := Options(KindSlot, time.Minute, map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: float64(7200)}); err != nil || got[OptCatchUp] != "2h0m0s" {
 		t.Errorf("catch_up in seconds: %v, %v", got, err)
 	}
+	if got, err := Options(KindSlot, time.Minute, map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: "2h"}); err != nil || got[OptCatchUp] != "2h0m0s" {
+		t.Errorf("catch_up as written: %v, %v", got, err)
+	}
 	for _, tt := range []struct {
 		name string
 		o    map[string]any
 		want []string
 	}{
 		{"bad cron and tz", map[string]any{OptSchedule: "0 8 * *", OptTZ: "EST"}, []string{"want 5 cron fields", "an IANA time zone"}},
+		{"cron with seconds", map[string]any{OptSchedule: "0 0 8 * * *", OptTZ: "UTC"}, []string{"want 5 cron fields"}},
+		{"unknown tz", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "Mars/Olympus"}, []string{"unknown time zone"}},
+		{"no tz", map[string]any{OptSchedule: "0 8 * * *"}, []string{"tz is required"}},
 		{"under every", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: "1m"}, []string{"catch_up (1m0s) must be at least every (5m0s)"}},
 		{"unknown option", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", "cron": "x"}, []string{"cron: not an option"}},
 		{"not a duration", map[string]any{OptSchedule: "0 8 * * *", OptTZ: "UTC", OptCatchUp: true}, []string{"catch_up: want a duration"}},

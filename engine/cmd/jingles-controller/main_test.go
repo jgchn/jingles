@@ -33,11 +33,11 @@ func freePort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
-// setup writes a config.yaml on free ports and a fake GitHub that has nothing,
-// for a controller that runs its compiled-in adapters.
+// setup writes a config.yaml on free ports with one connection, whose adapter
+// is never reached.
 func setup(t *testing.T, health, hostAPI int) options {
 	t.Helper()
-	return setupWith(t, health, hostAPI, "github: { adapter: github, repos: [inference-sim/inference-sim] }", "http://unused/{connection}")
+	return setupWith(t, health, hostAPI, "full: { adapter: full }", "http://127.0.0.1:1/{connection}")
 }
 
 // setupWith is setup with config.yaml's connections and cluster.adapter_url.
@@ -56,13 +56,7 @@ cluster: { data_dir: %q, health_port: %d, api_proxy_port: %d, sandbox_api_port: 
 	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("[]"))
-	}))
-	t.Cleanup(gh.Close)
 	return options{configPath: path, kube: fake.NewClientset(), tokensDir: filepath.Join(dir, "tokens"),
-		connection: func(c *adapter.Connection) { c.Settings["api_url"] = gh.URL }, local: true,
 		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
@@ -123,30 +117,30 @@ func TestServesTheHostAPIByToken(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	// The token is mounted after the controller started.
-	dir := filepath.Join(o.tokensDir, "github")
+	dir := filepath.Join(o.tokensDir, adaptertest.FullName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("gh-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("full-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d", hostAPI)
-	gh := adapterserve.NewHost(url, "gh-token", nil)
+	full := adapterserve.NewHost(url, "full-token", nil)
 	var err error
 	for range 200 {
-		if _, err = gh.ListRecords(ctx, "drafts"); err == nil || !errors.Is(err, rpc.ErrDown) {
+		if _, err = full.ListRecords(ctx, "drafts"); err == nil || !errors.Is(err, rpc.ErrDown) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if err != nil {
-		t.Fatalf("the github connection's call: %v", err)
+		t.Fatalf("the full connection's call: %v", err)
 	}
-	r, err := gh.PutRecord(ctx, adapter.Record{Collection: "drafts", ID: "1", Value: []byte(`{"n":1}`)})
+	r, err := full.PutRecord(ctx, adapter.Record{Collection: "drafts", ID: "1", Value: []byte(`{"n":1}`)})
 	if err != nil || r.Revision != 1 {
 		t.Fatalf("PutRecord = %+v, %v", r, err)
 	}
-	if got, err := gh.GetRecord(ctx, "drafts", "1"); err != nil || string(got.Value) != `{"n":1}` {
+	if got, err := full.GetRecord(ctx, "drafts", "1"); err != nil || string(got.Value) != `{"n":1}` {
 		t.Errorf("GetRecord = %+v, %v", got, err)
 	}
 	for _, tok := range []string{"wrong", ""} {
@@ -156,7 +150,7 @@ func TestServesTheHostAPIByToken(t *testing.T) {
 	}
 }
 
-// With remote adapters, the controller reaches each connection's adapter at
+// The controller reaches each connection's adapter at
 // cluster.adapter_url with the token mounted for it, checks the connection, and
 // connects it: its Upkeep reconciles before any run on it.
 func TestReachesRemoteAdapters(t *testing.T) {
@@ -166,7 +160,6 @@ func TestReachesRemoteAdapters(t *testing.T) {
 	})))
 	defer srv.Close()
 	o := setupWith(t, freePort(t), freePort(t), "full: { adapter: full }", srv.URL+"/{connection}")
-	o.local = false
 	dir := filepath.Join(o.tokensDir, adaptertest.FullName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

@@ -132,8 +132,8 @@ var (
 	snapshotTypes = map[string]func([]byte) (Snapshot, error){}
 )
 
-// RegisterSnapshot lets the store decode snapshots of type typ; an adapter
-// registers its types when it is compiled in.
+// RegisterSnapshot lets the adapter's process decode snapshots of type typ
+// (rpc.Local); an adapter registers its types in an init function.
 func RegisterSnapshot(typ string, decode func([]byte) (Snapshot, error)) {
 	snapshotMu.Lock()
 	defer snapshotMu.Unlock()

@@ -1,5 +1,5 @@
-// Package localtest runs compiled-in adapters for tests as the controller
-// runs them (adapter.Local): each connection's through serve, reached over
+// Package localtest runs a test's config.yaml connections on adapters in the
+// test's process (loopback): each connection's through serve, reached over
 // the RPC, so a test's engine, proxy, and agent files see adapters only as
 // the controller does.
 package localtest
@@ -17,31 +17,14 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/remote"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
-// Registry is a registry of the compiled-in adapters named, each reported as
-// the controller hears it, from a connection named after it. close stops them.
-func Registry(names ...string) (reg *engadapter.Registry, close func()) {
-	local := &engadapter.Local{}
-	reg = &engadapter.Registry{}
-	want := map[string]string{}
-	for _, n := range names {
-		want[n] = n
-	}
-	conns := &engadapter.Connections{Registry: reg, Client: local.Client, Adapters: func() map[string]string { return want }}
-	for _, ev := range conns.Discover(context.Background()) {
-		if ev.Err != nil {
-			panic(fmt.Sprintf("localtest: %v", ev.Err))
-		}
-	}
-	return reg, local.Close
-}
-
 // Adapters are a test's connections, config.yaml's and the built-ins, on
-// compiled-in adapters.
+// loopback adapters.
 type Adapters struct {
-	Local    *engadapter.Local
+	Local    *loopback.Adapters
 	Conns    *engadapter.Connections
 	Registry *engadapter.Registry
 	raw      func() *config.Config
@@ -52,9 +35,9 @@ type Adapters struct {
 
 // New runs cfg's connections on local's adapters, each opened with what cfg
 // says of it, changed by connection when set (a test's Hosts, say). Their
-// adapters have reported once it returns; a built-in that is not compiled into
-// the test stays unavailable.
-func New(t testing.TB, cfg func() *config.Config, local *engadapter.Local, connection func(adapter.Connection) adapter.Connection) *Adapters {
+// adapters have reported once it returns; a built-in that local does not run
+// stays unavailable.
+func New(t testing.TB, cfg func() *config.Config, local *loopback.Adapters, connection func(adapter.Connection) adapter.Connection) *Adapters {
 	t.Helper()
 	t.Cleanup(local.Close)
 	a := &Adapters{Local: local, Registry: &engadapter.Registry{}, raw: cfg, down: map[string]bool{}}
@@ -126,20 +109,21 @@ func (d downable) RoundTrip(r *http.Request) (*http.Response, error) {
 // change its config at any time.
 func (a *Adapters) Config() *config.Config { return a.raw().Checked(context.Background(), a.Conns) }
 
-// Parse is config.Parse, then Checked by the compiled-in adapters as the
-// controller checks it. Its error is either's: every connection that is off and
-// every agent left out, but a built-in not compiled into the test.
-func Parse(t testing.TB, b []byte) (*config.Config, error) {
+// Parse is config.Parse, then Checked by infos as the controller checks it.
+// Its error is either's: every connection that is off and every agent left
+// out, but a built-in not among infos.
+func Parse(t testing.TB, b []byte, infos ...adapter.Info) (*config.Config, error) {
 	t.Helper()
 	raw, err := config.Parse(b)
 	if err != nil {
 		return nil, err
 	}
-	a := New(t, func() *config.Config { return raw }, &engadapter.Local{}, nil)
+	a := New(t, func() *config.Config { return raw }, &loopback.Adapters{Infos: infos}, nil)
 	cfg := a.Config()
 	var errs []error
 	for _, conn := range cfg.Origins() {
-		if _, compiled := adapter.Lookup(cfg.Adapters()[conn]); compiled || !engadapter.Builtin(conn) {
+		linked := slices.ContainsFunc(infos, func(i adapter.Info) bool { return i.Name == cfg.Adapters()[conn] })
+		if linked || !engadapter.Builtin(conn) {
 			errs = append(errs, cfg.Off(conn))
 		}
 	}

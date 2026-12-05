@@ -10,13 +10,14 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 )
 
 // checked is c checked by its adapters as the controller checks it, the
-// compiled-in ones run through serve (engadapter.Local).
+// test's adapters run through serve (loopback).
 func checked(t *testing.T, c *Config) *Config {
 	t.Helper()
-	local := &engadapter.Local{}
+	local := &loopback.Adapters{Infos: testAdapters}
 	t.Cleanup(local.Close)
 	conns := &engadapter.Connections{Registry: &engadapter.Registry{}, Client: local.Client, Adapters: c.Adapters}
 	conns.Discover(context.Background())

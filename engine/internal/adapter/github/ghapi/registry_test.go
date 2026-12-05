@@ -3,13 +3,14 @@ package ghapi
 import (
 	"sync"
 
-	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 )
 
-// testAdapters are the compiled-in adapters as the controller hears them,
+// testAdapters are the GitHub adapter as the controller hears it,
 // which the agent files are checked against.
 var testAdapters = sync.OnceValue(func() agentfile.Adapters {
-	reg, _ := localtest.Registry("github")
+	reg, _ := loopback.Registry(ghadapter.Info(nil))
 	return reg
 })

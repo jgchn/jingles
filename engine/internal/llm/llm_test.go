@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 

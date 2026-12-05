@@ -17,9 +17,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
-// The config needs a connection; verify cares about none of it.
-func init() { adapter.Register(adapter.Info{Name: "test"}) }
-
 func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`

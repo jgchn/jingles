@@ -141,12 +141,6 @@ func TestParseErrors(t *testing.T) {
 		{"fast source", "kind: item }", "kind: item, every: 1s }", "at least 10s"},
 		{"unknown source key", "kind: item }", "kind: item, cron: '0 8 * * *' }", "source.cron: a fake source takes no cron"},
 		{"schedule with a connection", "kind: item }", "kind: item, schedule: '0 8 * * *', tz: UTC }", "source.schedule takes no connection"},
-		{"bad cron", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * *', tz: America/New_York }", "want 5 cron fields"},
-		{"cron with seconds", "source: { connection: fake, kind: item }", "source: { schedule: '0 0 8 * * *', tz: America/New_York }", "want 5 cron fields"},
-		{"unknown tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: Mars/Olympus }", "unknown time zone"},
-		{"tz abbreviation", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: EST }", "an IANA time zone"},
-		{"no tz", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *' }", "tz is required"},
-		{"catch_up under every", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, every: 5m, catch_up: 1m }", "source: catch_up (1m0s) must be at least every (5m0s)"},
 		{"schedule with triggers", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC }", "takes no triggers or first_sight"},
 		{"schedule option", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, at: noon }", "source: at: not an option of the schedule"},
 		{"options without a source", "source: { connection: fake, kind: item }", "source: { tz: UTC }", "source.connection must name"},
@@ -189,8 +183,9 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-// A schedule source is the schedule's options, which the schedule resolves;
-// the agent runs on each slot's first sight.
+// A schedule source is the schedule's options, as the schedule resolves them
+// (its stand-in keeps them as written); the agent runs on each slot's first
+// sight.
 func TestScheduleSource(t *testing.T) {
 	text := strings.Replace(fixer, "source: { connection: fake, kind: item }\ntriggers:\n  ci_failed: new.ci.state == \"failure\" && old.ci.state != \"failure\"\n",
 		"source: { schedule: '0 8 * * 1-5', tz: America/New_York, catch_up: 2h }\n", 1)
@@ -198,7 +193,7 @@ func TestScheduleSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"schedule": "0 8 * * 1-5", "tz": "America/New_York", "catch_up": "2h0m0s"}
+	want := map[string]any{"schedule": "0 8 * * 1-5", "tz": "America/New_York", "catch_up": "2h"}
 	if s := a.Source; s.Connection != "schedule" || s.Kind != "slot" || s.Conn() != "" || !reflect.DeepEqual(s.Options, want) {
 		t.Errorf("source is %+v", s)
 	}

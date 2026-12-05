@@ -1,8 +1,7 @@
-// Package adaptertest registers a fake adapter for the core packages' tests, so
-// they load config and agent files and store subjects without a real adapter.
-// It also has, unregistered, a fake with every capability (FullInfo) and an
-// in-memory Host, for the tests of the adapter RPC and of adapters themselves.
-// Only tests import it.
+// Package adaptertest has a fake adapter for the core packages' tests (Info), so
+// they load config and agent files and store subjects without a real adapter,
+// a fake with every capability (FullInfo), and an in-memory Host, for the
+// tests of the adapter RPC and of adapters themselves. Only tests import it.
 package adaptertest
 
 import (
@@ -30,8 +29,10 @@ const (
 // EndClose is the fake's end action, on items, granted by item.close.
 const EndClose = Name + ".close"
 
-func init() {
-	adapter.Register(adapter.Info{
+// Info is the fake adapter: a source of items and notes, with a workspace, that
+// opens nothing itself (a test serves it with its own Open).
+func Info() adapter.Info {
+	return adapter.Info{
 		Name:         Name,
 		Capabilities: []adapter.Capability{adapter.CapSource, adapter.CapWorkspace},
 		Kinds: []adapter.KindSchema{
@@ -50,7 +51,10 @@ func init() {
 		},
 		EndActions: map[string]adapter.EndAction{EndClose: {Kind: KindItem, Grant: "item.close"}},
 		Actions:    checkActions,
-	})
+	}
+}
+
+func init() {
 	core.RegisterSnapshot(snapshotType, func(b []byte) (core.Snapshot, error) {
 		var s Subject
 		err := json.Unmarshal(b, &s)

@@ -15,9 +15,9 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/github/wire" // the subjects' connection
+	"github.com/jgchn/jingles/engine/internal/adapter/github/wire"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/proxy"
@@ -91,8 +91,9 @@ func newHarness(t *testing.T) *harness {
 	h.st = st
 	hosts := host.New(host.Deps{Store: st, Config: func() *config.Config { return raw }})
 	// The connection runs as its pod would, posting to the test's webhooks.
-	ads := localtest.New(t, func() *config.Config { return raw }, &engadapter.Local{
-		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+	ads := localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
+		Infos: []adapter.Info{Info, wire.Info},
+		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
 		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
 			if adp != Name {
 				return nil, fmt.Errorf("no fake of adapter %s", adp)

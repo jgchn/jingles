@@ -24,11 +24,11 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	ghadapter "github.com/jgchn/jingles/engine/internal/adapter/github"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/client"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
+	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
@@ -184,8 +184,9 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	h.mirrors = &fakeMirrors{dataDir: dataDir}
 	hosts := host.New(host.Deps{Store: st, Config: h.config, DataDir: dataDir})
 	// Each connection's adapter runs as its pod would, over the test's fakes.
-	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &engadapter.Local{
-		Host: func(conn string) adapter.Host { return hosts.For(conn) },
+	h.ads = localtest.New(t, func() *config.Config { return h.cfg }, &loopback.Adapters{
+		Infos: all.Infos,
+		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
 		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
 			if adp != ghadapter.Name {
 				return nil, fmt.Errorf("no fake of adapter %s", adp)

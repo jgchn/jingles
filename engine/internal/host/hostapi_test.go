@@ -20,11 +20,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/serve"
 )
 
-func init() {
-	// The store reads the full fake's snapshots with its kind's schema.
-	adapter.Register(adaptertest.FullInfo(nil))
-}
-
 // hostAPI serves e's Hosts as the controller does, the token of each
 // connection in conns mounted under a temp dir, and returns its URL.
 func (e *env) hostAPI(t *testing.T, conns ...string) string {

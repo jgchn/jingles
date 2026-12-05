@@ -54,7 +54,7 @@ func main() {
 	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := serve(ctx, options{log: log, local: os.Getenv(EnvAdapters) != AdaptersRemote}); err != nil {
+	if err := serve(ctx, options{log: log}); err != nil {
 		log.Error("controller stopped", "err", err)
 		os.Exit(1)
 	}
@@ -64,14 +64,8 @@ func main() {
 type options struct {
 	configPath string               // "" means $JINGLES_CONFIG, else the default path
 	kube       kubernetes.Interface // nil means the in-cluster client
-	// connection, when set, changes each connection before it opens (a test
-	// points GitHub's api_url at a fake).
-	connection func(*adapter.Connection)
-	tokensDir  string // "" means config.AdapterTokensDir
-	// local runs the compiled-in adapters in this process (local.go) instead of
-	// reaching each connection's at cluster.adapter_url.
-	local bool
-	log   *slog.Logger
+	tokensDir  string               // "" means config.AdapterTokensDir
+	log        *slog.Logger
 }
 
 // serve runs the controller until ctx ends (nil) or a loop or server dies (its
@@ -154,11 +148,6 @@ func serve(ctx context.Context, o options) error {
 		}
 		return &remote.Client{URL: cfg().AdapterURL(name), Token: token, Calls: calls, Log: log}, nil
 	}
-	if o.local {
-		local := localAdapters(cfg, hosts, calls)
-		defer local.Close()
-		client = local.Client
-	}
 	conns = &engadapter.Connections{
 		Registry: reg, Client: client,
 		Adapters: func() map[string]string { return cfg().Adapters() },
@@ -175,11 +164,7 @@ func serve(ctx context.Context, o options) error {
 			if !ok {
 				return conn, fmt.Errorf("no connection %q in config.yaml", name)
 			}
-			conn = hosts.Connection(conn)
-			if o.connection != nil {
-				o.connection(&conn)
-			}
-			return conn, nil
+			return hosts.Connection(conn), nil
 		},
 	}
 	live = config.NewLive(ctx, first, conns, sendAlert)

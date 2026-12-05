@@ -3,10 +3,6 @@ package adapter
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"maps"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -112,8 +108,8 @@ type EndAction struct {
 	Grant string           `json:"grant"`
 }
 
-// Info describes a compiled-in adapter. Adapters are compiled in, not loaded from
-// config, because their code runs next to their connection's secrets.
+// Info describes an adapter: what it serves over the RPC (rpc.InfoOf) and how it
+// opens a connection in its own process.
 type Info struct {
 	Name         string
 	Capabilities []Capability
@@ -155,43 +151,6 @@ type Info struct {
 	// <cron> }); its subjects are new by nature, so the agent runs once on each
 	// one's first sight and takes no triggers or first_sight.
 	Builtin bool
-}
-
-var (
-	mu       sync.RWMutex
-	registry = map[string]*Info{}
-)
-
-// Register adds an adapter; it is meant for init functions, and panics on a
-// duplicate or malformed Info since that is a build mistake.
-func Register(info Info) {
-	if !core.ValidOrigin(info.Name) {
-		panic(fmt.Sprintf("adapter: bad name %q", info.Name))
-	}
-	if slices.Contains(info.Capabilities, CapSource) != (len(info.Kinds) > 0) {
-		panic(fmt.Sprintf("adapter %s: a source must publish kinds, and only a source", info.Name))
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if registry[info.Name] != nil {
-		panic(fmt.Sprintf("adapter %s registered twice", info.Name))
-	}
-	registry[info.Name] = &info
-}
-
-// Lookup returns the adapter named name.
-func Lookup(name string) (*Info, bool) {
-	mu.RLock()
-	defer mu.RUnlock()
-	info, ok := registry[name]
-	return info, ok
-}
-
-// Names lists the registered adapters, sorted.
-func Names() []string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return slices.Sorted(maps.Keys(registry))
 }
 
 // Kind returns the schema of one kind of an adapter's source.

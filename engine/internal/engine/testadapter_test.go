@@ -18,13 +18,15 @@ import (
 // GitHub adapter in adapter/github/enginetest.
 const fake = "fake"
 
+// fakeInfo is the fake adapter, which the harness opens with its own source.
+var fakeInfo = adapter.Info{
+	Name: fake, Capabilities: []adapter.Capability{adapter.CapSource},
+	Kinds: []adapter.KindSchema{{Kind: "item", Fields: map[string]adapter.Type{
+		"state": adapter.String, "version": adapter.String,
+	}}},
+}
+
 func init() {
-	adapter.Register(adapter.Info{
-		Name: fake, Capabilities: []adapter.Capability{adapter.CapSource},
-		Kinds: []adapter.KindSchema{{Kind: "item", Fields: map[string]adapter.Type{
-			"state": adapter.String, "version": adapter.String,
-		}}},
-	})
 	core.RegisterSnapshot("fake.item", func(b []byte) (core.Snapshot, error) {
 		var it item
 		err := json.Unmarshal(b, &it)
@@ -72,10 +74,7 @@ func newFakeSource() *fakeSource { return &fakeSource{items: map[string]*item{}}
 // set adds or replaces item id at version ver.
 func (s *fakeSource) set(id, ver string) { s.items[id] = &item{ID: id, Ver: ver} }
 
-func (*fakeSource) Kinds() []adapter.KindSchema {
-	info, _ := adapter.Lookup(fake)
-	return info.Kinds
-}
+func (*fakeSource) Kinds() []adapter.KindSchema { return fakeInfo.Kinds }
 
 func (s *fakeSource) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error) {
 	s.polls++

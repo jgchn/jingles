@@ -6,7 +6,7 @@ package loadtest
 import (
 	"testing"
 
-	_ "github.com/jgchn/jingles/engine/internal/adapter/all"
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/github/ghconf"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -14,7 +14,7 @@ import (
 
 func parse(t *testing.T, b []byte) *config.Config {
 	t.Helper()
-	cfg, err := localtest.Parse(t, b)
+	cfg, err := localtest.Parse(t, b, all.Infos...)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

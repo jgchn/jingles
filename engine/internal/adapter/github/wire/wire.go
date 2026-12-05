@@ -1,4 +1,4 @@
-// Package wire registers the GitHub adapter and opens a connection with all of
+// Package wire is the GitHub adapter's Info, and opens a connection with all of
 // its parts: the connection's Source, Workspace, Upkeep, and end actions
 // (package github), its API (ghapi), review delivery behind both (review), and
 // the push built-in (push), over one client. Everything comes from the
@@ -25,8 +25,6 @@ import (
 
 // Info is the GitHub adapter.
 var Info = ghadapter.Info(func(ctx context.Context, c adapter.Connection) (any, error) { return Open(ctx, c) })
-
-func init() { adapter.Register(Info) }
 
 // Open opens connection c: a *ghapi.Conn, which is every capability the
 // adapter has.

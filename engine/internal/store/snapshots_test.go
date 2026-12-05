@@ -6,16 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 )
-
-func init() {
-	// The full fake's kind has every schema type.
-	adapter.Register(adaptertest.FullInfo(nil))
-}
 
 // asLocal is a stored snapshot as its adapter reads its wire form.
 func asLocal(t *testing.T, snap core.Snapshot) core.Snapshot {

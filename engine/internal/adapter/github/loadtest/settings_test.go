@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/engine/internal/adapter/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 )
 
@@ -39,7 +40,7 @@ func TestGitHubSettings(t *testing.T) {
 		if y == twoConnections {
 			t.Fatalf("%s: %q not found", tt.name, tt.old)
 		}
-		if _, err := localtest.Parse(t, []byte(y)); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := localtest.Parse(t, []byte(y), all.Infos...); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
 		}
 	}
