@@ -207,9 +207,10 @@ type Act struct {
 	Action string
 	Scope  string // empty means none
 	Max    int    // 0 means no cap
-	// Target is what a call may reach: subject (the default) or repo. Off the
+	// Target is the entry's own target: subject (the default) or repo. Off the
 	// subject's own connection a read's is repo, the connection's repos, and a
-	// write's comes from its scope.
+	// write reaches what its scope's target names; on it a scope's target does
+	// not apply, so the write is bound to the subject.
 	Target string
 }
 

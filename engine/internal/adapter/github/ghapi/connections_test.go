@@ -49,6 +49,36 @@ func TestCallsOffTheSubjectsConnection(t *testing.T) {
 	}
 }
 
+// On the subject's own connection a write is bound to the subject even when its
+// scope names target: repo, which reaches only off that connection.
+func TestScopeTargetOnTheSubjectsConnection(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Connections["github"].Scopes["anywhere"] = &config.Scope{Target: config.TargetRepo}
+	h.cfg.Grant("tester", "github").ActEntry("pr.comment").Scope = "anywhere"
+	h.gh.on("POST /repos/"+repo+"/issues/42/comments", 201, map[string]any{"id": 1})
+	h.gh.on("POST /repos/"+repo+"/issues/43/comments", 201, map[string]any{"id": 2})
+	h.gh.on("GET /repos/"+repo+"/issues/43", 200, map[string]any{
+		"number": 43, "pull_request": map[string]any{}, "user": map[string]any{"login": "someone"}, "state": "open",
+	})
+	token, _ := h.newRun("tester")
+
+	if res := h.do(token, "POST", "/github/repos/"+repo+"/issues/42/comments", map[string]any{"body": "hi"}); res.status != 201 {
+		t.Errorf("a comment on the subject: %d %s", res.status, res.body)
+	}
+	if res := h.do(token, "POST", "/github/repos/"+repo+"/issues/43/comments", map[string]any{"body": "there"}); res.status != 403 || !strings.Contains(res.refused(), "not this run's subject") {
+		t.Errorf("a comment on another PR of the subject's repo: %d %s, want a refusal", res.status, res.body)
+	}
+	posts := 0
+	for _, c := range h.gh.calls {
+		if r, ok := c.(core.RESTRequest); ok && r.Method == "POST" {
+			posts++
+		}
+	}
+	if posts != 1 {
+		t.Errorf("forwarded %d writes, want 1", posts)
+	}
+}
+
 // A call to a connection config.yaml lacks, or one the agent has no grant on, is
 // refused before any adapter sees it, and audited.
 func TestUnknownAndUngrantedConnections(t *testing.T) {

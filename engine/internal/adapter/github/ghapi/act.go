@@ -66,8 +66,10 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *config.Ac
 		(a.Builtin != config.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
+	// On the subject's connection a write is bound to the subject unless its own
+	// entry says target: repo; a scope's target applies only off it.
 	mode := bindSubject
-	if e.Target == config.TargetRepo {
+	if s := c.cfg.Scopes(c.conn)[e.Scope]; e.Target == config.TargetRepo || (!c.own && s != nil && s.Target == config.TargetRepo) {
 		mode = bindRepo
 	}
 	if ref := p.bind(ctx, c, req, mode); ref != nil {
