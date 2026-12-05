@@ -2,9 +2,9 @@
 
 Every test function in `tests/test_*.py`, as `grep -E '^(    )?(async )?def test_' tests/test_*.py` lists them, grouped by file, with what covers its behavior in the rewrite: a Go test (`file_test.go:TestName`, with the scenario or subtest of a table test), a script agent test (`tests/agents/...::test_name`), or a scope test (`engine/internal/scopetest`); or why it is dropped on purpose. generic-agents.md's Parity table says where each behavior lives; this lists each test against it, as the rewrite PR must.
 
-569 tests in 34 files; 453 mapped so far: 367 covered, 86 dropped on purpose, 0 open.
+569 tests in 34 files; 499 mapped so far: 411 covered, 88 dropped on purpose, 0 open.
 
-Still to map: `test_fixing.py`, `test_issues.py`, `test_posting.py`, `test_reviewing.py`, `test_shared.py`.
+Still to map: `test_fixing.py`, `test_issues.py`, `test_shared.py`.
 
 Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages_live.mjs` (the Jingles Board's live layer, unchanged, run by `make test-js`).
 
@@ -664,3 +664,63 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_sandbox_run_needs_the_token_file` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunErrors` |
 | `test_sandbox_run_outside_worktree` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunErrors` |
 | `test_request_exec_transport_error` | covered | `engine/internal/runner/sandbox_test.go:TestSandboxRunBadAnswers` |
+
+## test_posting.py
+
+21 tests: 21 covered, 0 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_marker_is_per_draft` | covered | `engine/internal/proxy/proxy_test.go:TestMarkers` (a marker per call: agent, run, call, sha) |
+| `test_body_never_carries_agent_marker_text` | covered | `engine/internal/proxy/proxy_test.go:TestMarkers` (HTML comments stripped, then one marker) |
+| `test_nested_comment_fragments_never_recombine_into_a_marker` | covered | `engine/internal/policy/policy_test.go:TestStripComments` |
+| `test_inline_comment_markers_are_stripped` | covered | `engine/internal/proxy/proxy_test.go:TestReviewDeliveryMarksEveryBody` (comments[].body too, in both modes) |
+| `test_manual_creates_a_pending_review_and_stores_its_id` | covered | `engine/internal/builtin/review/review_test.go:TestManualCreatesMyPendingReview` |
+| `test_an_older_agent_pending_review_is_deleted_and_superseded` | covered | `engine/internal/builtin/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` |
+| `test_an_orphan_marked_pending_review_is_deleted` | covered | `engine/internal/builtin/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` (a marked pending review is the agent's, whatever made it) |
+| `test_my_own_pending_review_is_never_touched` | covered | `engine/internal/builtin/review/review_test.go:TestMyOwnPendingReviewIsNeverTouched` |
+| `test_unknown_create_outcome_is_adopted_not_duplicated` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeIsSettledByMarker` |
+| `test_a_refused_review_is_rejected_not_retried` | covered | `engine/internal/builtin/review/review_test.go:TestRefusedReviewIsReportedAndAlertedOnce` |
+| `test_submitted_pending_review_is_posted_with_feedback` | covered | `engine/internal/builtin/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback` |
+| `test_deleted_pending_review_is_discarded` | covered | `engine/internal/builtin/review/review_test.go:TestDeletedPendingReviewIsDiscarded` |
+| `test_drafts_of_closed_prs_are_discarded` | covered | `engine/internal/builtin/review/review_test.go:TestDraftsOfClosedPRsAreDiscarded` |
+| `test_comment_feedback_matches_by_position_when_there_is_no_line` | covered | `engine/internal/builtin/review/review_test.go:TestFeedbackMatchesByPositionWithoutALine` |
+| `test_find_review_ignores_a_marker_that_is_not_the_final_line` | covered | `engine/internal/github/marked_test.go:TestFindMarked` |
+| `test_post_records_url_and_sent_body` | covered | `engine/internal/builtin/review/review_test.go:TestAutoPostsTheReviewAsSent` (the audit keeps the URL and body: proxy_test.go:TestMarkers) |
+| `test_failed_post_is_rejected_or_released` | covered | `engine/internal/builtin/review/review_test.go:TestRefusedReviewIsReportedAndAlertedOnce` (a 5xx is unknown and settled: TestUnknownOutcomeIsSettledByMarker) |
+| `test_timeout_after_github_created_the_review_counts_as_posted` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeIsSettledByMarker` |
+| `test_timeout_before_create_releases_and_the_next_poll_retries` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeIsSettledByMarker` (not found by marker: it did not land) |
+| `test_unknown_outcome_and_failed_lookup_keeps_the_claim` | covered | `engine/internal/builtin/review/review_test.go:TestUnknownOutcomeThatCannotBeLookedUpIsSettledLater` |
+| `test_reconcile_after_crash_between_claim_and_record` | covered | `engine/internal/builtin/review/review_test.go:TestReconcileAfterACrashBetweenSendAndRecord` (and TestReconcileLeavesWhatGitHubCannotAnswer) |
+
+## test_reviewing.py
+
+25 tests: 23 covered, 2 dropped, 0 open.
+
+| Python test | Status | Covered by, or why |
+|---|---|---|
+| `test_context_has_the_last_reviewed_sha_and_jingles_threads` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (Jingles' threads: the reviewer reads them (pr.threads.read) and recognizes markers) |
+| `test_context_without_github_or_reviews` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (first sight of a head with a marked review gives a baseline)` (no marked review: last_head is empty) |
+| `test_resolves_only_open_jingles_threads` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (a Jingles thread only) |
+| `test_requests_are_dropped_once_the_pr_moved` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwn` (the head moved; reactions: TestScopeReactable) |
+| `test_manual_mode_resolves_nothing` | covered | `engine/internal/proxy/proxy_test.go:TestManualMode` (every action but a review is refused) |
+| `test_reacts_only_where_allowed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeReactable` |
+| `test_a_token_without_issues_write_skips_comment_reactions` | dropped | the write token covers Issues write (deploy README, section 2); a reaction GitHub refuses is a refusal the agent sees |
+| `test_acknowledges_a_request_for_another_look_once_while_held` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (PTAL gets eyes once while held)` |
+| `test_no_acknowledgment_unless_held_in_auto_mode` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (manual mode skips acks)` |
+| `test_ready_review_posts_as_the_approval` | covered | `engine/internal/e2e/scenarios_test.go:TestOthersPRApproved` (the reviewer posts APPROVE bound to its head; scope when-green: engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen) |
+| `test_resolving_the_last_open_thread_allows_the_approval` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (this run's resolves have happened before the approval's scope reads the threads) |
+| `test_anything_short_of_ready_posts_a_comment` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (a refused approval; the same review as a comment needs no scope) |
+| `test_an_unknown_mergeable_is_read_again_before_approving` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (retry_while mergeable is UNKNOWN) |
+| `test_a_mergeable_still_unknown_after_the_retries_posts_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (still UNKNOWN is no MERGEABLE: refused, and the reviewer comments) |
+| `test_a_head_moved_during_the_retries_posts_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (the head moved) |
+| `test_a_conflict_isnt_read_again` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (a conflict; retry_while only on UNKNOWN) |
+| `test_an_ignored_check_doesnt_block_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (ignored checks hold nothing)` (when-green's ci fetch leaves out review.ignore_checks too (grants/core.yaml)) |
+| `test_an_open_nit_doesnt_block_the_approval` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (an open nit) |
+| `test_the_poller_never_posts_a_held_draft` | dropped | $REVIEW_OUT and review-context.json go; the reviewer reads and acts through api-proxy during its run; a review is posted when the agent sends it |
+| `test_startup_releases_a_draft_a_crash_left_held` | covered | `engine/internal/builtin/review/review_test.go:TestReconcileAfterACrashBetweenSendAndRecord` |
+| `test_one_approval_per_head` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeWhenGreen` (already approved) |
+| `test_retried_approval_of_a_moved_head_goes_up_as_a_comment` | covered | `engine/internal/proxy/scope_test.go:TestScopeWhenGreen` (the head moved: refused, and the reviewer comments instead) |
+| `test_a_newer_head_that_isnt_ready_dismisses_our_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` |
+| `test_ready_or_closed_keeps_the_approval` | covered | `engine/internal/engine/scenarios_test.go:TestScenarios (a non-READY review of a newer head dismisses Jingles' older approvals)` (READY and CLOSED dismiss nothing (engine/pings.go dismissStale)) |
+| `test_someone_elses_approval_is_never_dismissed` | covered | `engine/internal/scopetest/scopes_test.go:TestScopeOwnApproval` (the hook dismisses only marked reviews: engine/pings.go) |
