@@ -21,7 +21,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Every claude CLI flag lives here (verified against Claude Code 2.1.x).
@@ -54,8 +53,12 @@ type AgentRun struct {
 	ContextFile string // where Context was read from; the agent may read it
 	RunDir      string
 	AgentsDir   string // the mounted agents ConfigMap
-	WorktreeDir string // used only when a claude agent has a checkout
-	Mirror      string // the subject repo's read-only mirror
+	// WorktreeDir, Mirror, and CheckoutRef come from the subject's Workspace when
+	// the agent checks out code: where a claude agent's worktree goes, the
+	// read-only mirror, and the mirror's ref to check out.
+	WorktreeDir string
+	Mirror      string
+	CheckoutRef string
 	Model       string // alias-translated; "" to pick it from config
 	Home        string
 	TokenFile   string // the run token, from the run's Secret; only the helpers read it
@@ -81,6 +84,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		AgentsDir:   os.Getenv(EnvAgentsDir),
 		WorktreeDir: os.Getenv(core.EnvWorktree),
 		Mirror:      os.Getenv(EnvMirror),
+		CheckoutRef: os.Getenv(EnvCheckoutRef),
 		Model:       os.Getenv(EnvModel),
 		Home:        os.Getenv("HOME"),
 		TokenFile:   os.Getenv(core.EnvTokenFile),
@@ -99,13 +103,6 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	}
 	if r.AgentsDir == "" {
 		r.AgentsDir = DefaultAgentsDir
-	}
-	if r.WorktreeDir == "" {
-		ref := github.RefOf(r.Context.Subject)
-		r.WorktreeDir = WorktreeDir(cfg.Cluster.DataDir, ref.Repo, ref.Number)
-	}
-	if r.Mirror == "" {
-		r.Mirror = MirrorDir(cfg.Cluster.DataDir, github.RefOf(r.Context.Subject).Repo)
 	}
 	if r.Home == "" {
 		r.Home = "/tmp"
@@ -200,6 +197,9 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		"GH_TOKEN":                       "",
 	}
 	if a.Checkout != core.CheckoutNone {
+		if r.Mirror == "" {
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no mirror ($%s)", EnvMirror)
+		}
 		env[EnvMirror] = r.Mirror
 	}
 	if a.Runtime == core.RuntimeScript {
@@ -208,11 +208,10 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 	}
 	cwd := r.RunDir
 	if a.Checkout != core.CheckoutNone {
-		wt := Worktree{
-			Mirror: r.Mirror,
-			Dir:    r.WorktreeDir, Kind: r.Context.Kind, Number: github.RefOf(r.Context.Subject).Number,
-			Requested: r.Context.Version,
+		if r.WorktreeDir == "" || r.CheckoutRef == "" {
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no worktree ($%s) or ref ($%s)", core.EnvWorktree, EnvCheckoutRef)
 		}
+		wt := Worktree{Mirror: r.Mirror, Dir: r.WorktreeDir, Ref: r.CheckoutRef, Requested: r.Context.Version}
 		var name, email string
 		if a.Checkout == core.CheckoutWrite {
 			name, email = r.Config.CommitIdentity()

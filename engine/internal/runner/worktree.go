@@ -6,10 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // runGit runs git with hooks off and no global config and returns its trimmed
@@ -35,32 +32,21 @@ func runGit(dir string, args ...string) (string, error) {
 type Worktree struct {
 	Mirror string // read-only; never written
 	Dir    string
-	Kind   core.SubjectKind
-	Number int
-	// Requested is the run's head. A PR is checked out at it when it descends
-	// from refs/pull/<n>/head: GitHub moves that ref a moment after a push, so a
-	// review started right after the fixer's push would get the commit before it.
+	Ref    string // the mirror's ref for the subject: refs/pull/<n>/head, or HEAD
+	// Requested is the run's version. The checkout is at it when it descends from
+	// Ref: GitHub moves refs/pull/<n>/head a moment after a push, so a review
+	// started right after the fixer's push would get the commit before it.
 	Requested string
 }
 
-// Prepare clones the mirror into Dir afresh and checks out the subject's head:
-// the PR head, or the default branch's tip (the mirror's HEAD) for an issue. It
+// Prepare clones the mirror into Dir afresh and checks out Ref (or Requested). It
 // returns the commit checked out. A write checkout also gets the commit identity.
 func (w Worktree) Prepare(identityName, identityEmail string) (string, error) {
-	var ref string
-	switch w.Kind {
-	case core.KindPR:
-		ref = "refs/pull/" + strconv.Itoa(w.Number) + "/head"
-	case core.KindIssue:
-		ref = "HEAD"
-	default:
-		return "", fmt.Errorf("no checkout for subject kind %q", w.Kind)
-	}
-	sha, err := runGit("", "--git-dir", w.Mirror, "rev-parse", "--verify", ref+"^{commit}")
+	sha, err := runGit("", "--git-dir", w.Mirror, "rev-parse", "--verify", w.Ref+"^{commit}")
 	if err != nil {
 		return "", err
 	}
-	if w.Kind == core.KindPR && w.Requested != "" && w.Requested != sha && w.descends(w.Requested, sha) {
+	if w.Requested != "" && w.Requested != sha && w.descends(w.Requested, sha) {
 		sha = w.Requested
 	}
 	if err := clearDir(w.Dir); err != nil {

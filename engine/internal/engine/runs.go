@@ -15,11 +15,11 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -140,6 +140,15 @@ func (e *Engine) finish(ctx context.Context, cfg *config.Config, r *core.Run, ph
 	}
 	if err := e.d.Launcher.Cleanup(ctx, *r); err != nil {
 		e.d.Log.Warn("cleaning up a run", "run", r.ID, "err", err)
+	}
+	if a != nil && a.Checkout != core.CheckoutNone {
+		if h, err := e.d.Sources.Handle(ctx, r.Subject.Origin); err == nil {
+			if ws, ok := h.(adapter.Workspace); ok {
+				if err := ws.Cleanup(ctx, adapterRun(cfg, a, r)); err != nil {
+					e.d.Log.Warn("cleaning up a run's workspace", "run", r.ID, "err", err)
+				}
+			}
+		}
 	}
 	if r.Status == core.RunFailed {
 		e.failureAlert(ctx, r)
@@ -295,8 +304,9 @@ func (e *Engine) costUnknown(ctx context.Context, cfg *config.Config, r *core.Ru
 // startReady starts queued runs while the global cap allows: one running run per
 // subject, nothing while paused. PR work goes first, then issues, and within each
 // a first-sight run after the others; an issue's first-sight run (the backfill)
-// takes at most half the cap, as today's queue gave it. Otherwise oldest first. A mirror
-// that cannot sync keeps its repo's runs queued; a launch the cluster refuses stops
+// takes at most half the cap, as today's queue gave it. Otherwise oldest first. A
+// workspace that cannot be prepared (a mirror that cannot sync) keeps its scope's
+// runs queued; a launch the cluster refuses stops
 // this pass, and one that fails for its own reason skips that run (launchFailed).
 func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 	if e.paused(ctx, cfg) {
@@ -320,7 +330,7 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		}
 	}
 	slices.SortStableFunc(runs, func(a, b *core.Run) int { return startRank(a) - startRank(b) })
-	synced := map[string]bool{}
+	failed := map[string]bool{}
 	for _, r := range runs {
 		if free <= 0 {
 			return
@@ -332,7 +342,7 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 		if f, ok := e.launchFails[r.ID]; ok && e.now().Before(f.next) {
 			continue
 		}
-		started, stop := e.start(ctx, cfg, r, synced)
+		started, stop := e.start(ctx, cfg, r, failed)
 		if stop {
 			return
 		}
@@ -365,7 +375,7 @@ func startRank(r *core.Run) int {
 
 // start launches one queued run. It reports whether the run started, and whether
 // the pass should stop (the API refused a launch).
-func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, synced map[string]bool) (started, stop bool) {
+func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, failed map[string]bool) (started, stop bool) {
 	key := r.Subject
 	p := e.setFor(r)
 	var a *agentfile.Agent
@@ -388,15 +398,17 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	// The run pins the set it starts from, and works on the newest head.
 	r.AgentsConfigMap = p.name
 	r.Version = snap.Version()
+	var patch adapter.PodPatch
 	if a.Checkout != core.CheckoutNone {
-		// One fetch per mirror (an origin's scope, a GitHub repo) each pass.
-		mirror := key.Origin + "/" + snap.Scope()
-		ok, tried := synced[mirror]
-		if !tried {
-			ok = e.syncMirror(ctx, snap)
-			synced[mirror] = ok
+		// A scope (a GitHub repo) whose workspace failed once this pass is not
+		// tried again until the next.
+		scope := key.Origin + "/" + snap.Scope()
+		if failed[scope] {
+			return false, false
 		}
-		if !ok {
+		var ok bool
+		if patch, ok = e.prepare(ctx, cfg, a, r); !ok {
+			failed[scope] = true
 			return false, false
 		}
 	}
@@ -409,7 +421,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 		e.d.Log.Error("writing a run context", "run", r.ID, "err", err)
 		return false, false
 	}
-	r.Status, r.StartedAt, r.TokenHash = core.RunRunning, e.now(), proxy.HashToken(token)
+	r.Status, r.StartedAt, r.TokenHash = core.RunRunning, e.now(), core.HashToken(token)
 	// Recorded before the launch, so api-proxy knows the token when the pod calls.
 	if err := e.d.Store.UpdateRun(ctx, r); err != nil {
 		e.d.Log.Error("starting a run", "run", r.ID, "err", err)
@@ -418,7 +430,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, syn
 	spec := core.LaunchSpec{
 		Run: *r, Runtime: a.Runtime, Image: cfg.Images[imageKey(a)], Model: cfg.ModelFor(a.Name, a.Model),
 		Script: a.Run, Checkout: a.Checkout, Sandbox: a.UsesSandbox(), Token: token,
-		Timeout: time.Duration(cfg.Limits.AgentTimeout),
+		Env: patch.Env, Mounts: patch.Mounts, Timeout: time.Duration(cfg.Limits.AgentTimeout),
 	}
 	if err := e.d.Launcher.Launch(ctx, spec); err != nil {
 		return false, e.launchFailed(ctx, r, err)
@@ -490,15 +502,26 @@ func imageKey(a *agentfile.Agent) string {
 	return "agent"
 }
 
-func (e *Engine) syncMirror(ctx context.Context, snap core.Snapshot) bool {
-	if e.d.SyncMirror == nil {
-		return true
+// prepare is the pod patch of a run that checks out code, from the Workspace of
+// its subject's connection, and whether there is one.
+func (e *Engine) prepare(ctx context.Context, cfg *config.Config, a *agentfile.Agent, r *core.Run) (adapter.PodPatch, bool) {
+	key := r.Subject
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
+	if err != nil {
+		e.alert(ctx, "config", fmt.Sprintf("Preparing %s run %d on %s: %v", r.Agent, r.ID, key, err), &key)
+		return adapter.PodPatch{}, false
 	}
-	if err := e.d.SyncMirror(ctx, snap.Key()); err != nil {
-		e.alert(ctx, "github", fmt.Sprintf("Fetching the %s mirror failed: %v", snap.Scope(), err), nil)
-		return false
+	ws, ok := h.(adapter.Workspace)
+	if !ok {
+		e.alert(ctx, "config", fmt.Sprintf("%s checks out code, but connection %s has no workspace; run %d waits", r.Agent, key.Origin, r.ID), &key)
+		return adapter.PodPatch{}, false
 	}
-	return true
+	patch, err := ws.Prepare(ctx, adapterRun(cfg, a, r))
+	if err != nil {
+		e.adapterAlerts(ctx, key.Origin, nil, err)
+		return adapter.PodPatch{}, false
+	}
+	return patch, true
 }
 
 // cancel ends a queued run that can no longer start.

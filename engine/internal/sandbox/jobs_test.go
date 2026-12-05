@@ -176,7 +176,7 @@ func TestSandboxCopiesWorktreeAndNodeModulesReadOnly(t *testing.T) {
 	for _, m := range cp.VolumeMounts {
 		mounts[m.MountPath] = m
 	}
-	if src := mounts[worktreeSrc]; src.Name != "data" || src.SubPath != "worktrees/"+repo+"/7" || !src.ReadOnly {
+	if src := mounts[worktreeSrc]; src.Name != "data" || src.SubPath != rel(t, cfg.Cluster.DataDir, wt) || !src.ReadOnly {
 		t.Errorf("source = %+v", src)
 	}
 	if dst := mounts[wt]; dst.Name != "worktree" || dst.ReadOnly {
@@ -216,7 +216,7 @@ func TestDepsJobSpec(t *testing.T) {
 	if c.WorkingDir != wt || fmt.Sprint(pvc(c)) != "map[cache/runs/5:false]" {
 		t.Errorf("deps mounts = %v at %s", pvc(c), c.WorkingDir)
 	}
-	if fmt.Sprint(pvc(cp)) != fmt.Sprintf("map[worktrees/%s/7:true]", repo) {
+	if fmt.Sprint(pvc(cp)) != fmt.Sprintf("map[%s:true]", rel(t, cfg.Cluster.DataDir, wt)) {
 		t.Errorf("copy mounts = %v", pvc(cp))
 	}
 	if _, ok := envMap(cp)["RUN_CACHE"]; ok {
@@ -445,4 +445,14 @@ func TestCopyScriptLeavesTheDestinationRootAlone(t *testing.T) {
 	if fi, _ := os.Stat(dst); fi.ModTime().Equal(epoch) {
 		t.Error("the destination root took the source's mtime")
 	}
+}
+
+// rel is path under dataDir, as a PVC subPath.
+func rel(t *testing.T, dataDir, path string) string {
+	t.Helper()
+	r, err := filepath.Rel(dataDir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

@@ -84,33 +84,6 @@ func NewSource(client Client, c adapter.Connection, clock core.Clock) (*Source, 
 	return &Source{client: client, origin: c.Name, set: set, clock: clock}, nil
 }
 
-// open is Info.Open: a client over the connection's tokens, and its Source.
-func open(_ context.Context, c adapter.Connection) (any, error) {
-	set, err := DecodeSettings(c.Settings)
-	if err != nil {
-		return nil, err
-	}
-	secret := func(role string) string { return strings.TrimSpace(string(c.Secrets[role])) }
-	tokens := gh.Tokens{Write: secret("write"), Read: secret("read"), Public: secret("public")}
-	// A connection with only a write token reads with it too.
-	snapToken := core.TokenRead
-	if tokens.Read == "" {
-		snapToken = core.TokenWrite
-	}
-	src := &Source{origin: c.Name, set: set, clock: core.SystemClock{}}
-	client, err := gh.New(gh.Options{
-		Owner: set.Owner, Origin: c.Name, Tokens: tokens, BaseURL: set.APIURL, SnapshotToken: snapToken,
-		// Team lookups need Organization members read, which only the write token has.
-		TeamsToken:   core.TokenWrite,
-		OnTeamsError: src.teamsFailed,
-	})
-	if err != nil {
-		return nil, err
-	}
-	src.client = client
-	return src, nil
-}
-
 func (s *Source) teamsFailed(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

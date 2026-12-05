@@ -88,6 +88,7 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 		AgentsDir:   agents,
 		WorktreeDir: WorktreeDir(m.data, testRepo, 7),
 		Mirror:      m.mirror,
+		CheckoutRef: "refs/pull/7/head",
 		Home:        filepath.Join(root, "home"),
 		TokenFile:   token,
 		ProxyURL:    "http://proxy.test",

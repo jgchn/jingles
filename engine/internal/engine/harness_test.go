@@ -132,6 +132,12 @@ type harness struct {
 	cfg     *config.Config
 	dataDir string
 	deps    Deps
+	// mirrors are the github connection's; reviews its review delivery, nil for
+	// none.
+	mirrors *fakeMirrors
+	reviews adapter.Upkeep
+	// others are the handles of connections of adapters other than github.
+	others map[string]any
 }
 
 // newHarness builds an engine on fakes and a real store in a temp dir. edit may
@@ -172,8 +178,10 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 		alerts: &recordSink{}, pings: &recordSink{}, gate: &fakeGate{yes: true},
 	}
 	h.fakes = map[string]*fakeGitHub{"github": h.gh}
+	h.mirrors = &fakeMirrors{dataDir: dataDir}
+	h.others = map[string]any{}
 	h.deps = Deps{
-		Store: st, GitHub: h.gh, Launcher: h.l, Agents: h.sets,
+		Store: st, Launcher: h.l, Agents: h.sets,
 		Sources: &adapter.Connections{
 			Connection: func(name string) (string, adapter.Connection, error) {
 				adp, c, ok := h.cfg.AdapterConnection(name)
@@ -182,11 +190,18 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 				}
 				return adp, c, nil
 			},
-			Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
+			Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
+				if adp != ghadapter.Name {
+					return h.others[c.Name], nil
+				}
 				if h.fakes[c.Name] == nil {
 					h.fakes[c.Name] = newFakeGitHub()
 				}
-				return ghadapter.NewSource(h.fakes[c.Name], c, h.clock)
+				host := ghadapter.Host{Store: st, Mirrors: h.mirrors, Clock: h.clock}
+				if c.Name == "github" {
+					host.Reviews = func(ghadapter.API) adapter.Upkeep { return h.reviews }
+				}
+				return ghadapter.New(c, h.fakes[c.Name], host)
 			},
 		},
 		Config: func() *config.Config { return h.cfg },
@@ -495,14 +510,29 @@ func (f *fakeGitHub) Recheck(_ core.SubjectKind, k github.Ref) {
 	f.listed[k.Number] = -1
 }
 
-func (f *fakeGitHub) MarkedReviews(_ context.Context, k core.SubjectKey) ([]MarkedReview, error) {
+func (f *fakeGitHub) MarkedReviews(_ context.Context, k github.Ref) ([]github.Posted, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []MarkedReview
-	for _, p := range f.marked[github.RefOf(k).Number] {
-		out = append(out, MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker})
+	return slices.Clone(f.marked[k.Number]), nil
+}
+
+// fakeMirrors records each mirror fetch; sync, when set, decides its outcome.
+type fakeMirrors struct {
+	dataDir string
+	synced  []string
+	sync    func(repo string) error
+}
+
+func (m *fakeMirrors) Dir(repo string) string {
+	return filepath.Join(m.dataDir, "mirrors", repo+".git")
+}
+
+func (m *fakeMirrors) Sync(_ context.Context, repo, _ string) error {
+	m.synced = append(m.synced, repo)
+	if m.sync != nil {
+		return m.sync(repo)
 	}
-	return out, nil
+	return nil
 }
 
 func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {

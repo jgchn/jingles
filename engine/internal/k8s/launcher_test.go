@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
 var ctx = context.Background()
@@ -64,6 +64,20 @@ func scriptSpec() core.LaunchSpec {
 		Runtime: core.RuntimeScript, Image: "ghcr.io/jgchn/jingles-sandbox:main", Script: "assigner.py",
 		Checkout: core.CheckoutRead, Token: "run-token-secret",
 	}
+}
+
+// withCheckout adds what the GitHub adapter's Workspace adds for a checkout: the
+// mirror read-only, and for claude the worktree read/write.
+func withCheckout(spec core.LaunchSpec, dataDir string) core.LaunchSpec {
+	m := filepath.Join(dataDir, "mirrors", repo+".git")
+	spec.Env = map[string]string{"JINGLES_MIRROR": m, "JINGLES_CHECKOUT_REF": "refs/pull/1234/head"}
+	spec.Mounts = []core.Mount{{Source: m, ReadOnly: true}}
+	if spec.Runtime == core.RuntimeClaude {
+		wt := WorktreeDir(dataDir, spec.Run.Subject)
+		spec.Env[core.EnvWorktree] = wt
+		spec.Mounts = append(spec.Mounts, core.Mount{Source: wt})
+	}
+	return spec
 }
 
 func build(t *testing.T, cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, *corev1.PodSpec) {
@@ -128,7 +142,7 @@ func TestJobName(t *testing.T) {
 func TestClaudeJobSpec(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := testConfig(t, dataDir)
-	spec := claudeSpec()
+	spec := withCheckout(claudeSpec(), dataDir)
 	job, pod := build(t, cfg, spec)
 
 	if *job.Spec.ActiveDeadlineSeconds != 3600 || *job.Spec.TTLSecondsAfterFinished != 3600 || *job.Spec.BackoffLimit != 0 {
@@ -169,12 +183,12 @@ func TestClaudeJobSpec(t *testing.T) {
 	want := map[string]string{
 		core.EnvRunContext: filepath.Join(runDir, core.RunContextFile),
 		core.EnvRunDir:     runDir,
-		core.EnvWorktree:   filepath.Join(dataDir, "worktrees", repo, "1234"),
+		core.EnvWorktree:   WorktreeDir(dataDir, spec.Run.Subject),
 		core.EnvProxyURL:   "http://jingles-controller-internal:8082",
 		core.EnvSandboxURL: "http://jingles-controller-internal:8081",
 		core.EnvTokenFile:  "/var/run/jingles/token",
 		EnvAgentsDir:       AgentsDir,
-		EnvMirror:          filepath.Join(dataDir, "mirrors", repo+".git"),
+		"JINGLES_MIRROR":   filepath.Join(dataDir, "mirrors", repo+".git"),
 		EnvModel:           "opus-internal",
 		"HOME":             AgentHome,
 		"GOPROXY":          "off",
@@ -187,7 +201,7 @@ func TestClaudeJobSpec(t *testing.T) {
 	noGitHubToken(t, pod)
 
 	mounts := pvcMounts(t, dataDir, c)
-	wantMounts := map[string]bool{"worktrees/" + repo + "/1234": false, "runs/17": false, "mirrors/" + repo + ".git": true}
+	wantMounts := map[string]bool{"worktrees/github/pr/" + url.PathEscape(repo+"#1234"): false, "runs/17": false, "mirrors/" + repo + ".git": true}
 	if fmt.Sprint(mounts) != fmt.Sprint(wantMounts) {
 		t.Errorf("PVC mounts = %v, want %v", mounts, wantMounts)
 	}
@@ -281,7 +295,7 @@ func TestClaudeWithoutCheckoutOrSandbox(t *testing.T) {
 		t.Errorf("PVC mounts = %v", m)
 	}
 	env := envOf(c)
-	for _, k := range []string{core.EnvWorktree, core.EnvSandboxURL, EnvMirror} {
+	for _, k := range []string{core.EnvWorktree, core.EnvSandboxURL, "JINGLES_MIRROR"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("%s set without a checkout or sandbox", k)
 		}
@@ -320,7 +334,7 @@ func TestLiteLLMKeyIsOnlyInTheSidecar(t *testing.T) {
 
 func TestScriptJobSpec(t *testing.T) {
 	dataDir := t.TempDir()
-	spec := scriptSpec()
+	spec := withCheckout(scriptSpec(), dataDir)
 	job, pod := build(t, testConfig(t, dataDir), spec)
 	c := pod.Containers[0]
 	if c.Image != spec.Image || len(c.Command) != 1 || c.Command[0] != "jingles-agent-run" {
@@ -352,6 +366,7 @@ func TestScriptJobSpec(t *testing.T) {
 	noGitHubToken(t, pod)
 	tokenMounted(t, pod, c)
 
+	spec = scriptSpec()
 	spec.Checkout = core.CheckoutNone
 	_, pod = build(t, testConfig(t, dataDir), spec)
 	if m := pvcMounts(t, dataDir, pod.Containers[0]); fmt.Sprint(m) != "map[runs/18:false]" {
@@ -395,24 +410,9 @@ func newLauncher(t *testing.T, objs ...runtime.Object) (*Launcher, *fake.Clients
 	return &Launcher{Client: client, Namespace: ns, Config: func() *config.Config { return cfg }}, client, dataDir
 }
 
-func makeMirror(t *testing.T, dataDir string) {
-	t.Helper()
-	m := mirror.Dir(dataDir, repo)
-	if err := os.MkdirAll(m, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(m, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLaunchCreatesTheJobAndTokenSecret(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	spec := claudeSpec()
-	if err := l.Launch(ctx, spec); err == nil {
-		t.Error("launched without a mirror")
-	}
-	makeMirror(t, dataDir)
+	spec := withCheckout(claudeSpec(), dataDir)
 	if err := l.Launch(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -484,8 +484,7 @@ func TestPhase(t *testing.T) {
 
 func TestCancelDeletesTheJobAndSecret(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	makeMirror(t, dataDir)
-	if err := l.Launch(ctx, claudeSpec()); err != nil {
+	if err := l.Launch(ctx, withCheckout(claudeSpec(), dataDir)); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 { // the second finds nothing, which is fine
@@ -503,8 +502,7 @@ func TestCancelDeletesTheJobAndSecret(t *testing.T) {
 
 func TestCleanupRemovesTheSecretCacheAndWorktree(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	makeMirror(t, dataDir)
-	spec := claudeSpec()
+	spec := withCheckout(claudeSpec(), dataDir)
 	if err := l.Launch(ctx, spec); err != nil {
 		t.Fatal(err)
 	}

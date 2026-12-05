@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/core"
@@ -42,6 +43,33 @@ type Viewer interface {
 	// View is snap as an agent with these options sees it; snap itself when the
 	// options change nothing. Options are the agent's source settings, resolved.
 	View(snap core.Snapshot, options map[string]any) core.Snapshot
+}
+
+// Baseliner is a Source that can tell, from the origin itself, the version an
+// agent last acted on. The core asks it at first sight (an empty database, a
+// subject entering the grant), so a version already handled is not handled again.
+type Baseliner interface {
+	// LastActed is that version, or "" when there is none or the kind has none.
+	LastActed(ctx context.Context, agent string, key core.SubjectKey) (string, error)
+}
+
+// Acknowledger lets the core answer a person's message on a held subject
+// (hold.ack) so its author knows it was seen.
+type Acknowledger interface {
+	// Acknowledge reacts with reaction to each message on key since since that a
+	// person wrote (not the owner, a bot, or Jingles) and that match matches. It
+	// returns the newest acknowledged message's time, zero when none, even with an
+	// error for what it could not acknowledge.
+	Acknowledge(ctx context.Context, key core.SubjectKey, since time.Time, match *regexp.Regexp, reaction string) (time.Time, error)
+}
+
+// EndActor carries out the end actions its adapter declares in Info.EndActions.
+// The core checks the grant, the subject's kind, that it is open, and that the
+// posting mode is auto before it calls Do.
+type EndActor interface {
+	// Do carries out action (its full name) for run, which ended; snap is the
+	// subject's latest snapshot. It audits each write it makes, as api-proxy does.
+	Do(ctx context.Context, action string, run Run, snap core.Snapshot) error
 }
 
 // Alert is an error a Source or another capability returns that the core
@@ -170,13 +198,16 @@ type AuditEntry struct {
 	Detail  json.RawMessage // what the adapter recorded to settle it later
 }
 
-// Run is a run as Workspace sees it.
+// Run is a run as Workspace and EndActor see it.
 type Run struct {
-	ID       string
+	ID       int64
 	Agent    string
 	Subject  core.SubjectKey
 	Version  string
 	Checkout core.Checkout
+	// Worktree is the directory the core keeps for the subject's checkout, for a
+	// Workspace to mount and fill; "" when the run's runtime gets none (a script).
+	Worktree string
 }
 
 // PodPatch is what a Workspace adds to a run's pod.
@@ -186,8 +217,4 @@ type PodPatch struct {
 }
 
 // Mount is a directory the pod sees.
-type Mount struct {
-	Source   string // a path on the controller's volume
-	Path     string // where the pod sees it
-	ReadOnly bool
-}
+type Mount = core.Mount

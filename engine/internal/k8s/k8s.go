@@ -6,6 +6,7 @@ package k8s
 import (
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
 )
 
 // Labels. The NetworkPolicies in deploy/ select pods by LabelApp and LabelRole.
@@ -62,11 +62,13 @@ func RunDir(dataDir string, runID int64) string {
 	return filepath.Join(RunsDir(dataDir), strconv.FormatInt(runID, 10))
 }
 
-// WorktreeDir is a subject's checkout.
+// WorktreeDir is a subject's checkout, worktrees/<origin>/<kind>/<id>. The id is
+// escaped into one path element, since its form is its origin's.
 func WorktreeDir(dataDir string, key core.SubjectKey) string {
-	ref := github.RefOf(key)
-	return filepath.Join(dataDir, "worktrees", ref.Repo, strconv.Itoa(ref.Number))
+	return filepath.Join(worktreesDir(dataDir), key.Origin, string(key.Kind), url.PathEscape(key.ID))
 }
+
+func worktreesDir(dataDir string) string { return filepath.Join(dataDir, "worktrees") }
 
 // RunCacheDir is a run's own dependency cache: go/ (GOMODCACHE), npm/ (npm's
 // download cache), and node_modules/<dir>/node_modules for each npm project. Only

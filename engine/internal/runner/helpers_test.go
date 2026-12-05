@@ -7,11 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 const testRepo = "inference-sim/inference-sim"
@@ -81,7 +81,7 @@ func newTestMirror(t *testing.T) testMirror {
 // worktree prepares PR 7's worktree from the mirror.
 func (m testMirror) worktree(t *testing.T, identity bool) (string, string) {
 	t.Helper()
-	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Kind: core.KindPR, Number: 7}
+	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Ref: "refs/pull/7/head"}
 	name, email := "", ""
 	if identity {
 		name, email = "jgchn", "jgchn@users.noreply.github.com"
@@ -110,4 +110,14 @@ cluster: { data_dir: "` + dataDir + `" }
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// MirrorDir is where the GitHub adapter keeps a repo's mirror.
+func MirrorDir(dataDir, repo string) string {
+	return filepath.Join(dataDir, "mirrors", repo+".git")
+}
+
+// WorktreeDir is a test worktree for PR or issue number.
+func WorktreeDir(dataDir, repo string, number int) string {
+	return filepath.Join(dataDir, "worktrees", repo, strconv.Itoa(number))
 }

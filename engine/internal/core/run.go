@@ -1,6 +1,10 @@
 package core
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 // RunStatus is where a run is in its life.
 type RunStatus string
@@ -81,4 +85,10 @@ type AuditEntry struct {
 	// Version is the subject version the call left, for a call that makes one (a
 	// push): the engine tells its own new versions from a person's by it.
 	Version string
+}
+
+// HashToken is how a per-run token is stored (Run.TokenHash): hex sha256.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

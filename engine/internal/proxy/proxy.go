@@ -9,9 +9,7 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,11 +144,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// HashToken is how a per-run token is stored (core.Run.TokenHash): hex sha256.
-func HashToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
+// HashToken is core.HashToken, for api-proxy's callers.
+func HashToken(token string) string { return core.HashToken(token) }
 
 // lockRun serializes one run's writes, so two concurrent calls cannot both pass a
 // count or idempotency check before either is recorded.

@@ -24,8 +24,6 @@ import (
 
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/github"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
 // Paths and names inside a run's pod.
@@ -44,8 +42,7 @@ const (
 // Environment variables beyond core's contract; see the report on moving them to core.
 const (
 	EnvAgentsDir = "JINGLES_AGENTS_DIR"
-	EnvMirror    = "JINGLES_MIRROR" // the subject repo's read-only mirror, when mounted
-	EnvModel     = "JINGLES_MODEL"  // already alias-translated
+	EnvModel     = "JINGLES_MODEL" // already alias-translated
 )
 
 // The LLM sidecar: the only container with the LiteLLM key.
@@ -80,9 +77,9 @@ type Launcher struct {
 var _ core.Launcher = (*Launcher)(nil)
 
 // Launch creates the run's token Secret and Job. A Job that already exists for the
-// run (created before a controller crash) is adopted. The run dir and worktree
-// are created on the PVC first: a subPath mount of a missing directory would be
-// created by the kubelet as root.
+// run (created before a controller crash) is adopted. The run dir and the
+// writable mounts (a worktree) are created on the PVC first: a subPath mount of a
+// missing directory would be created by the kubelet as root.
 func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	cfg := l.Config()
 	job, err := BuildRunJob(cfg, spec)
@@ -91,19 +88,14 @@ func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	}
 	dataDir := cfg.Cluster.DataDir
 	dirs := []string{RunDir(dataDir, spec.Run.ID)}
-	if spec.Runtime == core.RuntimeClaude && spec.Checkout != core.CheckoutNone {
-		dirs = append(dirs, WorktreeDir(dataDir, spec.Run.Subject))
+	for _, m := range spec.Mounts {
+		if !m.ReadOnly {
+			dirs = append(dirs, m.Source)
+		}
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
-		}
-	}
-	if spec.Checkout != core.CheckoutNone {
-		// The engine syncs the mirror before launching; without it the pod has no code.
-		repo := github.RefOf(spec.Run.Subject).Repo
-		if _, err := os.Stat(filepath.Join(mirror.Dir(dataDir, repo), "HEAD")); err != nil {
-			return fmt.Errorf("run %d: mirror of %s is missing: %w", spec.Run.ID, repo, err)
 		}
 	}
 
@@ -251,22 +243,23 @@ func isActive(active map[int64]core.SubjectKey, id int64) bool {
 	return ok
 }
 
-// removeStaleWorktrees deletes worktrees/<owner>/<repo>/<number> for every subject
-// no active run is on: those of runs that ended while the controller was down, and
-// any a crash left behind.
+// removeStaleWorktrees deletes worktrees/<origin>/<kind>/<id> for every subject no
+// active run is on: those of runs that ended while the controller was down, and
+// any a crash left behind. The layout before subject keys had origins,
+// worktrees/<owner>/<repo>/<number>, has the same depth, so it goes too.
 func (l *Launcher) removeStaleWorktrees(active map[int64]core.SubjectKey) error {
 	dataDir := l.Config().Cluster.DataDir
 	busy := map[string]bool{}
 	for _, key := range active {
 		busy[WorktreeDir(dataDir, key)] = true
 	}
-	dirs, err := filepath.Glob(filepath.Join(dataDir, "worktrees", "*", "*", "*"))
+	dirs, err := filepath.Glob(filepath.Join(worktreesDir(dataDir), "*", "*", "*"))
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, dir := range dirs {
-		if _, err := strconv.Atoi(filepath.Base(dir)); err == nil && !busy[dir] {
+		if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && !busy[dir] {
 			errs = append(errs, removeTree(dir))
 		}
 	}
@@ -341,9 +334,10 @@ var scriptNameRE = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 // BuildRunJob is a run's Job. Both runtimes get the run dir, the pinned agents
 // ConfigMap and the token Secret mounted read-only, the contract's env vars, and
 // the LLM sidecar; neither gets a GitHub token, a service account token, or any
-// other Secret. claude runs jingles-agent-run with the worktree (read/write) and
-// the mirror (read-only) when it checks out code; script runs the agent's code file
-// on spec.Image with the mirror read-only when it asks for code, and no worktree.
+// other Secret. Whatever code the run checks out comes from spec.Mounts and
+// spec.Env, the subject's Workspace (for GitHub, its mirror read-only, and for
+// claude the worktree read/write); a run without them sees neither. claude runs
+// jingles-agent-run; script runs the agent's code file on spec.Image.
 func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error) {
 	c := cfg.Cluster
 	run := spec.Run
@@ -376,11 +370,12 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	if spec.Model != "" {
 		env[EnvModel] = spec.Model
 	}
-	paths := map[string]bool{runDir: false} // PVC path to read-only
-	if spec.Checkout != core.CheckoutNone {
-		m := mirror.Dir(c.DataDir, github.RefOf(run.Subject).Repo)
-		paths[m] = true
-		env[EnvMirror] = m
+	paths := map[string]core.Mount{runDir: {Source: runDir}} // by pod path
+	for _, m := range spec.Mounts {
+		if m.Path == "" {
+			m.Path = m.Source
+		}
+		paths[m.Path] = m
 	}
 
 	// Both runtimes start under jingles-agent-run, which always writes the result file.
@@ -397,11 +392,6 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	switch spec.Runtime {
 	case core.RuntimeClaude:
 		env["GOPROXY"] = "off" // no module downloads from the agent; sandboxes build
-		if spec.Checkout != core.CheckoutNone {
-			wt := WorktreeDir(c.DataDir, run.Subject)
-			paths[wt] = false
-			env[core.EnvWorktree] = wt
-		}
 		if spec.Sandbox {
 			env[core.EnvSandboxURL] = c.ControllerInternalURL
 		}
@@ -426,7 +416,7 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		}
 	}
 	for _, p := range slices.Sorted(maps.Keys(paths)) {
-		m, err := PVCMount(c.DataDir, p, "", paths[p])
+		m, err := PVCMount(c.DataDir, paths[p].Source, p, paths[p].ReadOnly)
 		if err != nil {
 			return nil, err
 		}

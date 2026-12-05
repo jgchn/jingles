@@ -2,11 +2,7 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -14,7 +10,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/policy"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -155,6 +150,12 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 // pollAlerts alerts each failure a Poll reported, by its alert kind, else by the
 // connection's name.
 func (e *Engine) pollAlerts(ctx context.Context, conn string, err error) {
+	e.adapterAlerts(ctx, conn, nil, err)
+}
+
+// adapterAlerts alerts each failure an adapter reported, on key when it is about
+// one subject.
+func (e *Engine) adapterAlerts(ctx context.Context, conn string, key *core.SubjectKey, err error) {
 	if err == nil {
 		return
 	}
@@ -168,7 +169,7 @@ func (e *Engine) pollAlerts(ctx context.Context, conn string, err error) {
 		if errors.As(err, &a) {
 			kind = a.Kind
 		}
-		e.alert(ctx, kind, err.Error(), nil)
+		e.alert(ctx, kind, err.Error(), key)
 	}
 }
 
@@ -192,8 +193,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
-		if inGrant && snap.Key().Kind == core.KindPR {
-			st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
+		if inGrant {
+			st.LastVersion = e.lastActed(ctx, a.Name, key)
 		}
 	}
 	var old map[string]any
@@ -233,8 +234,8 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		// PR that comes into scope) gets the first sight it never had inside it,
 		// unless a transition trigger already says why it entered.
 		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, key.Origin, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
-			if snap.Key().Kind == core.KindPR && st.LastVersion == "" {
-				st.LastVersion = e.lastMarkedHead(ctx, a.Name, key)
+			if st.LastVersion == "" {
+				st.LastVersion = e.lastActed(ctx, a.Name, key)
 				vars = e.watchVars(ctx, cfg, old, cur, snap.Scope(), st)
 			}
 			if e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
@@ -367,38 +368,30 @@ func (e *Engine) busy(ctx context.Context, key core.SubjectKey) (bool, error) {
 	return slices.ContainsFunc(runs, func(r *core.Run) bool { return r.Status.Active() }), nil
 }
 
-// lastMarkedHead is the sha= of the agent's newest marked review on the PR: at
-// first sight (a restart with an empty database, or the cutover) it stands in for
-// last_version, so a head the agent already reviewed is not reviewed again.
-func (e *Engine) lastMarkedHead(ctx context.Context, agent string, key core.SubjectKey) string {
-	reviews, err := e.d.GitHub.MarkedReviews(ctx, key)
+// lastActed is the version the agent last acted on as the subject's source tells
+// it, when the source can: at first sight it stands in for last_version, so a
+// version the agent already handled before the database knew it is not handled
+// again.
+func (e *Engine) lastActed(ctx context.Context, agent string, key core.SubjectKey) string {
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
 	if err != nil {
-		e.d.Log.Warn("reading marked reviews at first sight", "subject", key, "err", err)
 		return ""
 	}
-	for i := len(reviews) - 1; i >= 0; i-- {
-		if m := reviews[i].Marker; m.Agent == agent && m.SHA != "" {
-			return m.SHA
-		}
+	b, ok := h.(adapter.Baseliner)
+	if !ok {
+		return ""
 	}
-	return ""
+	v, err := b.LastActed(ctx, agent, key)
+	if err != nil {
+		e.d.Log.Warn("reading what the agent last acted on at first sight", "subject", key, "err", err)
+	}
+	return v
 }
 
-// comment is the part of an issue comment hold.ack reads.
-type comment struct {
-	ID   int64 `json:"id"`
-	User *struct {
-		Login string `json:"login"`
-		Type  string `json:"type"`
-	} `json:"user"`
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// ack reacts once to each person's comment that matches hold.ack while the run is
+// ack acknowledges each person's message that matches hold.ack while the run is
 // held, so its author knows it was seen. Not in manual mode, where every action
-// waits for me; not to my own comments, bots', or Jingles' (marked); not to
-// comments from before the agent first saw the subject or its last run.
+// waits for me; not to messages from before the agent first saw the subject or
+// its last run. The subject's source decides who counts as a person.
 func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) {
 	if a.Hold.Ack == nil || cfg.PostingMode(snap.Key().Origin, author(snap)) != config.ModeAuto {
 		return
@@ -411,34 +404,19 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if !timeField(snap.CEL(), "activity_at").After(since) {
 		return // nothing new from a person: no read needed
 	}
-	repo, number := ghRef(key)
-	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", repo, number,
-		url.QueryEscape(since.UTC().Format(time.RFC3339)))
-	resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
-	if err != nil || resp.Status != http.StatusOK {
-		e.d.Log.Warn("reading comments for hold.ack", "subject", key, "err", err)
+	h, err := e.d.Sources.Handle(ctx, key.Origin)
+	if err != nil {
 		return
 	}
-	var comments []comment
-	if err := json.Unmarshal(resp.Body, &comments); err != nil {
+	ack, ok := h.(adapter.Acknowledger)
+	if !ok {
 		return
 	}
-	for _, c := range comments {
-		if c.User == nil || c.User.Type == "Bot" || cfg.IsMine(c.User.Login) || !c.CreatedAt.After(since) {
-			continue
-		}
-		if _, marked := policy.TrailingMarker(c.Body); marked || !a.Hold.Ack.Match.MatchString(c.Body) {
-			continue
-		}
-		body, _ := json.Marshal(map[string]string{"content": a.Hold.Ack.Reaction})
-		resp, err := e.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPost, Body: body,
-			Path: fmt.Sprintf("/repos/%s/issues/comments/%d/reactions", repo, c.ID)})
-		if err != nil || resp.Status/100 != 2 {
-			e.d.Log.Warn("hold.ack reaction", "subject", key, "comment", c.ID, "err", err)
-			continue
-		}
-		marks.AckedAt = later(marks.AckedAt, c.CreatedAt)
+	acked, err := ack.Acknowledge(ctx, key, since, a.Hold.Ack.Match, a.Hold.Ack.Reaction)
+	if err != nil {
+		e.d.Log.Warn("hold.ack", "subject", key, "err", err)
 	}
+	marks.AckedAt = later(marks.AckedAt, acked)
 }
 
 func later(a, b time.Time) time.Time {

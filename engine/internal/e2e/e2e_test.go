@@ -200,6 +200,8 @@ func newWorld(t *testing.T) *world {
 	mirrors := &mirror.Mirrors{DataDir: w.dataDir, Remote: "file://" + remotes}
 	sink := &alert.Sink{Config: conf, GitHub: alertsGH, Log: log}
 	reviews := &review.Delivery{Store: st, GitHub: gh, Clock: w.clock, Log: log}
+	host := ghadapter.Host{Store: st, Mirrors: mirrors, Clock: w.clock,
+		Reviews: func(ghadapter.API) adapter.Upkeep { return reviews }}
 	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: "write-token",
 		BranchPattern: func(r *core.Run) *regexp.Regexp {
 			// jingles-controller's: the implementer's jingles/issue-<n>.
@@ -219,19 +221,19 @@ func newWorld(t *testing.T) *world {
 
 	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
 	w.eng = engine.New(engine.Deps{
-		Store: st, GitHub: engineGitHub{gh}, Launcher: w.l, Agents: sets{w}, Config: conf,
+		Store: st, Launcher: w.l, Agents: sets{w}, Config: conf,
 		Sources: &adapter.Connections{
 			Connection: func(name string) (string, adapter.Connection, error) {
 				adp, c, _ := w.cfg.AdapterConnection(name)
 				return adp, c, nil
 			},
-			// The watch reads through the test's client, which has the fake's tokens.
+			// The connection works through the test's client, which has the fake's
+			// tokens, and shares it with api-proxy as jingles-controller does.
 			Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
-				return ghadapter.NewSource(gh, c, w.clock)
+				return ghadapter.New(c, gh, host)
 			},
 		},
-		SyncMirror: func(ctx context.Context, k core.SubjectKey) error { return mirrors.Sync(ctx, github.RefOf(k).Repo, "") },
-		Gate:       fakeLLM{}, Reviews: reviews, ReconcileProxy: px.Reconcile,
+		Gate: fakeLLM{}, ReconcileProxy: px.Reconcile,
 		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
 	})
 	if err := w.eng.Start(w.ctx); err != nil {
@@ -442,8 +444,9 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	}
 	ar := &runner.AgentRun{
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
-		WorktreeDir: runner.WorktreeDir(w.dataDir, github.RefOf(spec.Run.Subject).Repo, github.RefOf(spec.Run.Subject).Number),
-		Mirror:      runner.MirrorDir(w.dataDir, github.RefOf(spec.Run.Subject).Repo), Model: spec.Model, Home: home,
+		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
+		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[runner.EnvMirror], CheckoutRef: spec.Env[runner.EnvCheckoutRef],
+		Model: spec.Model, Home: home,
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
@@ -507,16 +510,4 @@ func (fakeLLM) Gate(context.Context, string, map[string]any) (bool, error) {
 }
 func (fakeLLM) Judge(context.Context, string, []string) (bool, error) {
 	return false, fmt.Errorf("no LLM in the e2e test")
-}
-
-// engineGitHub is the engine's GitHub over the client, as jingles-controller's.
-type engineGitHub struct{ *github.Client }
-
-func (g engineGitHub) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]engine.MarkedReview, error) {
-	posted, err := g.Client.MarkedReviews(ctx, github.RefOf(key))
-	out := make([]engine.MarkedReview, len(posted))
-	for i, p := range posted {
-		out[i] = engine.MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker}
-	}
-	return out, err
 }

@@ -9,21 +9,21 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // Environment variables beyond core's contract that the launcher sets, copied
-// from engine/internal/k8s (launcher.go) until they move to core: importing k8s
-// would pull client-go into every helper.
+// from engine/internal/k8s (launcher.go) and the GitHub adapter's Workspace until
+// they move to core: importing either would pull client-go or the adapters into
+// every helper.
 const (
-	EnvAgentsDir   = "JINGLES_AGENTS_DIR" // the pinned agents ConfigMap
-	EnvMirror      = "JINGLES_MIRROR"     // the subject repo's read-only mirror, with a checkout
-	EnvModel       = "JINGLES_MODEL"      // already alias-translated
-	EnvLiteLLMKey  = "LITELLM_KEY"        // only in the llm-proxy sidecar's env
+	EnvAgentsDir   = "JINGLES_AGENTS_DIR"   // the pinned agents ConfigMap
+	EnvMirror      = "JINGLES_MIRROR"       // the subject repo's read-only mirror, with a checkout
+	EnvCheckoutRef = "JINGLES_CHECKOUT_REF" // the mirror's ref the worktree checks out
+	EnvModel       = "JINGLES_MODEL"        // already alias-translated
+	EnvLiteLLMKey  = "LITELLM_KEY"          // only in the llm-proxy sidecar's env
 	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM"
 )
 
@@ -47,16 +47,6 @@ const (
 	ExitUsage   = 2 // arguments or environment the helper does not accept
 	ExitRefused = 3 // api-proxy refused the call (core.Refusal)
 )
-
-// MirrorDir is a repo's read-only mirror under the data dir.
-func MirrorDir(dataDir, repo string) string {
-	return filepath.Join(dataDir, "mirrors", repo+".git")
-}
-
-// WorktreeDir is a subject's worktree under the data dir.
-func WorktreeDir(dataDir, repo string, number int) string {
-	return filepath.Join(dataDir, "worktrees", repo, strconv.Itoa(number))
-}
 
 // ReadToken reads a run token file; an empty file is an error, so a helper never
 // sends an empty bearer token.

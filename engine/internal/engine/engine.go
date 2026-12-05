@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jgchn/jingles/engine/internal/adapter"
@@ -22,9 +24,12 @@ import (
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// Sources opens connections' sources; *adapter.Connections is one.
-type Sources interface {
+// Connections opens connections' handles; *adapter.Connections is one. The
+// engine finds a connection's other capabilities (Workspace, Upkeep, EndActor,
+// ...) by asserting them on its handle.
+type Connections interface {
 	Source(ctx context.Context, conn string) (adapter.Source, error)
+	Handle(ctx context.Context, conn string) (any, error)
 }
 
 // Launcher starts and ends run pods; *k8s.Launcher is one.
@@ -47,27 +52,16 @@ type Gate interface {
 	Gate(ctx context.Context, criteria string, subject map[string]any) (bool, error)
 }
 
-// Builtin is a built-in the engine drives: review delivery follows pending drafts
-// each watch interval (Tick) and settles what a crash left at startup (Reconcile).
-type Builtin interface {
-	Tick(ctx context.Context) error
-	Reconcile(ctx context.Context) error
-}
-
 // Deps is what the engine runs on. Config is a func because config.yaml reloads.
 type Deps struct {
 	Store *store.Store
-	// Sources are what the watch polls, one per connection.
-	Sources Sources
-	// GitHub is what the engine still calls on GitHub directly.
-	GitHub   GitHub
+	// Sources are the connections config.yaml names: what the watch polls, and
+	// whatever else each one's adapter provides.
+	Sources  Connections
 	Launcher Launcher
 	Agents   AgentSets
 	Config   func() *config.Config
-	// SyncMirror fetches the subject's mirror before a run that checks out code.
-	SyncMirror func(ctx context.Context, key core.SubjectKey) error
-	Gate       Gate    // nil: an agent with gate: never runs, with an alert
-	Reviews    Builtin // review delivery; nil until it is wired
+	Gate     Gate // nil: an agent with gate: never runs, with an alert
 	// ReconcileProxy is api-proxy's startup Reconcile; nil skips it.
 	ReconcileProxy func(ctx context.Context) error
 	// Alerts get engine problems (rate limited by the caller); Pings get end
@@ -89,8 +83,8 @@ type Engine struct {
 	// storing or evaluating their last change failed.
 	refresh   map[watchKey][]core.SubjectKey
 	lastPrune time.Time
-	// lastReviews is when review delivery last ticked.
-	lastReviews time.Time
+	// lastUpkeep is when each connection's Upkeep last ticked.
+	lastUpkeep map[string]time.Time
 	// watchedAt caches when each agent first watched each repo.
 	watchedAt map[string]time.Time
 	// launchFails are queued runs whose own launch failed, by run ID.
@@ -108,7 +102,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, watchedAt: map[string]time.Time{}}
+	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, lastUpkeep: map[string]time.Time{}, watchedAt: map[string]time.Time{}}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each
@@ -137,13 +131,14 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-// reviewsEvery is how often review delivery ticks: as often as the fastest PR
-// watch, since each tick reads GitHub for every draft; a minute without one.
-func reviewsEvery(cfg *config.Config, set *agentfile.Set) time.Duration {
+// upkeepEvery is how often a connection's Upkeep ticks: as often as its fastest
+// watch, since a tick reads the origin again (GitHub's review delivery, for every
+// draft); a minute without one.
+func upkeepEvery(cfg *config.Config, set *agentfile.Set, conn string) time.Duration {
 	every := time.Duration(0)
 	if set != nil {
 		for _, w := range watches(cfg, set) {
-			if w.key.kind == core.KindPR && (every == 0 || watchEvery(w.agents) < every) {
+			if w.key.conn == conn && (every == 0 || watchEvery(w.agents) < every) {
 				every = watchEvery(w.agents)
 			}
 		}
@@ -156,7 +151,7 @@ func reviewsEvery(cfg *config.Config, set *agentfile.Set) time.Duration {
 
 // Step is one pass: watch the kinds that are due, finish ended runs, queue the
 // retries that are due, start what may start, send pings that are due, and tick
-// review delivery when due. A failure in one part is reported and never stops the
+// each connection's Upkeep when due. A failure in one part is reported and never stops the
 // others.
 func (e *Engine) Step(ctx context.Context) {
 	cfg := e.d.Config()
@@ -168,10 +163,13 @@ func (e *Engine) Step(ctx context.Context) {
 	e.retryFailed(ctx, cfg)
 	e.startReady(ctx, cfg)
 	e.flushPings(ctx, cfg)
-	if e.d.Reviews != nil && e.now().Sub(e.lastReviews) >= reviewsEvery(cfg, set) {
-		e.lastReviews = e.now()
-		if err := e.d.Reviews.Tick(ctx); err != nil {
-			e.alert(ctx, "review_delivery", "Review delivery failed: "+err.Error(), nil)
+	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		if e.now().Sub(e.lastUpkeep[conn]) < upkeepEvery(cfg, set, conn) {
+			continue
+		}
+		e.lastUpkeep[conn] = e.now()
+		if u := e.upkeep(ctx, conn); u != nil {
+			e.pollAlerts(ctx, conn, u.Tick(ctx))
 		}
 	}
 	if e.now().Sub(e.lastPrune) >= PruneEvery {
@@ -180,7 +178,7 @@ func (e *Engine) Step(ctx context.Context) {
 }
 
 // Start is the startup reconcile, before the first Step: api-proxy settles calls a
-// crash left unknown, the built-ins settle their own work, running runs a crash
+// crash left unknown, each connection's Upkeep settles its own work, running runs a crash
 // left are finished when their Job ended or is gone, ends a crash cut short are
 // carried out, and stale agents ConfigMaps are pruned (and retention runs if a day
 // has passed).
@@ -191,9 +189,11 @@ func (e *Engine) Start(ctx context.Context) error {
 			e.alert(ctx, "reconcile", "Settling api-proxy calls at startup failed: "+err.Error(), nil)
 		}
 	}
-	if e.d.Reviews != nil {
-		if err := e.d.Reviews.Reconcile(ctx); err != nil {
-			e.alert(ctx, "reconcile", "Reconciling review delivery at startup failed: "+err.Error(), nil)
+	for _, conn := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		if u := e.upkeep(ctx, conn); u != nil {
+			if err := u.Reconcile(ctx); err != nil {
+				e.alert(ctx, "reconcile", fmt.Sprintf("Reconciling connection %s at startup failed: %v", conn, err), nil)
+			}
 		}
 	}
 	jobs, err := e.d.Launcher.AgentJobs(ctx)
@@ -242,6 +242,18 @@ func (e *Engine) prune(ctx context.Context, cfg *config.Config) {
 		e.d.Log.Info("pruned agents ConfigMaps", "deleted", deleted)
 	}
 	e.retain(ctx, cfg)
+}
+
+// upkeep is conn's Upkeep; nil when its adapter has none or it does not open
+// (which its watch reports).
+func (e *Engine) upkeep(ctx context.Context, conn string) adapter.Upkeep {
+	h, err := e.d.Sources.Handle(ctx, conn)
+	if err != nil {
+		e.d.Log.Warn("opening a connection for upkeep", "connection", conn, "err", err)
+		return nil
+	}
+	u, _ := h.(adapter.Upkeep)
+	return u
 }
 
 func (e *Engine) now() time.Time { return e.d.Clock.Now() }

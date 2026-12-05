@@ -116,35 +116,44 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 
-	conns := &adapter.Connections{Connection: func(name string) (string, adapter.Connection, error) {
-		adp, c, ok := cfg().AdapterConnection(name)
-		if !ok {
-			return "", c, fmt.Errorf("no connection %q in config.yaml", name)
-		}
-		var err error
-		if c.Secrets, err = connectionSecrets(config.ConnectionSecretsDir, cfg(), name); err != nil {
-			return "", c, err
-		}
-		if o.githubURL != "" && adp == ghadapter.Name {
-			c.Settings["api_url"] = o.githubURL
-		}
-		return adp, c, nil
-	}}
+	mirrors := &mirror.Mirrors{DataDir: first.Cluster.DataDir}
+	// Each connection is opened once, with one client; the GitHub adapter gets
+	// what it uses from the controller through its Host.
+	ghHost := ghadapter.Host{
+		Store: st, Mirrors: mirrors, Clock: clock,
+		Reviews: func(api ghadapter.API) adapter.Upkeep { return reviewDelivery(api, st, sendAlert, clock, log) },
+	}
+	conns := &adapter.Connections{
+		Connection: func(name string) (string, adapter.Connection, error) {
+			adp, c, ok := cfg().AdapterConnection(name)
+			if !ok {
+				return "", c, fmt.Errorf("no connection %q in config.yaml", name)
+			}
+			var err error
+			if c.Secrets, err = connectionSecrets(config.ConnectionSecretsDir, cfg(), name); err != nil {
+				return "", c, err
+			}
+			if o.githubURL != "" && adp == ghadapter.Name {
+				c.Settings["api_url"] = o.githubURL
+			}
+			return adp, c, nil
+		},
+		Open: func(ctx context.Context, adp string, c adapter.Connection) (any, error) {
+			if adp == ghadapter.Name {
+				return ghadapter.Open(ctx, c, ghHost)
+			}
+			return adapter.Open(ctx, adp, c)
+		},
+	}
 
-	// TODO(adapter split 3b): api-proxy, review delivery, pushes, mirrors, and the
-	// engine's own GitHub calls still share this client of the github connection;
-	// they move behind the GitHub adapter's handle in conns.
-	secrets, err := connectionSecrets(config.ConnectionSecretsDir, first, config.ConnGitHub)
+	// TODO(adapter split 4): api-proxy and pushes still call the github
+	// connection's client directly, through its handle.
+	h, err := conns.Handle(ctx, config.ConnGitHub)
 	if err != nil {
 		return err
 	}
-	tokens := github.Tokens{Write: string(secrets["write"]), Read: string(secrets["read"]), Public: string(secrets["public"])}
-	gh, err := github.New(github.Options{
-		Owner: first.Owner, Tokens: tokens, BaseURL: o.githubURL,
-		// Team lookups need Organization members read, which only the write token has.
-		TeamsToken:   core.TokenWrite,
-		OnTeamsError: func(err error) { sendAlert("github", err.Error()) },
-	})
+	gh := h.(*ghadapter.Conn).Client()
+	pushToken, err := connectionSecrets(config.ConnectionSecretsDir, first, config.ConnGitHub)
 	if err != nil {
 		return err
 	}
@@ -167,10 +176,9 @@ func serve(ctx context.Context, o options) error {
 		return err
 	}
 	launcher := &k8s.Launcher{Client: kube, Namespace: ns, Config: cfg}
-	mirrors := &mirror.Mirrors{DataDir: first.Cluster.DataDir}
 	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
-	reviews := &review.Delivery{Store: st, GitHub: gh, Alert: sendAlert, Clock: clock, Log: log}
-	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: tokens.Write, BranchPattern: issueBranch}
+	reviews := reviewDelivery(gh, st, sendAlert, clock, log)
+	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: strings.TrimSpace(string(pushToken["write"])), BranchPattern: issueBranch}
 	px := proxy.New(proxy.Deps{
 		Store: st, GitHub: gh, Snapshots: &proxy.StoredSnapshots{Store: st, GitHub: gh, Config: cfg},
 		Reviews: reviews, Pusher: pusher, Judge: llm.Judge{Client: llmClient},
@@ -178,12 +186,8 @@ func serve(ctx context.Context, o options) error {
 		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
 	})
 	eng := engine.New(engine.Deps{
-		Store: st, Sources: conns, GitHub: engineGitHub{gh}, Launcher: launcher, Agents: sets, Config: cfg,
-		SyncMirror: func(ctx context.Context, key core.SubjectKey) error {
-			return mirrors.Sync(ctx, github.RefOf(key).Repo, tokens.Write)
-		},
+		Store: st, Sources: conns, Launcher: launcher, Agents: sets, Config: cfg,
 		Gate:           llmClient,
-		Reviews:        reviews,
 		ReconcileProxy: px.Reconcile,
 		Alerts:         alerts, Pings: sink, Clock: clock, Log: log,
 	})
@@ -350,22 +354,10 @@ func readSecret(dir string) ([]byte, error) {
 	return bytes.TrimSpace(v), err
 }
 
-// engineGitHub is the engine's GitHub over the client.
-// TODO(adapter split 3b): goes with engine.GitHub.
-type engineGitHub struct{ *github.Client }
-
-func (g engineGitHub) MarkedReviews(ctx context.Context, key core.SubjectKey) ([]engine.MarkedReview, error) {
-	posted, err := g.Client.MarkedReviews(ctx, github.RefOf(key))
-	if err != nil {
-		kind := "github"
-		if github.IsForbidden(err) {
-			kind = "github_auth"
-		}
-		return nil, &adapter.Alert{Kind: kind, Err: err}
-	}
-	out := make([]engine.MarkedReview, len(posted))
-	for i, p := range posted {
-		out[i] = engine.MarkedReview{ID: p.ID, State: p.State, CommitID: p.CommitID, Marker: p.Marker}
-	}
-	return out, nil
+// reviewDelivery is review delivery over a github connection's client: the
+// GitHub adapter's Upkeep, and api-proxy's for posting reviews.
+// TODO(adapter split 4): moves into the GitHub adapter.
+func reviewDelivery(api ghadapter.API, st *store.Store, alert func(kind, text string), clock core.Clock, log *slog.Logger) *review.Delivery {
+	client, _ := api.(*github.Client)
+	return &review.Delivery{Store: st, GitHub: client, Alert: alert, Clock: clock, Log: log}
 }

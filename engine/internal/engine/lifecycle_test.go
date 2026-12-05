@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -76,24 +75,20 @@ func TestRunLifecycle(t *testing.T) {
 	t.Run("the mirror syncs before a checkout run, and a failed sync keeps it queued", func(t *testing.T) {
 		// test_mirror_synced_before_start_and_failure_keeps_queued
 		h := newHarness(t)
-		var synced []string
 		fail := true
-		h.deps.SyncMirror = func(_ context.Context, k core.SubjectKey) error {
-			r := github.RefOf(k).Repo
-			synced = append(synced, r)
+		h.mirrors.sync = func(string) error {
 			if fail {
 				return errors.New("fetch failed")
 			}
 			return nil
 		}
-		h.e = New(h.deps)
 		h.gh.set(pr(1, checks(green)))
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/queued/a")
 		fail = false
 		h.step()
 		h.wantRuns(1, "reviewer/first_sight/running/a")
-		if !slices.Equal(synced, []string{repo, repo}) || !slices.Contains(h.alerts.kinds(), "github") {
+		if synced := h.mirrors.synced; !slices.Equal(synced, []string{repo, repo}) || !slices.Contains(h.alerts.kinds(), "github") {
 			t.Errorf("synced %q, alerts %q", synced, h.alerts.kinds())
 		}
 	})
@@ -153,8 +148,7 @@ func TestRunLifecycle(t *testing.T) {
 	t.Run("review delivery ticks once per watch interval", func(t *testing.T) {
 		h := newHarness(t)
 		reviews := &countingBuiltin{}
-		h.deps.Reviews = reviews
-		h.e = New(h.deps)
+		h.reviews = reviews
 		for range 24 { // two minutes of Ticks
 			h.e.Step(h.ctx)
 			h.clock.Advance(Tick)

@@ -56,6 +56,11 @@ func (cs *Connections) openOne(ctx context.Context, adp string, c Connection) (a
 	if cs.Open != nil {
 		return cs.Open(ctx, adp, c)
 	}
+	return Open(ctx, adp, c)
+}
+
+// Open opens c with the registered adapter adp's Info.Open.
+func Open(ctx context.Context, adp string, c Connection) (any, error) {
 	info, ok := Lookup(adp)
 	if !ok {
 		return nil, fmt.Errorf("unknown adapter %q", adp)

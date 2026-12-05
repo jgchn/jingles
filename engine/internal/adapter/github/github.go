@@ -1,10 +1,13 @@
 // Package github is the GitHub adapter. Its Source lists and snapshots PRs and
-// issues through the client in internal/github, which it wraps for now; that
-// package, and the GitHub code the engine and api-proxy still call directly,
-// move here in later changes.
+// issues, its Workspace mounts a repo's mirror for a checkout, its Upkeep runs
+// review delivery, and it carries out its end actions, all through the client
+// in internal/github, which it wraps for now. That package, and the GitHub code
+// api-proxy still calls directly, move here in later changes.
 package github
 
 import (
+	"context"
+
 	"github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/core"
 )
@@ -15,15 +18,19 @@ const Name = "github"
 func init() {
 	adapter.Register(adapter.Info{
 		Name:         Name,
-		Capabilities: []adapter.Capability{adapter.CapSource},
+		Capabilities: []adapter.Capability{adapter.CapSource, adapter.CapWorkspace, adapter.CapUpkeep},
 		Kinds:        []adapter.KindSchema{PR, Issue},
-		Open:         open,
-		EndActions: map[string]adapter.EndAction{
-			// Jingles' own approvals of older heads still count toward branch
-			// protection, so an end that does not find the PR ready takes them back.
-			"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},
+		Open: func(ctx context.Context, c adapter.Connection) (any, error) {
+			return Open(ctx, c, Host{})
 		},
+		EndActions: endActions,
 	})
+}
+
+var endActions = map[string]adapter.EndAction{
+	// Jingles' own approvals of older heads still count toward branch
+	// protection, so an end that does not find the PR ready takes them back.
+	"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},
 }
 
 // ci is the CI state of a PR's head.
