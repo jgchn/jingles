@@ -129,6 +129,10 @@ func New(d Deps) *Engine {
 // watch keeps its own every:.
 const Tick = 5 * time.Second
 
+// EnvTick, a duration such as 1s, is how often the controller steps instead of
+// Tick. The kind end-to-end job sets it, so its checks do not wait on the loop.
+const EnvTick = "JINGLES_TICK"
+
 // PruneEvery is how often old agents ConfigMaps are pruned and the daily
 // retention pass is checked for.
 const PruneEvery = time.Hour

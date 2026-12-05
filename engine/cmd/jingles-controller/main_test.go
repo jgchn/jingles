@@ -105,6 +105,14 @@ func TestExitsWithAnErrorWhenAServerCannotRun(t *testing.T) {
 	}
 }
 
+func TestRefusesABadTick(t *testing.T) {
+	t.Setenv("JINGLES_TICK", "0s")
+	err := serve(context.Background(), setup(t, freePort(t), freePort(t)))
+	if err == nil || !strings.Contains(err.Error(), "JINGLES_TICK") {
+		t.Errorf("serve = %v", err)
+	}
+}
+
 // The host API answers a connection's adapter by its token, read from the
 // mounted token when the call comes, and refuses any other token.
 func TestServesTheHostAPIByToken(t *testing.T) {

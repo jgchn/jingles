@@ -72,6 +72,14 @@ type options struct {
 // error).
 func serve(ctx context.Context, o options) error {
 	log := o.log
+	tick := engine.Tick
+	if v := os.Getenv(engine.EnvTick); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%s=%q: want a positive duration, such as 1s", engine.EnvTick, v)
+		}
+		tick = d
+	}
 	path := o.configPath
 	if path == "" {
 		path = os.Getenv(config.EnvConfig)
@@ -265,7 +273,7 @@ func serve(ctx context.Context, o options) error {
 	engineDone := make(chan struct{})
 	go func() {
 		defer close(engineDone)
-		err := eng.Run(ctx, engine.Tick)
+		err := eng.Run(ctx, tick)
 		if !errors.Is(err, context.Canceled) {
 			died <- fmt.Errorf("engine loop: %w", err)
 			return
