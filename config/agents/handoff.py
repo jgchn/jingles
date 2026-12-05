@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pr-handoff, a runtime: script agent: hands the issue implementer's draft PR to people.
 
-DESIGN.md 4.9 and today's src/jingles/handoff.py. The reviewer hands this agent my PRs it
+DESIGN.md 4.9, as the Python controller's handoff.py did it. The reviewer hands this agent my PRs it
 found READY, and the grant keeps only the implementer's drafts. Once CI is green (or
 absent) and GitHub reports no conflict, it marks the draft ready for review and requests up
 to issues.reviewers people, chosen from evidence rather than by a model: CODEOWNERS users of

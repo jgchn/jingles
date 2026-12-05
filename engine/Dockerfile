@@ -1,7 +1,6 @@
 # One image for the Go controller, run pods and their LLM sidecar, and the sandbox,
 # deps, copy, and verify Jobs (images.agent and images.sandbox). Built from engine/ as
-# its context: nothing of the Python controller goes in, since its entry points share
-# names with these binaries.
+# its context.
 #
 # Toolchains match the reviewed repos so their tests run offline in the sandbox:
 #   Go 1.27.2         inference-sim/go.mod (`go 1.27.2`); GOTOOLCHAIN=local, no toolchain downloads
@@ -106,8 +105,7 @@ RUN useradd --uid 1001 --gid 0 --home-dir /home/jingles --create-home --shell /b
 FROM base
 COPY --from=bin /out/bin/ /usr/local/bin/
 RUN command -v jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
-        jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock \
-    && ! python3 -c "import jingles" 2>/dev/null
+        jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock
 
 USER 1001
 WORKDIR /home/jingles
