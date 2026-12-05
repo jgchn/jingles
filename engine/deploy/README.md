@@ -178,5 +178,5 @@ To follow the controller and its runs after an apply:
 ```bash
 oc -n <namespace> logs deploy/jingles-controller -f   # the controller's log
 oc -n <namespace> get jobs -w                          # run Jobs as they start and finish
-make engine-test                                       # the engine's tests, before you apply
+make go-test                                           # the engine's tests, before you apply
 ```
