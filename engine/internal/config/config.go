@@ -33,7 +33,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 // Paths and environment variables.
@@ -294,23 +293,23 @@ func (c *Config) Settings(conn string) map[string]any {
 }
 
 // Origins are what subjects may come from, and what adapters run for: the
-// connections, sorted, then the built-in adapters.
-func (c *Config) Origins() []string {
-	return append(slices.Sorted(maps.Keys(c.Connections)), engadapter.Builtins...)
-}
+// connections, sorted. A built-in adapter's connection is one of them, as
+// configure writes it.
+func (c *Config) Origins() []string { return slices.Sorted(maps.Keys(c.Connections)) }
 
-// Adapters are the origins' adapters, by origin: each connection's, and each
-// built-in its own.
+// Adapters are the origins' adapters, by origin.
 func (c *Config) Adapters() map[string]string {
 	out := map[string]string{}
 	for name, cn := range c.Connections {
 		out[name] = cn.Adapter
 	}
-	for _, name := range engadapter.Builtins {
-		out[name] = name
-	}
 	return out
 }
+
+// Builtin reports whether connection conn's adapter is built in
+// (Info.Builtin), as it reported when the config was checked: an agent needs
+// no grant entry on it to watch its subjects.
+func (c *Config) Builtin(conn string) bool { return c.checks != nil && c.checks.builtin[conn] }
 
 // AdapterURL is where connection conn's adapter is reached.
 func (c *Config) AdapterURL(conn string) string {
@@ -337,14 +336,11 @@ func (c *Config) ScopeLabel(conn string) string {
 // Grant is agent's grant on connection conn, or nil.
 func (c *Config) Grant(agent, conn string) *Grant { return c.Agents[agent][conn] }
 
-// Actions is connection conn's action vocabulary, or a built-in API's (the
-// jingles API), which has no connection, as their adapters' checks returned it.
+// Actions is connection conn's action vocabulary, as its adapter's check
+// returned it.
 func (c *Config) Actions(conn string) map[string]adapter.ActionSpec {
 	if cn := c.Connections[conn]; cn != nil {
 		return cn.Vocabulary.Actions
-	}
-	if c.checks != nil {
-		return c.checks.builtins[conn].Actions
 	}
 	return nil
 }

@@ -114,7 +114,8 @@ func tokenMounts(origins []string) patch {
 }
 
 // adapterPods writes the adapters overlay into dir: per adapter in use, its
-// source ConfigMap; per connection and built-in, its Deployment and Service.
+// source ConfigMap; per connection (a built-in's too), its Deployment and
+// Service.
 func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization, error) {
 	k := kustomization{
 		APIVersion: "kustomize.config.k8s.io/v1beta1", Kind: "Kustomization",

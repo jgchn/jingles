@@ -155,12 +155,9 @@ type Info struct {
 	// capability listed. Nil while the adapter's code still lives elsewhere.
 	Open func(ctx context.Context, c Connection) (any, error)
 	// Builtin marks an adapter with nothing outside to reach and no secret (the
-	// schedule): config.yaml has no connection of it. It is its subjects' origin
-	// under its own name, opened once with a Connection of only that name and
-	// its Host, and an agent needs no grant entry on it. An agent file's source:
-	// names a built-in source by an option of its name (source: { schedule:
-	// <cron> }); its subjects are new by nature, so the agent runs once on each
-	// one's first sight and takes no triggers or first_sight.
+	// schedule): configure connects it under its own name, which is its
+	// subjects' origin, and an agent needs no grant entry on it to watch its
+	// subjects. An agent file names its source by its Shorthand, if it has one.
 	Builtin bool
 	// AlertTo, when set, means the connection can take the engine's alerts: it
 	// checks alerts.to, a destination on the connection (a Slack webhook's

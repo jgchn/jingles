@@ -21,8 +21,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
-// Adapters are a test's connections, config.yaml's and the built-ins, on
-// loopback adapters.
+// Adapters are a test's config.yaml connections on loopback adapters.
 type Adapters struct {
 	Local    *loopback.Adapters
 	Conns    *engadapter.Connections
@@ -35,8 +34,8 @@ type Adapters struct {
 
 // New runs cfg's connections on local's adapters, each opened with what cfg
 // says of it, changed by connection when set (a test's Hosts, say). Their
-// adapters have reported once it returns; a built-in that local does not run
-// stays unavailable.
+// adapters have reported once it returns; one that local does not run stays
+// unavailable.
 func New(t testing.TB, cfg func() *config.Config, local *loopback.Adapters, connection func(adapter.Connection) adapter.Connection) *Adapters {
 	t.Helper()
 	t.Cleanup(local.Close)
@@ -49,12 +48,9 @@ func New(t testing.TB, cfg func() *config.Config, local *loopback.Adapters, conn
 			if err := c.Off(name); err != nil {
 				return adapter.Connection{}, err
 			}
-			conn := adapter.Connection{Name: name}
-			if !engadapter.Builtin(name) {
-				var ok bool
-				if _, conn, ok = c.AdapterConnection(name); !ok {
-					return conn, fmt.Errorf("no connection %s", name)
-				}
+			_, conn, ok := c.AdapterConnection(name)
+			if !ok {
+				return conn, fmt.Errorf("no connection %s", name)
 			}
 			if connection != nil {
 				conn = connection(conn)
@@ -111,7 +107,7 @@ func (a *Adapters) Config() *config.Config { return a.raw().Checked(context.Back
 
 // Parse is config.Parse, then Checked by infos as the controller checks it.
 // Its error is either's: every connection that is off and every agent left
-// out, but a built-in not among infos.
+// out.
 func Parse(t testing.TB, b []byte, infos ...adapter.Info) (*config.Config, error) {
 	t.Helper()
 	raw, err := config.Parse(b)
@@ -122,10 +118,7 @@ func Parse(t testing.TB, b []byte, infos ...adapter.Info) (*config.Config, error
 	cfg := a.Config()
 	var errs []error
 	for _, conn := range cfg.Origins() {
-		linked := slices.ContainsFunc(infos, func(i adapter.Info) bool { return i.Name == cfg.Adapters()[conn] })
-		if linked || !engadapter.Builtin(conn) {
-			errs = append(errs, cfg.Off(conn))
-		}
+		errs = append(errs, cfg.Off(conn))
 	}
 	for _, agent := range slices.Sorted(maps.Keys(raw.Agents)) {
 		errs = append(errs, cfg.Dropped(agent))

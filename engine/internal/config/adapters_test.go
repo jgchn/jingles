@@ -7,14 +7,23 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
-	"github.com/jgchn/jingles/engine/internal/adapter/builtintest"
 )
 
 // testAdapters are what these tests check config with: a fake adapter, so
-// they need no real one, a stand-in for Slack, whose connections the alerts
-// name, and stand-ins for the built-ins, which every config has. The real
-// Slack's checks are its own tests'.
-var testAdapters = append([]adapter.Info{adaptertest.Info(), slackStandIn}, builtintest.Infos()...)
+// they need no real one, and a stand-in for Slack, whose connections the
+// alerts name. The real Slack's checks are its own tests'.
+var testAdapters = []adapter.Info{adaptertest.Info(), slackStandIn, ledgerStandIn}
+
+// ledgerStandIn is a made-up built-in adapter: an API with no secrets, whose
+// connection is named after it.
+var ledgerStandIn = adapter.Info{
+	Name:         "ledger",
+	Capabilities: []adapter.Capability{adapter.CapAPI},
+	Builtin:      true,
+	Actions: func(adapter.Definitions) (adapter.Vocabulary, error) {
+		return adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{"ledger.read": {Read: true, Target: "engine"}}}, nil
+	},
+}
 
 var slackStandIn = adapter.Info{
 	Name:         "slack",

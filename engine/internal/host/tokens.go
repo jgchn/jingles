@@ -17,7 +17,7 @@ const TokenFile = "token"
 // mounted, and a rotated token works without a restart.
 type Tokens struct {
 	Dir string
-	// Connections are those that may call: config.yaml's and the built-ins
+	// Connections are those that may call: config.yaml's
 	// (config.Config.Origins).
 	Connections func() []string
 }

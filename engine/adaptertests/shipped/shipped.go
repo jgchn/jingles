@@ -1,6 +1,7 @@
 // Package shipped assembles a test's config.yaml from what ships, in deploy's
-// order: engine/deploy/settings.yaml's agent settings, then the test's own
-// settings (which may override them), then every config/agents/grants/*.yaml.
+// order: engine/deploy/settings.yaml's agent settings and a connection of each
+// built-in adapter, as configure writes them, then the test's own settings
+// (which may override them), then every config/agents/grants/*.yaml.
 package shipped
 
 import (
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jgchn/jingles/engine/adaptertests/all"
 )
 
 // Root is the repo root.
@@ -31,6 +34,7 @@ func Config(t testing.TB, cfg string, extra ...string) []byte {
 	if v := lookup(settings, "agent_settings"); v != nil {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "agent_settings"}, v)
 	}
+	Merge(root, doc(t, Builtins()))
 	Merge(root, doc(t, cfg))
 	files, err := filepath.Glob(filepath.Join(AgentsDir, "grants", "*.yaml"))
 	if err != nil || len(files) == 0 {
@@ -48,6 +52,18 @@ func Config(t testing.TB, cfg string, extra ...string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// Builtins is config.yaml's connection of each built-in adapter, named after
+// it, as configure writes them.
+func Builtins() string {
+	out := "connections:\n"
+	for _, info := range all.Infos {
+		if info.Builtin {
+			out += "  " + info.Name + ": { adapter: " + info.Name + " }\n"
+		}
+	}
+	return out
 }
 
 // Merge merges src into dst, mappings key by key; any other value replaces the

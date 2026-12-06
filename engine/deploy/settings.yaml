@@ -18,6 +18,7 @@
 # adapter's name alone or with a -suffix. A second GitHub organization is a second
 # connection, for example github-jgchn with its own write Secret, which you create
 # yourself (engine/deploy/README.md); agents' grants name the connections they use.
+# configure also connects each built-in adapter (jingles, schedule) under its own name.
 connections:
   github:
     adapter: github

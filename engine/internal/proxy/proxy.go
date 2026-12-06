@@ -198,7 +198,7 @@ func (p *Proxy) serveAPI(ctx context.Context, w http.ResponseWriter, r *http.Req
 		// Not quoted: it is the agent's value, not a name config.yaml could have.
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves /<connection>/..., and the path names no connection"})
 		return
-	case c.cfg.Connections[conn] == nil && !engadapter.Builtin(conn):
+	case c.cfg.Connections[conn] == nil:
 		p.refuse(ctx, w, c, &refusal{status: http.StatusNotFound, reason: "api-proxy serves no connection " + conn})
 		return
 	}
@@ -448,15 +448,9 @@ func (p *Proxy) Reconcile(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// legacyPushPath is where pushes were asked for before /<connection>/push.
-const legacyPushPath = "/builtin/push"
-
 // entryConn is the connection an audited call went to: the first segment of its
-// path, or for a push audited before pushes moved under it, the run's subject's.
+// path.
 func entryConn(e *core.AuditEntry) string {
-	if e.Path == legacyPushPath || strings.HasPrefix(e.Path, legacyPushPath+"?") {
-		return e.Subject.Origin
-	}
 	conn, _, _ := strings.Cut(strings.TrimPrefix(e.Path, "/"), "/")
 	return conn
 }

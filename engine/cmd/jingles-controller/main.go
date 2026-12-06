@@ -142,6 +142,7 @@ func serve(ctx context.Context, o options) error {
 		Verifier:  &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		AgentSets: func(cm string) (*agentfile.Set, error) { return pinnedSet(sets)(cm) },
 		Alerts:    alerts.Send, Ledgers: calls.Ledger, DataDir: first.Cluster.DataDir,
+		Reads: host.RegistryReads(reg, cfg),
 	})
 	tokens := host.Tokens{Dir: o.tokensDir, Connections: func() []string { return cfg().Origins() }}
 	if tokens.Dir == "" {
@@ -163,10 +164,6 @@ func serve(ctx context.Context, o options) error {
 			c := cfg()
 			if err := c.Off(name); err != nil {
 				return adapter.Connection{}, err
-			}
-			// Built-ins have no config.yaml connection; they open with their name.
-			if engadapter.Builtin(name) {
-				return adapter.Connection{Name: name}, nil
 			}
 			_, conn, ok := c.AdapterConnection(name)
 			if !ok {

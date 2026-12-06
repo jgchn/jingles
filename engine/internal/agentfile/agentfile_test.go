@@ -139,11 +139,11 @@ func TestParseErrors(t *testing.T) {
 		{"no connection", "connection: fake, ", "", "source.connection must name a connection"},
 		{"fast source", "kind: item }", "kind: item, every: 1s }", "at least 10s"},
 		{"unknown source key", "kind: item }", "kind: item, cron: '0 8 * * *' }", "source.cron: a fake source takes no cron"},
-		{"schedule with a connection", "kind: item }", "kind: item, schedule: '0 8 * * *', tz: UTC }", "source.schedule takes no connection"},
-		{"schedule with triggers", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC }", "takes no triggers or first_sight"},
-		{"schedule option", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, at: noon }", "source: at: not an option of the schedule"},
+		{"shorthand with a connection", "kind: item }", "kind: item, chime: hourly, zone: UTC }", "source.chime takes no connection"},
+		{"shorthand with triggers", "source: { connection: fake, kind: item }", "source: { chime: hourly, zone: UTC }", "takes no triggers or first_sight"},
+		{"shorthand option", "source: { connection: fake, kind: item }", "source: { chime: hourly, zone: UTC, at: noon }", "source: at: not an option of the chimes"},
 		{"options without a source", "source: { connection: fake, kind: item }", "source: { tz: UTC }", "source.connection must name"},
-		{"schedule as a connection", "connection: fake", "connection: schedule", "schedule is built in"},
+		{"shorthand source as a connection", "connection: fake", "connection: chimes", "write source: { chime: ... }"},
 		{"old watch key", "source: { connection: fake, kind: item }", "watch: { subject: pr }", "watch: is now source: { connection: <connection>, kind: item or note,"},
 		{"trigger syntax", `old.ci.state != "failure"`, `old.ci.state !=`, "triggers.ci_failed"},
 		{"trigger uses request", `old.ci.state != "failure"`, `request.body == null`, "undeclared reference to 'request'"},
@@ -198,22 +198,30 @@ func TestReactionWithoutAdapters(t *testing.T) {
 	}
 }
 
-// A schedule source is the schedule's options, as the schedule resolves them
-// (its stand-in keeps them as written); the agent runs on each slot's first
-// sight.
-func TestScheduleSource(t *testing.T) {
+// A shorthand source is its adapter's options, as the adapter resolves them
+// (the chimes keep them as written); the agent runs on each tick's first sight
+// and needs no grant entry on the built-in. Without adapters (a run pod) the
+// shape loads unchecked.
+func TestShorthandSource(t *testing.T) {
 	text := strings.Replace(fixer, "source: { connection: fake, kind: item }\ntriggers:\n  ci_failed: new.ci.state == \"failure\" && old.ci.state != \"failure\"\n",
-		"source: { schedule: '0 8 * * 1-5', tz: America/New_York, catch_up: 2h }\n", 1)
+		"source: { chime: '0 8 * * 1-5', zone: America/New_York, late: 2h }\n", 1)
 	a, err := Parse("pr-fixer.md", text, testAdapters())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"schedule": "0 8 * * 1-5", "tz": "America/New_York", "catch_up": "2h"}
-	if s := a.Source; s.Connection != "schedule" || s.Kind != "slot" || s.Conn() != "" || !reflect.DeepEqual(s.Options, want) {
+	want := map[string]any{"chime": "0 8 * * 1-5", "zone": "America/New_York", "late": "2h"}
+	if s := a.Source; s.Connection != "chimes" || s.Adapter != "chimes" || s.Kind != "tick" || s.Conn() != "" || !reflect.DeepEqual(s.Options, want) {
 		t.Errorf("source is %+v", s)
 	}
 	if a.FirstSight.Source != "true" || len(a.Triggers) > 0 {
 		t.Errorf("first_sight %q, triggers %v", a.FirstSight.Source, a.Triggers)
+	}
+	a, err = Parse("pr-fixer.md", text, nil)
+	if err != nil {
+		t.Fatalf("without adapters: %v", err)
+	}
+	if s := a.Source; s.Connection != "" || !reflect.DeepEqual(s.Options, want) || a.FirstSight.Source != "true" {
+		t.Errorf("without adapters: source is %+v, first_sight %q", s, a.FirstSight.Source)
 	}
 }
 

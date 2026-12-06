@@ -13,9 +13,9 @@ import (
 
 // StoreReads is a Host's adapter.StoreReader over the store: windows of at most
 // adapter.MaxReadWindow, pages of at most adapter.MaxReadRows, and rows cut to
-// what StoreReader promises. Only the jingles connection may read the store,
-// so a zero StoreReads (no Store) refuses every read, and a Host embeds one
-// with its Store for that connection alone.
+// what StoreReader promises. Only a connection whose adapter reads the store
+// (Info.HostReads) may, so a zero StoreReads (no Store) refuses every read,
+// and a Host uses one with its Store for such a connection alone.
 type StoreReads struct {
 	Store *store.Store
 }

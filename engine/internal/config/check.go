@@ -29,10 +29,10 @@ type Checker interface {
 
 // checks is what a config's adapters said of it.
 type checks struct {
-	off      map[string]error              // connections that may not be used, and why
-	dropped  map[string]error              // agents whose grants failed, and why
-	builtins map[string]adapter.Vocabulary // the built-ins' vocabularies
-	alerts   error                         // alerts: on its connection, as AlertsErr
+	off     map[string]error // connections that may not be used, and why
+	dropped map[string]error // agents whose grants failed, and why
+	builtin map[string]bool  // connections whose adapter is built in
+	alerts  error            // alerts: on its connection, as AlertsErr
 	// scopeLabels are the connections' adapters' Info.ScopeLabel, by connection.
 	scopeLabels map[string]string
 }
@@ -49,7 +49,7 @@ var errNotChecked = fmt.Errorf("config.yaml's connections are not checked yet: %
 // unchecked. c itself is unchanged.
 func (c *Config) Checked(ctx context.Context, ch Checker) *Config {
 	out := *c
-	out.checks = &checks{off: map[string]error{}, dropped: map[string]error{}, builtins: map[string]adapter.Vocabulary{}, scopeLabels: map[string]string{}}
+	out.checks = &checks{off: map[string]error{}, dropped: map[string]error{}, builtin: map[string]bool{}, scopeLabels: map[string]string{}}
 	out.kinds = map[string][]adapter.KindSchema{}
 	out.connValues = maps.Clone(c.connValues)
 	out.Connections = make(map[string]*Connection, len(c.Connections))
@@ -57,11 +57,6 @@ func (c *Config) Checked(ctx context.Context, ch Checker) *Config {
 		cn := *c.Connections[name]
 		out.Connections[name] = &cn
 		if err := out.checkConnection(ctx, ch, name, &cn); err != nil {
-			out.checks.off[name] = err
-		}
-	}
-	for _, name := range engadapter.Builtins {
-		if err := out.checkBuiltin(ctx, ch, name); err != nil {
 			out.checks.off[name] = err
 		}
 	}
@@ -89,7 +84,12 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 	}
 	c.kinds[name] = info.Kinds
 	c.checks.scopeLabels[name] = info.ScopeLabel
+	c.checks.builtin[name] = info.Builtin
 	path := "connections." + name
+	if info.Builtin && name != cn.Adapter {
+		// Agent files name a built-in's source by its adapter alone.
+		return fmt.Errorf("%s: a connection of built-in adapter %s is named %s", path, cn.Adapter, cn.Adapter)
+	}
 	raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
 	// The alerts connection's adapter checks alerts.to with the last check it
 	// gets; its problems are the alerts' (Alerts), not the connection's.
@@ -189,28 +189,7 @@ func (c *Config) AlertsErr() error {
 	return c.checks.alerts
 }
 
-// checkBuiltin checks a built-in, which has no settings and no definitions:
-// an API among them has a vocabulary all the same (the jingles API).
-func (c *Config) checkBuiltin(ctx context.Context, ch Checker, name string) error {
-	info, err := ch.Reported(name)
-	if err != nil {
-		return err
-	}
-	c.kinds[name] = info.Kinds
-	if !info.ChecksActions {
-		return nil
-	}
-	resp, err := ch.Check(ctx, name, rpc.CheckRequest{})
-	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	if resp.Vocabulary != nil {
-		c.checks.builtins[name] = *resp.Vocabulary
-	}
-	return nil
-}
-
-// Off is why connection conn (or a built-in) may not be used now: it failed
+// Off is why connection conn may not be used now: it failed
 // its check, or its adapter could not be asked (wrapping
 // engadapter.ErrUnavailable); nil when it passed.
 func (c *Config) Off(conn string) error {

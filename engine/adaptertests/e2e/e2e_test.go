@@ -213,7 +213,9 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
-	hosts := host.New(host.Deps{Store: st, Config: conf, Judge: fakeLLM{}, AgentSets: agentSets, DataDir: w.dataDir})
+	// The adapters report what they read once w.ads starts them.
+	reads := func(conn string) []string { return host.RegistryReads(w.ads.Registry, conf)(conn) }
+	hosts := host.New(host.Deps{Store: st, Config: conf, Judge: fakeLLM{}, AgentSets: agentSets, DataDir: w.dataDir, Reads: reads})
 	mirrors := &mirror.Mirrors{DataDir: host.DataDir(w.dataDir, "github"), Remote: "file://" + remotes}
 	gd := ghadapter.Deps{Mirrors: mirrors, Clock: w.clock}
 	reviews := func(c adapter.Connection) *review.Delivery {

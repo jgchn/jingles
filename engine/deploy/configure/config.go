@@ -235,8 +235,9 @@ func stripComments(n *yaml.Node) {
 	}
 }
 
-// buildConfig is config.yaml: settings, then jingles.env's values, then every
-// grants file in name order, validated as the controller will load it.
+// buildConfig is config.yaml: settings, then jingles.env's values and a
+// connection of each built-in adapter, then every grants file in name order,
+// validated as the controller will load it.
 func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, *config.Config, error) {
 	a := newAssembler()
 	if err := a.merge("settings.yaml", settings); err != nil {
@@ -274,6 +275,15 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 	for _, s := range sets {
 		if err := a.set(s.path, s.value); err != nil {
 			return nil, nil, err
+		}
+	}
+	// Every built-in adapter is connected under its own name, unless
+	// settings.yaml connects it itself.
+	for _, info := range adapters {
+		if conns := lookup(a.root, "connections"); info.Builtin && (conns == nil || lookup(conns, info.Name) == nil) {
+			if err := a.set("connections."+info.Name, map[string]any{"adapter": info.Name}); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	names := make([]string, 0, len(grants))

@@ -73,7 +73,7 @@ func (l *Adapters) Client(conn, adp string) (*remote.Client, error) {
 		return nil, fmt.Errorf("adapter %s is not linked in", adp)
 	}
 	info := l.Infos[i]
-	if l.Open != nil && !engadapter.Builtin(adp) {
+	if l.Open != nil && !info.Builtin {
 		info.Open = func(ctx context.Context, c adapter.Connection) (any, error) { return l.Open(ctx, adp, c) }
 	}
 	calls := l.Calls

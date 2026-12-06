@@ -10,9 +10,10 @@
 // prompt, a token, a request body, or a header: what an agent wrote stays with
 // the run's subject, and secrets stay in the engine.
 //
-// It has no connection in config.yaml, since it reaches nothing outside and
-// needs no secret. It reads the engine's data through its Host's StoreReader,
-// which only the jingles connection is answered on.
+// It reaches nothing outside and needs no secret, so configure connects it
+// under its own name. It reads the engine's data through its Host's
+// StoreReader, which the engine answers only for an adapter that reports the
+// store among its HostReads.
 package jingles
 
 import (

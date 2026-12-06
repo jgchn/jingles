@@ -143,7 +143,7 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		var conn, adp string
 		var kind core.SubjectKind
 		if a.Source != nil {
-			// A built-in source has no connection: every grant entry is off the
+			// A built-in source needs no grant entry: every grant entry is off the
 			// subject's connection.
 			conn, adp, kind = a.Source.Conn(), a.Source.Adapter, a.Source.Kind
 		}

@@ -18,13 +18,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/rpc"
 )
 
-// Builtins are the built-in adapters' connections, each named after its
-// adapter: config.yaml has no connection of them, and they always run.
-var Builtins = []string{"jingles", "schedule"}
-
-// Builtin reports whether name is a built-in adapter's connection.
-func Builtin(name string) bool { return slices.Contains(Builtins, name) }
-
 // ErrNotReported is an adapter no connection of which has reported itself yet.
 var ErrNotReported = errors.New("has not reported itself yet")
 

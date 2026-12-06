@@ -9,7 +9,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -34,10 +33,10 @@ func (e *Engine) forAgent(ctx context.Context, a *agentfile.Agent, snap core.Sna
 
 // inGrant reports whether the agent's grant on conn, the subject's connection,
 // covers the subject: its subjects: predicate holds (or it has none). An error is
-// a no. A built-in source (the schedule) has no grant entry: the agent's grant
-// covers its own subjects there.
+// a no. A built-in adapter's connection (Info.Builtin) needs no grant entry:
+// the agent's grant covers its own subjects there.
 func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn string, subject map[string]any) bool {
-	if engadapter.Builtin(conn) {
+	if cfg.Builtin(conn) {
 		return cfg.Agents[agent] != nil
 	}
 	g := cfg.Grant(agent, conn)

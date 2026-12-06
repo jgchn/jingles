@@ -26,11 +26,13 @@ import (
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// The digest's grant on jingles needs no connection, and no target off its
-// (schedule) subject's connection.
+// The digest's grant on jingles needs no target off its (schedule) subject's
+// connection.
 const cfgYAML = `
 owner: jgchn
 connections:
+  jingles: { adapter: jingles }
+  schedule: { adapter: schedule }
   github:
     adapter: github
     scope: [o/r]
@@ -59,8 +61,11 @@ func TestRunsThroughProxy(t *testing.T) {
 	}
 	defer st.Close()
 	clock := core.NewFakeClock(t0)
-	hosts := host.New(host.Deps{Store: st})
-	ads := localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
+	var ads *localtest.Adapters
+	hosts := host.New(host.Deps{Store: st, Reads: func(conn string) []string {
+		return host.RegistryReads(ads.Registry, func() *config.Config { return raw })(conn)
+	}})
+	ads = localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
 		Infos: all.Infos,
 		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
 	}, nil)

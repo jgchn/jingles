@@ -14,7 +14,6 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
 var agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -106,7 +105,7 @@ func (c *Config) validate() error {
 			e.add(path, "empty grant")
 		}
 		for _, conn := range sortedKeys(c.Agents[name]) {
-			if c.Connections[conn] == nil && !engadapter.Builtin(conn) {
+			if c.Connections[conn] == nil {
 				e.add(path+"."+conn, "no connection %s in connections:", conn)
 				continue
 			}
@@ -139,8 +138,6 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		e.add(path+".adapter", "required")
 	case !core.ValidOrigin(cn.Adapter):
 		e.add(path+".adapter", "%q is not an adapter's name", cn.Adapter)
-	case engadapter.Builtin(cn.Adapter):
-		e.add(path+".adapter", "%s is built in: agent files use it with no connection", cn.Adapter)
 	case name != cn.Adapter && !strings.HasPrefix(name, cn.Adapter+"-"):
 		// Agent files load without config.yaml, and find a source's adapter by its
 		// connection's name alone.

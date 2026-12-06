@@ -1,8 +1,9 @@
 // Package schedule is the built-in schedule source: each due slot of an agent's
-// cron is a subject, schedule/slot/<agent>@<local time>, which runs once. It has
-// no connection in config.yaml, since it reaches nothing outside and needs no
-// secret. An agent file names it by its options, source: { schedule: <cron>,
-// tz: <zone>, catch_up: <duration> }, which Options checks.
+// cron is a subject, schedule/slot/<agent>@<local time>, which runs once. It
+// reaches nothing outside and needs no secret, so configure connects it under
+// its own name. An agent file names it by its options (its Shorthand),
+// source: { schedule: <cron>, tz: <zone>, catch_up: <duration> }, which Options
+// checks.
 package schedule
 
 import (
