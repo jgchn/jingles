@@ -57,14 +57,15 @@ func newAssembler() *assembler {
 }
 
 // leafDepth is how deep files' mappings merge before a key is whole: a setting
-// (review.approve), an agent's grant on one connection (agents.pr-reviewer.github),
-// or one connection's action or scope (connections.github.actions.pr.read). Two
-// files setting the same whole key is an error.
+// (limits.agent_jobs), an agent setting (agent_settings.fixer.handle_ci_failures),
+// an agent's grant on one connection (agents.pr-reviewer.github), or one
+// connection's action or scope (connections.github.actions.pr.read). Two files
+// setting the same whole key is an error.
 func leafDepth(top string) int {
 	switch top {
 	case "connections":
 		return 4
-	case "agents":
+	case "agents", "agent_settings":
 		return 3
 	}
 	return 2
@@ -252,8 +253,8 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		{"connections.github.repos", v.repos},
 		{"connections.github.settings.posting.default", v.posting},
 		{"llm.base_url", v.get("LITELLM_BASE_URL")},
-		{"ci_approver.mode", v.ciApproverMode},
-		{"issues.backfill", v.issuesBackfill},
+		{"agent_settings.ci_approver.mode", v.ciApproverMode},
+		{"agent_settings.issues.backfill", v.issuesBackfill},
 		{"images.agent", v.get("IMAGE")},
 		{"images.sandbox", v.get("IMAGE")},
 	}

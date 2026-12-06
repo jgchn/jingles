@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -45,19 +46,6 @@ func (c *Config) validate() error {
 	if c.LLM.BaseURL == "" {
 		e.add("llm.base_url", "required")
 	}
-	if c.CIApprover.Mode != "suggest" && c.CIApprover.Mode != "auto" {
-		e.add("ci_approver.mode", "must be suggest or auto")
-	}
-	if c.CIApprover.Scope != "reviewed" && c.CIApprover.Scope != "all" {
-		e.add("ci_approver.scope", "must be reviewed or all")
-	}
-	for name, n := range map[string]int{
-		"assigner.max_diff_chars": c.Assigner.MaxDiffChars, "ci_approver.max_diff_chars": c.CIApprover.MaxDiffChars,
-	} {
-		if n < 0 {
-			e.add(name, "must not be negative")
-		}
-	}
 	for name, n := range map[string]int{
 		"limits.agent_jobs": c.Limits.AgentJobs, "limits.sandbox_jobs": c.Limits.SandboxJobs,
 		"limits.calls_per_run": c.Limits.CallsPerRun, "cluster.agents_kept": c.Cluster.AgentsKept,
@@ -95,14 +83,7 @@ func (c *Config) validate() error {
 		!strings.Contains(c.Cluster.AdapterURL, "{connection}") {
 		e.add("cluster.adapter_url", "want an http URL with {connection} for the connection's name, got %q", c.Cluster.AdapterURL)
 	}
-	if c.Issues.Reviewers < 0 || c.Issues.Reviewers > 10 {
-		e.add("issues.reviewers", "must be between 0 and 10")
-	}
-	for repo := range c.Issues.Repos {
-		if !slices.ContainsFunc(sortedKeys(c.Connections), func(n string) bool { return slices.Contains(c.Repos(n), repo) }) {
-			e.add("issues.repos."+repo, "not a repo of any connection")
-		}
-	}
+	c.validateAgentSettings(&e)
 	c.validateAlerts(&e)
 	for _, k := range []string{"agent", "sandbox"} {
 		if c.Images[k] == "" {
@@ -393,4 +374,21 @@ func (r *timeRange) contains(t time.Time) bool {
 		return m >= r.start && m < r.end
 	}
 	return m >= r.start || m < r.end
+}
+
+// validateAgentSettings refuses an agent setting that CEL's config would see in
+// place of an engine setting or a connection's, since they share its top. What
+// the settings hold is the agents' to check.
+func (c *Config) validateAgentSettings(e *errs) {
+	engine := toCEL(reflect.ValueOf(*c)).(map[string]any)
+	for _, k := range sortedKeys(c.AgentSettings) {
+		if _, ok := engine[k]; ok || k == "repos" {
+			e.add("agent_settings."+k, "is an engine setting's name")
+		}
+		for _, name := range sortedKeys(c.Connections) {
+			if _, ok := c.Connections[name].Settings[k]; ok {
+				e.add("agent_settings."+k, "is a setting of connection %s too", name)
+			}
+		}
+	}
 }

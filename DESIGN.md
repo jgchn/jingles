@@ -11,7 +11,7 @@ This is what Jingles does and why: the agents, the rules they follow, and how th
 Run my PR workflow on the cluster so it keeps going when my laptop is off:
 
 1. Every PR that requests my review (directly or through a team I'm on) gets `pr-reviewer`, which follows the PR through revisions until it reaches a final verdict or goes quiet.
-2. Every PR I author gets `pr-reviewer` plus a `pr-fixer` loop, which also keeps CI green and the branch conflict-free, so it's ready by the time I ask teammates to review.
+2. Every PR I author gets `pr-reviewer` plus a `pr-fixer` loop, which also keeps CI green and the branch conflict-free, so it's ready by the time I ask teammates to review. `pr-ci-rerunner` looks at each CI failure first: it reruns flakes and hands the rest to the fixer.
 3. I get a ping (Slack, or a comment on a GitHub issue) when my PRs are ready to merge, blocked, or recommended for rejection, and when the CI approver needs me.
 4. `pr-assigner` reads every other open PR and requests my review on the ones that need me, so they get a reviewer too.
 5. `pr-ci-approver` finds outside contributors' PRs whose CI waits for a maintainer's approval and decides whether their code looks safe to run, so CI and the reviewer don't stall on them.
@@ -35,7 +35,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 | R8 | LLM access via my LiteLLM credentials | Claude Code points at the internal LiteLLM proxy through a sidecar that alone holds my LiteLLM key. |
 | R9 | Models configurable | `models.default` and per agent `models.agents`. Default `claude-opus-5-5`, 1M context disabled, auto-compaction on. |
 | R10 | Post as me | Reviews, replies, and fixer pushes use my personal GitHub token, held only by the GitHub adapter's pod behind api-proxy (section 8). |
-| R11 | Fixer handles CI and conflicts | On my PRs, failing CI and merge conflicts with the base branch start the fixer, with no ping unless it gets stuck. |
+| R11 | Fixer handles CI and conflicts | On my PRs, failing CI starts `pr-ci-rerunner`, which reruns flakes and hands the rest to the fixer; merge conflicts with the base branch start the fixer. No ping unless one gets stuck. |
 | R12 | Ping when my PR is ready to merge | Once per head, when the latest review says READY, CI is green, and GitHub reports no conflict, outside quiet hours. |
 | R13 | Deployment | Kubernetes namespace `jchen`, namespace admin only. |
 
@@ -106,10 +106,12 @@ Every agent is one file in `config/agents/`: Markdown with YAML frontmatter. The
 |---|---|
 | `pr-reviewer.md` | The reviewer: my review standards, severity labels, body format, and verdict line |
 | `pr-fixer.md` | The fixer: conflicts, then CI failures, then review feedback (4.4); ends with a STATUS line |
+| `pr-ci-rerunner.md` | The CI rerunner (4.4): first look at a failed CI run on my PR; ends with a CI_RERUNNER line |
 | `pr-assigner.md`, `assigner.py` | The assigner (4.7): a script agent and the criteria its model call reads |
 | `pr-ci-approver.md`, `ci_approver.py` | The CI approver (4.8): a script agent and its criteria |
 | `issue-reviewer.md`, `issue-implementer.md` | The issue agents (4.9) |
 | `pr-handoff.md`, `handoff.py` | The hand-off of the implementer's drafts (4.9), a script agent |
+| `pr-branch-cleanup.md`, `branch_cleanup.py` | Deletes merged or closed PRs' head branches, anyone's, once nothing needs them (4.1), a script agent |
 | `CLAUDE.md` | The global writing rules (American English, no em dashes, one-line captions) |
 | `cluster-prompt.md` | Appended to every claude agent's system prompt: the run's grant, posting mode, helpers, and paths |
 | `grants/*.yaml` | Each agent's grant, the action vocabulary, and scopes |
@@ -155,11 +157,12 @@ An adapter is what the engine knows of one outside system (GitHub, Slack) or bui
 | Subject | Agents |
 |---|---|
 | A PR that requests my review, or a team I'm on (now or at any point) | `pr-reviewer` |
-| A PR I authored | `pr-reviewer` and `pr-fixer`, including CI and conflicts |
+| A PR I authored | `pr-reviewer` and `pr-fixer`, including conflicts; `pr-ci-rerunner` first on a CI failure (4.4) |
 | Any other open PR | `pr-assigner` decides whether it needs me (4.7); if it requests my review, the reviewer follows |
 | An outside contributor's PR whose CI GitHub holds for approval | `pr-ci-approver` (4.8) |
 | An open issue | `issue-reviewer`; once I'm assigned, `issue-implementer` (4.9) |
 | The implementer's draft PR after a READY self-review | `pr-handoff` (4.9) |
+| A merged or closed PR from a branch in the repo, anyone's | `pr-branch-cleanup` deletes the branch if it is still at the PR's last head, not the default branch, and no open PR uses it |
 
 Who an agent may act on is its grant's `subjects:` CEL expression: the reviewer's is `subject.author == me || subject.requested_ever`, the fixer's `subject.author == me`. The engine checks it before starting a run, and api-proxy on every call.
 
@@ -221,23 +224,30 @@ CI state counts the check runs GitHub's PR rollup counts: the newest of each nam
 The fixer acts on three kinds of input, in this order of priority on each run:
 
 1. **Merge conflicts.** Merge the base branch into the PR branch (a merge commit, never a rebase or force-push, so history and review threads stay intact), resolve the conflicts, run the tests in the sandbox, and push. If a conflict is ambiguous (both sides changed the same logic in incompatible ways), stop and report `BLOCKED` with the conflicting hunks instead of guessing.
-2. **CI failures.** Read the failing jobs' logs, fix what the PR caused, run the tests, and push. If the failure looks unrelated to the PR (infra flake, runner timeout, a test that also fails on `main`), re-run the failed jobs once; if it fails again, report it instead of patching around it.
-3. **Review feedback.** Fix Blocking and Should fix findings and cheap Nits, and reply in threads.
+2. **CI failures,** which `pr-ci-rerunner` hands over (below). Read the failing jobs' logs, fix what the PR caused, run the tests, and push. The fixer never reruns CI. A failure that is still there after its reruns gets a harder look for the PR's part (a race, a timing assumption, shared test state); if there is none, or it also fails on the base branch, it reports `BLOCKED` instead of patching around it.
+3. **Review feedback.** Fix every finding, Nits included unless one is wrong or would make the code worse, and reply in threads.
 
-It ends with `STATUS: CONTINUE` (it pushed, replied, or asked for a re-run), `STATUS: DONE (ready|rejected|closed|nothing to do)`, or `STATUS: BLOCKED (<reason>)`, so the engine can tell "stuck" from "done".
+It ends with `STATUS: CONTINUE` (it pushed or replied), `STATUS: DONE (ready|rejected|closed|nothing to do)`, or `STATUS: BLOCKED (<reason>)`, so the engine can tell "stuck" from "done".
 
 How its work reaches GitHub (the fixer never holds a GitHub token):
 
-- **In the run pod.** The fixer edits files in its worktree (never `.git`) and commits with `jingles-git add|rm|restore|commit|merge`, authored as `fixer.commit_name`/`commit_email` (default my login and its noreply address); options that read files outside the repo or run programs are refused. Base branches are there as `origin/<branch>`. It reads failed jobs' logs through api-proxy (`actions.logs.read`, the last 64 KiB of each, superseded runs left out).
+- **In the run pod.** The fixer edits files in its worktree (never `.git`) and commits with `jingles-git add|rm|restore|commit|merge`, authored as `commit.name`/`commit.email` (default my login and its noreply address); options that read files outside the repo or run programs are refused. Base branches are there as `origin/<branch>`. It reads failed jobs' logs through api-proxy (`actions.logs.read`, the last 64 KiB of each, superseded runs left out).
 - **The push.** `jingles-push` bundles the commits HEAD gained into the run dir and asks api-proxy for the built-in `pr.push`. The controller fetches the bundle into its mirror under a temporary ref with fsck on, and pushes only if the PR branch lives in the repo itself (not a fork), the PR head is still the run's starting head (or the head this run last pushed), the bundle ends at the reported commit and descends from that head, and every new commit passes the trailer rules of inference-sim's prcheck X20 (no tool as `Co-authored-by` or `Signed-off-by`, at most one `Assisted-by`), since a commit that reached GitHub can't be taken back without a force-push. It pushes a plain fast-forward with the write token, leased on that head, and answers the fixer with the result, so replies saying what was fixed come only after a push that landed.
-- **Replies and re-runs.** Thread replies (`pr.comment.reply`), at most one PR comment, and one re-run of failed jobs (`actions.rerun: once`, only if nothing was pushed and only runs on their first attempt, with `fixer.rerun_flaky_once`) go through api-proxy with markers, so a retry never posts twice.
+- **Replies.** Thread replies (`pr.comment.reply`) and at most one PR comment go through api-proxy with markers, so a retry never posts twice.
 - **Reactions.** At most 5 a run (`pr.reaction.add: fixer-reactable`): the same four on a person's comment on the PR, never on mine, an agent's, or a bot's. Unlike the reviewer's `reactable`, it has no head check, since the fixer pushes before it reacts.
 
 Loop control:
 
-- Round cap: 5 fixer runs per PR (`rounds: 5`), then `BLOCKED` with a ping. A person waking the PR (a push, a comment, a review request) starts a fresh set of rounds; CI failures and conflicts alone don't, so a fix that keeps breaking CI stays capped. A fixer that says `CONTINUE` but made no successful write and no push ends `BLOCKED` too, so the loop can't spin.
+- No round cap on the fixer: it runs as many rounds as a PR takes. An agent can set one (`rounds: <n>` with `stuck:`); a capped agent ends `stuck` with a ping, and a person waking the PR (a push, a comment, a review request) starts a fresh set of rounds, while CI failures and conflicts alone don't. A fixer that says `CONTINUE` but made no successful write and no push ends `BLOCKED`, so the loop can't spin on nothing.
 - The fixer addresses all comments on my PRs, the reviewer's and teammates' alike, with `fixer.respond_to_human_comments`; without it, comments go to the reviewer.
 - Suggested workflow: open as a **draft**, let the loop run, get the "ready" ping, then mark it ready for review.
+
+**CI failures go to the CI rerunner first.** CI sometimes fails for reasons unrelated to the PR (a runner dies, a download times out, a test flakes), and rerunning is cheaper and safer than a code change. So on my PRs, CI turning red (`ci_failed`, with `fixer.handle_ci_failures`) starts `pr-ci-rerunner`, not the fixer. It reads the failed jobs' logs, their earlier attempts, the diff, and the base branch's recent runs, and for each failed workflow run decides whether a rerun is likely to pass:
+
+- **Rerun** (`CI_RERUNNER: RERUN`): the failure came from outside the PR's code. It reruns the smallest thing that covers it: the failed jobs (`actions.rerun`, the usual one), one job (`actions.rerun.job`), or the whole workflow run (`actions.rerun.all`, when the failure comes from state the passing jobs share, such as a bad build artifact). The rerun's pending and failure fire `ci_failed` again, so a rerun that fails comes back to the rerunner.
+- **Hand to the fixer** (`CI_RERUNNER: FIX`, `next: pr-fixer`): the PR caused it, a rerun would fail the same way, it can't tell, or a workflow run has used its `ci_rerunner.max_reruns` reruns (3) and still fails. It reruns nothing then, so the fixer sees the failure as it is.
+
+All three rerun actions share the scopes `run-attempts-left` and `job-attempts-left`: only a finished, failed workflow run (or job) of the head whose `run_attempt` is at most `ci_rerunner.max_reruns`. Any rerun starts the workflow run's next attempt, so the cap holds across the three; `max_reruns: 0` sends every failure to the fixer. The rerunner holds only these and reads; it never pushes or comments.
 
 ### 4.5 Posting as me
 
@@ -399,7 +409,7 @@ When I submit a pending review, the review-delivery built-in compares what I sub
 ## 7. Cost and limits
 
 - Concurrency: at most 8 agent Jobs (`limits.agent_jobs`) and 8 sandbox and deps Jobs (`limits.sandbox_jobs`) at once; extra work queues.
-- Per subject: one active run; at most 5 fixer rounds.
+- Per subject: one active run; at most `ci_rerunner.max_reruns` (3) reruns of each workflow run.
 - Per run: each action at most its grant's `max:`, else `limits.calls_per_run` (20) successful calls.
 - No spend limit: the engine never holds runs back for cost. Each run's cost (Claude Code's `total_cost_usd`) is recorded.
 - No PR size limit: large PRs are reviewed like any other, within the 60-minute timeout.
@@ -436,11 +446,11 @@ Running tests on every PR, including forks and first-time contributors, while po
 
 `config.yaml` (ConfigMap `jingles-config`) is three layers merged by `make engine-deploy-config`:
 
-- [`engine/deploy/settings.yaml`](engine/deploy/settings.yaml): the settings nothing per install changes: models, `review`, `fixer`, `assigner`, `ci_approver`, `issues`, `limits`, `alerts`, and the cluster wiring.
+- [`engine/deploy/settings.yaml`](engine/deploy/settings.yaml): the settings nothing per install changes: the engine's (models, `commit`, `limits`, `alerts`, retention, and the cluster wiring), the GitHub connection's (`posting`, `review`), and the agents' (`agent_settings`: `fixer`, `assigner`, `ci_rerunner`, `ci_approver`, `issues`).
 - `engine/deploy/jingles.env` (from [`jingles.env.example`](engine/deploy/jingles.env.example), gitignored): every per-install value, secrets included: namespace, the controller and adapter runtime images, StorageClass, my login, repos, tokens, the LiteLLM address and key, `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`, time zone, posting mode, the CI approver's mode, issue backfill, the alert sink, and agents to keep off.
 - [`config/agents/grants/`](config/agents/grants/): each agent's grant, the action vocabulary, and scopes.
 
-The engine's own reference for every key is `engine/internal/config`.
+The engine's own reference for every key is `engine/internal/config`. It types only the engine's settings. The agents' settings (`agent_settings`) are free-form: the engine never reads them, and CEL's `config` and a run's context see each at the top (`config.fixer.handle_ci_failures`), where a name the engine or a connection already uses is refused. A string that reads as a duration (`30m`, `3d`) is one. So a new agent setting is a line in `settings.yaml` and its use in an agent file or grant, never an engine change, and its defaults live in `settings.yaml` alone; what it may hold is for the agent's own CEL or script to check.
 
 ## 10. To verify
 

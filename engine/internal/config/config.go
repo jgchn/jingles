@@ -1,6 +1,7 @@
-// Package config is config.yaml: the engine's settings, the connections (each
-// with its repos, settings, action vocabulary, and scopes), and the agents'
-// grants, grouped by connection. A connection's actions and scopes are its
+// Package config is config.yaml: the engine's settings, the agents' settings
+// (free-form: the engine never reads them, only hands them to CEL and runs), the
+// connections (each with its repos, settings, action vocabulary, and scopes), and
+// the agents' grants, grouped by connection. A connection's actions and scopes are its
 // adapter's to parse and check (Info.Actions); config keeps them as written and
 // holds the vocabulary the adapter returned, which grants are checked against.
 // Secrets never live in it; they come from the environment variables populated
@@ -51,17 +52,19 @@ type Config struct {
 	Timezone  string `yaml:"timezone"`
 	// Paused stops new runs from starting, as the engine's paused kv flag does;
 	// queued runs wait. A config change, since the control issue is gone.
-	Paused     bool       `yaml:"paused"`
-	Models     Models     `yaml:"models"`
-	LLM        LLM        `yaml:"llm"`
-	Fixer      Fixer      `yaml:"fixer"`
-	Assigner   Assigner   `yaml:"assigner"`
-	CIApprover CIApprover `yaml:"ci_approver"`
-	Issues     Issues     `yaml:"issues"`
-	Limits     Limits     `yaml:"limits"`
-	Alerts     Alerts     `yaml:"alerts"`
-	Retention  Retention  `yaml:"retention"`
-	Cluster    Cluster    `yaml:"cluster"`
+	Paused    bool      `yaml:"paused"`
+	Models    Models    `yaml:"models"`
+	LLM       LLM       `yaml:"llm"`
+	Commit    Commit    `yaml:"commit"`
+	Limits    Limits    `yaml:"limits"`
+	Alerts    Alerts    `yaml:"alerts"`
+	Retention Retention `yaml:"retention"`
+	Cluster   Cluster   `yaml:"cluster"`
+	// AgentSettings are the agents' own settings (fixer.handle_ci_failures,
+	// ci_rerunner.max_reruns), as written: CEL's config and a run's context see
+	// them at the top, beside the engine's, and nothing else reads them, so a new
+	// one needs no engine change. A string that reads as a duration ("3d") is one.
+	AgentSettings map[string]any `yaml:"agent_settings"`
 	// Images maps the keys agent files and scopes name to image references, so no
 	// image reference ever comes from an agent file.
 	Images map[string]string `yaml:"images"`
@@ -120,43 +123,11 @@ type LLM struct {
 	LiteLLMAliases map[string]string `yaml:"litellm_aliases"`
 }
 
-type Fixer struct {
-	// The fixer's commit author; empty means the owner and its noreply email.
-	CommitName             string `yaml:"commit_name"`
-	CommitEmail            string `yaml:"commit_email"`
-	HandleCIFailures       bool   `yaml:"handle_ci_failures"`
-	HandleMergeConflicts   bool   `yaml:"handle_merge_conflicts"`
-	RerunFlakyOnce         bool   `yaml:"rerun_flaky_once"`
-	RespondToHumanComments bool   `yaml:"respond_to_human_comments"`
-}
-
-type Assigner struct {
-	MaxDiffChars   int      `yaml:"max_diff_chars"`
-	SensitivePaths []string `yaml:"sensitive_paths"`
-}
-
-type CIApprover struct {
-	Mode            string   `yaml:"mode"`  // suggest | auto
-	Scope           string   `yaml:"scope"` // reviewed | all
-	MaxDiffChars    int      `yaml:"max_diff_chars"`
-	MinAccountAge   Duration `yaml:"min_account_age"`
-	CIPaths         []string `yaml:"ci_paths"`
-	DependencyPaths []string `yaml:"dependency_paths"`
-	InertPaths      []string `yaml:"inert_paths"`
-}
-
-type Issues struct {
-	Backfill   bool     `yaml:"backfill"`
-	AskTimeout Duration `yaml:"ask_timeout"`
-	// HandOff marks the implementer's draft ready for review after a READY
-	// self-review, requesting up to Reviewers people (pr-handoff).
-	HandOff   bool                 `yaml:"hand_off"`
-	Reviewers int                  `yaml:"reviewers"`
-	Repos     map[string]IssueRepo `yaml:"repos"`
-}
-
-type IssueRepo struct {
-	SkipLabels []string `yaml:"skip_labels"`
+// Commit is the author of the commits agents with checkout: write make; empty
+// means the owner and its noreply email.
+type Commit struct {
+	Name  string `yaml:"name"`
+	Email string `yaml:"email"`
 }
 
 type Limits struct {
@@ -235,24 +206,6 @@ func defaults() Config {
 			Defaults: ModelDefaults{Disable1MContext: true, AutoCompact: "auto"},
 			Default:  "claude-opus-5-5",
 		},
-		Fixer: Fixer{
-			HandleCIFailures: true, HandleMergeConflicts: true,
-			RerunFlakyOnce: true, RespondToHumanComments: true,
-		},
-		Assigner: Assigner{
-			MaxDiffChars:   20_000,
-			SensitivePaths: []string{".github/workflows/**", "Makefile", "go.mod", "Dockerfile"},
-		},
-		CIApprover: CIApprover{
-			Mode: "suggest", Scope: "reviewed", MaxDiffChars: 40_000,
-			MinAccountAge: Duration(30 * 24 * time.Hour),
-			CIPaths: []string{".github/**", "scripts/ci-*", "k8s/ci/**", "**/Makefile", "**/*.mk",
-				"**/Dockerfile*", ".golangci*"},
-			DependencyPaths: []string{"**/go.mod", "**/go.sum", "**/package.json", "**/package-lock.json",
-				"**/npm-shrinkwrap.json", "**/requirements*.txt", "**/pyproject.toml"},
-			InertPaths: []string{"**/*.md"},
-		},
-		Issues: Issues{Backfill: true, AskTimeout: Duration(72 * time.Hour), HandOff: true, Reviewers: 2},
 		Limits: Limits{
 			AgentJobs: 8, SandboxJobs: 8, CallsPerRun: 20, StaleAfter: Duration(48 * time.Hour),
 			AgentTimeout: Duration(60 * time.Minute), TestTimeout: Duration(15 * time.Minute),
@@ -454,9 +407,9 @@ func (c *Config) ModelFor(agent, fileModel string) string {
 	return m
 }
 
-// CommitIdentity is the (name, email) the fixer's commits are authored with.
+// CommitIdentity is the (name, email) agents' commits are authored with.
 func (c *Config) CommitIdentity() (string, string) {
-	name, email := c.Fixer.CommitName, c.Fixer.CommitEmail
+	name, email := c.Commit.Name, c.Commit.Email
 	if name == "" {
 		name = c.Owner
 	}

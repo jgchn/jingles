@@ -49,6 +49,36 @@ func TestMinimalLoads(t *testing.T) {
 	mustParse(t, []byte(minimal))
 }
 
+// The agents' settings are free-form, and CEL sees them at the top of config,
+// beside the engine's; a string that reads as a duration is one.
+func TestAgentSettings(t *testing.T) {
+	cfg := mustParse(t, []byte(minimal+`agent_settings:
+  ci_rerunner: { max_reruns: 3 }
+  issues: { ask_timeout: 3d, repos: { o/r: { skip_labels: [wontfix] } } }
+  new_agent: { mode: auto, window: 1h30m, labels: [a, "5m"], nothing: null }
+`))
+	for key, want := range map[string]any{
+		"ci_rerunner.max_reruns": int64(3),
+		"issues.ask_timeout":     72 * time.Hour,
+		"new_agent.mode":         "auto",
+		"new_agent.window":       90 * time.Minute,
+		"limits.agent_jobs":      int64(8),
+	} {
+		if got, ok := cfg.Lookup("fake", key); !ok || got != want {
+			t.Errorf("config.%s = %v (%T), want %v", key, got, got, want)
+		}
+	}
+	if got, _ := cfg.Lookup("fake", "new_agent.labels"); len(got.([]any)) != 2 || got.([]any)[1] != 5*time.Minute {
+		t.Errorf("config.new_agent.labels = %v", got)
+	}
+	if _, ok := cfg.Values("fake")["agent_settings"]; ok {
+		t.Error("the agents' settings show under agent_settings too")
+	}
+	if js := cfg.JSONValues("fake")["issues"].(map[string]any); js["ask_timeout"] != float64(72*3600) {
+		t.Errorf("a run's context has issues.ask_timeout = %v", js["ask_timeout"])
+	}
+}
+
 // A Slack post names its own target, the webhook, so an agent may be granted it
 // off its source's connection with no scope (the digest's grant).
 func TestSlackGrantOffTheSubjectsConnection(t *testing.T) {
@@ -76,8 +106,10 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "empty", base: " ", want: "empty"},
 		{name: "unknown top-level key", extra: "slack: { mode: webhook }\n", want: "field slack not found"},
 		{name: "control issue dropped", extra: "control: { issue: a/b#1 }\n", want: "field control not found"},
-		{name: "unknown nested key", extra: "issues: { trigger: review-requested }\n", want: "field trigger not found"},
-		{name: "fixer.authors moved to subjects", extra: "fixer: { authors: [jgchn] }\n", want: "field authors not found"},
+		{name: "unknown nested key", extra: "limits: { trigger: review-requested }\n", want: "field trigger not found"},
+		{name: "an agent setting at the top", extra: "fixer: { handle_ci_failures: true }\n", want: "field fixer not found"},
+		{name: "an agent setting named as the engine's", extra: "agent_settings: { limits: {} }\n", want: "agent_settings.limits: is an engine setting's name"},
+		{name: "an agent setting named repos", extra: "agent_settings: { repos: [] }\n", want: "agent_settings.repos: is an engine setting's name"},
 		{name: "no owner", base: strings.Replace(minimal, "owner: jgchn", "", 1), want: "owner: required"},
 		{name: "bad timezone", extra: "timezone: Mars/Base\n", want: "timezone"},
 		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},

@@ -1,5 +1,5 @@
-# The action vocabulary, scopes, and grants of the four LLM agents: pr-reviewer,
-# pr-fixer, issue-reviewer, and issue-implementer. Deploy merges every file in
+# The action vocabulary, scopes, and grants of the five LLM agents: pr-reviewer,
+# pr-fixer, pr-ci-rerunner, issue-reviewer, and issue-implementer. Deploy merges every file in
 # this directory with the cluster settings into config.yaml. Grants are grouped by
 # connection, and the vocabulary and scopes belong to the github connection.
 #
@@ -29,7 +29,14 @@ agents:
         - pr.comment.reply
         - pr.comment: { max: 1 }
         - pr.reaction.add: { scope: fixer-reactable, max: 5 }
-        - actions.rerun: once
+  pr-ci-rerunner:
+    github:
+      subjects: subject.author == me
+      read: [pr.read, pr.files.read, checks.read, code.read, commits.read, actions.runs.read, actions.logs.read]
+      act:
+        - actions.rerun: run-attempts-left
+        - actions.rerun.all: run-attempts-left
+        - actions.rerun.job: job-attempts-left
   issue-reviewer:
     github:
       # issues.repos.<repo>.skip_labels keep it off an issue, as today.
@@ -218,8 +225,14 @@ connections:
       pr.comment:
         rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "pr"' }]
         body_fields: [body]
+      # pr-ci-rerunner's: a workflow run's failed jobs (and the jobs that depend on
+      # them), the whole workflow run, or one job.
       actions.rerun:
         rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/rerun-failed-jobs" }]
+      actions.rerun.all:
+        rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/rerun" }]
+      actions.rerun.job:
+        rest: [{ method: POST, path: "/repos/{repo}/actions/jobs/{id}/rerun" }]
 
       # The issue agents' writes.
       issue.comment:
@@ -350,17 +363,26 @@ connections:
             rest: "GET /repos/{subject.repo}/pulls/{subject.number}/reviews/{request.params.id}"
         allow: review.state == "APPROVED" && marked(review) && review.commit_id != run.head_sha
 
-      # fixing.apply_fix step 3 and GitHubClient.rerun_failed_jobs: only with
-      # fixer.rerun_flaky_once, only when the run pushed nothing, and only a failed,
-      # finished workflow run of the head on its first attempt, so once per head.
-      once:
+      # pr-ci-rerunner's reruns: only a finished, failed workflow run of the head
+      # that has reruns left. A rerun of any kind starts the run's next attempt, so
+      # ci_rerunner.max_reruns caps them per workflow run across all three actions.
+      run-attempts-left:
         fetch:
           wr:
             rest: "GET /repos/{subject.repo}/actions/runs/{request.params.id}"
         allow: >
-          config.fixer.rerun_flaky_once && !run.pushed &&
           wr.head_sha == subject.version && wr.status == "completed" &&
-          wr.conclusion in ["failure", "timed_out"] && wr.run_attempt == 1
+          wr.conclusion in ["failure", "timed_out", "cancelled"] &&
+          wr.run_attempt <= config.ci_rerunner.max_reruns
+      # The same for one job: its attempt is its workflow run's.
+      job-attempts-left:
+        fetch:
+          job:
+            rest: "GET /repos/{subject.repo}/actions/jobs/{request.params.id}"
+        allow: >
+          job.head_sha == subject.version && job.status == "completed" &&
+          job.conclusion in ["failure", "timed_out", "cancelled"] &&
+          job.run_attempt <= config.ci_rerunner.max_reruns
 
       # issue_actions.MAX_MENTIONS: a comment mentions at most 3 people.
       few-mentions:

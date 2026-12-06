@@ -8,14 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -23,6 +20,7 @@ import (
 	"github.com/jgchn/jingles/adapters/github/ghapi"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -56,10 +54,10 @@ connections:
     settings: { posting: { default: auto }, review: { approve: true, ignore_checks: [codecov/patch] } }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
-issues: { repos: { inference-sim/inference-sim: { skip_labels: [wontfix] } } }
+agent_settings: { issues: { repos: { inference-sim/inference-sim: { skip_labels: [wontfix] } } } }
 `
 
-// shippedConfig is cluster merged with every config/agents/grants/*.yaml, as
+// shippedConfig is cluster between the shipped agent settings and grants, as
 // deploy assembles config.yaml; edit may change the cluster part first.
 func shippedConfig(t *testing.T, edit ...func(string) string) *config.Config {
 	t.Helper()
@@ -67,56 +65,11 @@ func shippedConfig(t *testing.T, edit ...func(string) string) *config.Config {
 	for _, e := range edit {
 		text = e(text)
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &root); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob(filepath.Join(agentsDir, "grants", "*.yaml"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no grants files: %v", err)
-	}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var n yaml.Node
-		if err := yaml.Unmarshal(b, &n); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		merge(root.Content[0], n.Content[0])
-	}
-	b, err := yaml.Marshal(&root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := localtest.Parse(t, b, all.Infos...)
+	cfg, err := localtest.Parse(t, shipped.Config(t, text), all.Infos...)
 	if err != nil {
 		t.Fatalf("the shipped config does not load: %v", err)
 	}
 	return cfg
-}
-
-// merge merges mappings key by key; any other value replaces the one before.
-func merge(dst, src *yaml.Node) {
-	for i := 0; i < len(src.Content); i += 2 {
-		k, v := src.Content[i], src.Content[i+1]
-		found := false
-		for j := 0; j < len(dst.Content); j += 2 {
-			if dst.Content[j].Value != k.Value {
-				continue
-			}
-			found = true
-			if dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
-				merge(dst.Content[j+1], v)
-			} else {
-				dst.Content[j+1] = v
-			}
-		}
-		if !found {
-			dst.Content = append(dst.Content, k, v)
-		}
-	}
 }
 
 func jsonResp(status int, v any) *core.Response {

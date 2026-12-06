@@ -103,7 +103,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 		{
 			// test_human_comment_goes_to_reviewer_when_fixer_ignores_comments
 			name:  "with the fixer ignoring comments, the reviewer takes them",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "fixer: { respond_to_human_comments: false }\nlimits: {")},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "agent_settings: { fixer: { respond_to_human_comments: false } }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.set(pr(1, mine, checks(green)))
 				h.step()
@@ -173,7 +173,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 		{
 			// test_without_backfill_old_issues_wait_for_a_change
 			name:  "without backfill an issue waits for a change",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "agent_settings: { issues: { backfill: false } }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(120))
 				h.step()
@@ -187,7 +187,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 			// test_new_issue_and_human_comments_start_the_reviewer_but_jingles_comments_dont,
 			// without backfill: only the first watch's backlog waits.
 			name:  "without backfill a new issue is still reviewed",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "agent_settings: { issues: { backfill: false } }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(120))
 				h.step()
@@ -210,7 +210,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 			// ran: a label is no trigger, and first sight was spent.
 			name: "a subject that enters the grant later gets its first sight then",
 			edits: []func(*string, map[string]string){withConfig("limits: {",
-				"issues: { backfill: false, repos: { "+repo+": { skip_labels: [wontfix] } } }\nlimits: {")},
+				"agent_settings: { issues: { backfill: false, repos: { "+repo+": { skip_labels: [wontfix] } } } }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(120))
 				h.step()
@@ -227,7 +227,7 @@ func TestShippedAgentScenarios(t *testing.T) {
 		{
 			// An ask the store forgot: the first sight of an issue with an ask holds it as the asked trigger would have.
 			name:  "an ask open at first sight is held until it is answered",
-			edits: []func(*string, map[string]string){withConfig("limits: {", "issues: { backfill: false }\nlimits: {")},
+			edits: []func(*string, map[string]string){withConfig("limits: {", "agent_settings: { issues: { backfill: false } }\nlimits: {")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.setIssue(issue(130, asked(9, t0.Add(-time.Hour), nil)))
 				h.gh.setIssue(issue(131))

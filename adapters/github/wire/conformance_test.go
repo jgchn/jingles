@@ -90,7 +90,7 @@ func TestConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := maps.Clone(settings)
-	values["fixer"] = map[string]any{"rerun_flaky_once": true}
+	values["ci_rerunner"] = map[string]any{"max_reruns": 3}
 	values["issues"] = map[string]any{"repos": map[string]any{}}
 	settings["api_url"], settings["git_url"] = srv.URL, srv.URL+githubtest.GitPath
 

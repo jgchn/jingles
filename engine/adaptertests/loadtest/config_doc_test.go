@@ -184,11 +184,8 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if cfg.Limits.AgentJobs != 8 || cfg.Limits.AgentTimeout.D() != time.Hour || cfg.Limits.StaleAfter.D() != 48*time.Hour {
 		t.Errorf("limits defaults = %+v", cfg.Limits)
 	}
-	if cfg.Issues.AskTimeout.D() != 72*time.Hour || cfg.Cluster.APIProxyPort != 8082 || cfg.Cluster.AgentsKept != 5 {
-		t.Error("issues/cluster defaults wrong")
-	}
-	if len(cfg.Assigner.SensitivePaths) != 4 || cfg.CIApprover.MinAccountAge.D() != 30*24*time.Hour {
-		t.Error("assigner/ci_approver defaults wrong")
+	if cfg.Cluster.APIProxyPort != 8082 || cfg.Cluster.AgentsKept != 5 {
+		t.Error("cluster defaults wrong")
 	}
 	if v, _ := cfg.Lookup("github", "posting.default"); v != "manual" {
 		t.Errorf("config.posting.default = %v", v)

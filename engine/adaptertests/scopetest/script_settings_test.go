@@ -3,28 +3,29 @@ package scopetest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 )
 
 // The scripts read their settings from the context the engine writes, and see the
-// engine's defaults there: nothing to parse, and nothing to drift.
+// shipped agent settings there: nothing to parse, and nothing to drift.
 func TestScriptsReadTheEnginesSettings(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
 	const repo = "inference-sim/inference-sim"
-	cfg, err := localtest.Parse(t, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"), all.Infos...)
+	cfg, err := localtest.Parse(t, shipped.Config(t, "owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"), all.Infos...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +63,22 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		return strings.TrimSpace(stdout.String())
 	}
 
+	setting := func(key string) any {
+		v, ok := cfg.Lookup("github", key)
+		if !ok {
+			t.Fatalf("no setting %s", key)
+		}
+		return v
+	}
+	var paths []string
+	for _, p := range setting("assigner.sensitive_paths").([]any) {
+		paths = append(paths, p.(string))
+	}
 	got := settings("assigner", "assigner.py")
 	want, _ := json.Marshal(map[string]string{
 		"owner": "jgchn", "repos": "('" + repo + "',)", "include_team_requests": "True",
-		"max_diff_chars":  strconv.Itoa(cfg.Assigner.MaxDiffChars),
-		"sensitive_paths": "('" + strings.Join(cfg.Assigner.SensitivePaths, "', '") + "')",
+		"max_diff_chars":  fmt.Sprint(setting("assigner.max_diff_chars")),
+		"sensitive_paths": "('" + strings.Join(paths, "', '") + "')",
 	})
 	var x, y any
 	if json.Unmarshal([]byte(got), &x) != nil || json.Unmarshal(want, &y) != nil || !reflect.DeepEqual(x, y) {
@@ -76,8 +88,8 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 	if err := json.Unmarshal([]byte(settings("ci_approver", "ci_approver.py")), &ci); err != nil {
 		t.Fatal(err)
 	}
-	if ci["mode"] != cfg.CIApprover.Mode || ci["min_account_age"] != "30 days, 0:00:00" ||
-		ci["max_diff_chars"] != strconv.Itoa(cfg.CIApprover.MaxDiffChars) {
+	if ci["mode"] != setting("ci_approver.mode") || ci["min_account_age"] != "30 days, 0:00:00" ||
+		ci["max_diff_chars"] != fmt.Sprint(setting("ci_approver.max_diff_chars")) {
 		t.Errorf("CI approver settings = %v", ci)
 	}
 }

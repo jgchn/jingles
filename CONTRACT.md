@@ -21,7 +21,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
-| `internal/config` | `config.yaml`: settings, connections, and grants, parsed and validated; each connection's actions and scopes are kept as written and checked by its adapter (`Info.Actions`), whose vocabulary grants are checked against. Secrets never live in it. |
+| `internal/config` | `config.yaml`: the engine's settings, the agents' (free-form, `agent_settings`), connections, and grants, parsed and validated; each connection's actions and scopes are kept as written and checked by its adapter (`Info.Actions`), whose vocabulary grants are checked against. Secrets never live in it. |
 | `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; a source's own options (the schedule's cron) are checked by its adapter (`Info.Options`); an agent set is one agents ConfigMap. |
 | `adapterkit/adapter` | The boundary between the core and an adapter: the four capability interfaces, the kind schema types, `Host` (what an adapter may ask of the controller), `As` (how the core asks a handle for a capability, which a remote handle reports), and `Info`, what an adapter reports of itself. `internal/adapter` holds the controller's side: the `Registry` of what each adapter reported and `Connections`, which reaches each connection's adapter over the wire. |
 | `adapterkit/rpc` | The wire between the controller and an adapter in its own process: HTTP+JSON under `/v1/`, `InterfaceVersion`, the error shape, and the wire snapshot the controller reads by its kind's schema. |
@@ -76,7 +76,7 @@ All in `adapterkit/core`:
 
 What an agent (a claude agent or a script) can rely on, and must do:
 
-- **Inputs.** `$JINGLES_RUN_CONTEXT` (`run-context.json` in the run dir): the subject and its snapshot, the trigger, `head_sha`, `last_head` (the head of this agent's last finished run on the subject), the rendered grant, the settings of `config.yaml` as CEL sees them (durations in seconds), the calls an earlier run on this head made before a crash cut it short (`earlier`), and my feedback on its recent reviews. Also `$JINGLES_RUN_DIR`, `$JINGLES_WORKTREE` (with `checkout:`), and, for script agents, `$JINGLES_MIRROR` and `$JINGLES_AGENTS_DIR`.
+- **Inputs.** `$JINGLES_RUN_CONTEXT` (`run-context.json` in the run dir): the subject and its snapshot, the trigger, `head_sha`, `last_head` (the head of this agent's last finished run on the subject), the rendered grant, the settings of `config.yaml` as CEL sees them, the agents' at the top (durations in seconds), the calls an earlier run on this head made before a crash cut it short (`earlier`), and my feedback on its recent reviews. Also `$JINGLES_RUN_DIR`, `$JINGLES_WORKTREE` (with `checkout:`), and, for script agents, `$JINGLES_MIRROR` and `$JINGLES_AGENTS_DIR`.
 - **Reaching GitHub.** Only through api-proxy, with the per-run token from the 0400 file at `$JINGLES_RUN_TOKEN_FILE`: `jingles-gh-get <path>` for reads, `jingles-gh api <METHOD> <path> --input <file>` and `jingles-gh graphql` for the rest of GitHub's own API, `jingles-push` (or `jingles-push --create <branch>`) after `jingles-git commit`. A refused call exits 3 with the reason; 1 is a GitHub or network failure. A script calls api-proxy's HTTP API directly, the same way (`/<connection>/...`, such as `/github/repos/...`, `/github/graphql`, and `/github/push`, and `/state` for its own records). Both helpers call the run's own connection, `$JINGLES_CONNECTION`, unless `--connection <name>` comes first; `jingles-push` always pushes to it.
 - **Code and tests.** git only as `jingles-git <subcommand>`, tests, builds, and linters only as `sandbox-run <cmd>`.
 - **Markers.** api-proxy strips HTML comments from every body it posts and appends `<!-- <agent> run=<id> call=<seq> sha=<head> -->`. An agent never writes markers. A body that ends with a marker line, written by the owner, is the agent's own and never counts as human activity.
@@ -86,6 +86,7 @@ What an agent (a claude agent or a script) can rely on, and must do:
   |---|---|
   | `pr-reviewer` | `VERDICT: CONTINUE\|READY\|REJECT\|CLOSED` |
   | `pr-fixer` | `STATUS: CONTINUE\|DONE\|BLOCKED` |
+  | `pr-ci-rerunner` | `CI_RERUNNER: RERUN\|FIX\|DONE` |
   | `issue-reviewer` | `VERDICT: ACTED\|REOPENED\|NOTHING` |
   | `issue-implementer` | `STATUS: DONE\|NEEDS_INPUT\|ALREADY_DONE\|BLOCKED` |
   | `pr-assigner` | `ASSIGNER: ASSIGN\|SKIP\|ERROR\|NOT_CANDIDATE` |

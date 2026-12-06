@@ -8,10 +8,10 @@
 #
 # Set by configure from jingles.env: owner, namespace, timezone, connections.github.repos
 # (REPOS), connections.github.settings.posting.default (POSTING), llm.base_url,
-# llm.litellm_aliases (LITELLM_MODEL_ALIAS), ci_approver.mode (CI_APPROVER_MODE),
-# issues.backfill (ISSUES_BACKFILL), images (IMAGE), and from ALERT_SINK the alerts
-# connection (slack-alerts or github-alerts) with alerts.connection and alerts.webhook
-# or alerts.issue (ALERT_ISSUE).
+# llm.litellm_aliases (LITELLM_MODEL_ALIAS), agent_settings.ci_approver.mode
+# (CI_APPROVER_MODE), agent_settings.issues.backfill (ISSUES_BACKFILL), images (IMAGE),
+# and from ALERT_SINK the alerts connection (slack-alerts or github-alerts) with
+# alerts.connection and alerts.webhook or alerts.issue (ALERT_ISSUE).
 
 # A connection is one use of an adapter: its Secrets, repos, settings, and (from the
 # grants files) actions and scopes. Its name is its subjects' origin, and is the
@@ -40,52 +40,61 @@ models:
 llm:
   litellm_aliases: {}              # e.g. { claude-opus-5-5: <proxy model name> }
 
-fixer:
-  handle_ci_failures: true
-  handle_merge_conflicts: true     # merge base into branch, never rebase
-  rerun_flaky_once: true
-  respond_to_human_comments: true
-  commit_name: ""                  # commit author; empty means the owner login
-  commit_email: ""                 # empty means <owner>@users.noreply.github.com
+# The agents' own settings, which the engine never reads: CEL's config sees each at
+# the top (config.fixer.handle_ci_failures), and so does a run's context. A new one
+# is a line here and needs no engine change. A string that reads as a duration (30m,
+# 3d) is one.
+agent_settings:
+  fixer:
+    handle_ci_failures: true
+    handle_merge_conflicts: true   # merge base into branch, never rebase
+    respond_to_human_comments: true
 
-assigner:                          # pr-assigner (config/agents/assigner.py)
-  max_diff_chars: 20000
-  sensitive_paths:                 # globs; touching one assigns me without asking the model
-    - .github/workflows/**
-    - Makefile
-    - go.mod
-    - Dockerfile
+  assigner:                        # pr-assigner (config/agents/assigner.py)
+    max_diff_chars: 20000
+    sensitive_paths:               # globs; touching one assigns me without asking the model
+      - .github/workflows/**
+      - Makefile
+      - go.mod
+      - Dockerfile
 
-ci_approver:                       # pr-ci-approver (config/agents/ci_approver.py)
-  mode: auto                       # auto: approve safe ones quietly; suggest (CI_APPROVER_MODE=suggest): ping me
-  scope: reviewed                  # reviewed: PRs that requested my review; all: every PR
-  max_diff_chars: 40000            # a longer diff comes to me, not the model
-  min_account_age: 30d             # younger accounts with no contributions come to me
-  ci_paths:                        # globs; what decides what CI runs: touching one comes to me
-    - .github/**
-    - scripts/ci-*
-    - k8s/ci/**
-    - "**/Makefile"
-    - "**/*.mk"
-    - "**/Dockerfile*"
-    - .golangci*
-  dependency_paths:                # new third-party code; the model is told to look at it
-    - "**/go.mod"
-    - "**/go.sum"
-    - "**/package.json"
-    - "**/package-lock.json"
-    - "**/npm-shrinkwrap.json"
-    - "**/requirements*.txt"
-    - "**/pyproject.toml"
-  inert_paths:                     # files CI never runs: changing only these is approved
-    - "**/*.md"
+  ci_rerunner:                     # pr-ci-rerunner
+    max_reruns: 3                  # reruns of one workflow run before its failure goes to pr-fixer; 0 sends every failure there
 
-issues:
-  backfill: true                   # ISSUES_BACKFILL sets it: triage the issues already open at first sight
-  ask_timeout: 3d                  # an unanswered "can I assign you?" brings the reviewer back
-  hand_off: true                   # pr-handoff: a READY self-review undrafts the implementer's PR
-  reviewers: 2                     # and requests at most this many people (0 to 10)
-  repos: {}                        # per repo: { owner/name: { skip_labels: [...] } }
+  ci_approver:                     # pr-ci-approver (config/agents/ci_approver.py)
+    mode: auto                     # auto: approve safe ones quietly; suggest (CI_APPROVER_MODE=suggest): ping me
+    scope: reviewed                # reviewed: PRs that requested my review; all: every PR
+    max_diff_chars: 40000          # a longer diff comes to me, not the model
+    min_account_age: 30d           # younger accounts with no contributions come to me
+    ci_paths:                      # globs; what decides what CI runs: touching one comes to me
+      - .github/**
+      - scripts/ci-*
+      - k8s/ci/**
+      - "**/Makefile"
+      - "**/*.mk"
+      - "**/Dockerfile*"
+      - .golangci*
+    dependency_paths:              # new third-party code; the model is told to look at it
+      - "**/go.mod"
+      - "**/go.sum"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - "**/npm-shrinkwrap.json"
+      - "**/requirements*.txt"
+      - "**/pyproject.toml"
+    inert_paths:                   # files CI never runs: changing only these is approved
+      - "**/*.md"
+
+  issues:
+    backfill: true                 # ISSUES_BACKFILL sets it: triage the issues already open at first sight
+    ask_timeout: 3d                # an unanswered "can I assign you?" brings the reviewer back
+    hand_off: true                 # pr-handoff: a READY self-review undrafts the implementer's PR
+    reviewers: 2                   # and requests at most this many people (0 to 10)
+    repos: {}                      # per repo: { owner/name: { skip_labels: [...] } }
+
+commit:                            # the author of agents' commits (checkout: write)
+  name: ""                         # empty means the owner login
+  email: ""                        # empty means <owner>@users.noreply.github.com
 
 limits:
   agent_jobs: 16

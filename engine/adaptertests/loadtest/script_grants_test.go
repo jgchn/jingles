@@ -2,13 +2,10 @@ package loadtest
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -23,61 +20,11 @@ llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
 `
 
-// scriptGrants is scriptCluster with every config/agents/grants/*.yaml merged in, as
+// scriptGrants is scriptCluster between the shipped agent settings and grants, as
 // deploy assembles config.yaml, plus extra settings.
 func scriptGrants(t *testing.T, extra string) *config.Config {
 	t.Helper()
-	var root yaml.Node
-	if err := yaml.Unmarshal([]byte(scriptCluster), &root); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob(filepath.Join("..", "..", "..", "config", "agents", "grants", "*.yaml"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no grants files: %v", err)
-	}
-	if extra != "" {
-		files = append(files, "")
-	}
-	for _, f := range files {
-		b := []byte(extra)
-		if f != "" {
-			if b, err = os.ReadFile(f); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var n yaml.Node
-		if err := yaml.Unmarshal(b, &n); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		replaceMerge(root.Content[0], n.Content[0])
-	}
-	b, err := yaml.Marshal(&root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return parse(t, b)
-}
-
-// replaceMerge merges mappings key by key; any other value replaces the one before.
-func replaceMerge(dst, src *yaml.Node) {
-	for i := 0; i < len(src.Content); i += 2 {
-		k, v := src.Content[i], src.Content[i+1]
-		found := false
-		for j := 0; j < len(dst.Content); j += 2 {
-			if dst.Content[j].Value != k.Value {
-				continue
-			}
-			found = true
-			if dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
-				replaceMerge(dst.Content[j+1], v)
-			} else {
-				dst.Content[j+1] = v
-			}
-		}
-		if !found {
-			dst.Content = append(dst.Content, k, v)
-		}
-	}
+	return parse(t, shipped.Config(t, scriptCluster, extra))
 }
 
 func TestScriptAgentGrantsLoad(t *testing.T) {
@@ -162,12 +109,12 @@ func TestHeldAtHead(t *testing.T) {
 			"run": map[string]any{"head_sha": head}, "held": h, "pr": p,
 		}
 	}
-	auto := scriptGrants(t, "ci_approver: { mode: auto }\n")
+	auto := scriptGrants(t, "agent_settings: { ci_approver: { mode: auto } }\n")
 	allow := &vocab(t, auto, "github").Scopes["held-at-head"].Allow
 	if !eval(t, auto, allow, vars(nil, nil)) {
 		t.Error("a held run at the head should be allowed in auto mode")
 	}
-	suggest := scriptGrants(t, "")
+	suggest := scriptGrants(t, "agent_settings: { ci_approver: { mode: suggest } }\n")
 	if eval(t, suggest, &vocab(t, suggest, "github").Scopes["held-at-head"].Allow, vars(nil, nil)) {
 		t.Error("suggest mode approves nothing")
 	}

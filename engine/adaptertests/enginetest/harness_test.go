@@ -19,14 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -53,11 +52,11 @@ var agentsDir = filepath.Join("..", "..", "..", "config", "agents")
 
 // The shipped agent files, as the engine loads them.
 var (
-	reviewerMD = shipped("pr-reviewer.md")
-	fixerMD    = shipped("pr-fixer.md")
+	reviewerMD = agentFile("pr-reviewer.md")
+	fixerMD    = agentFile("pr-fixer.md")
 )
 
-func shipped(name string) string {
+func agentFile(name string) string {
 	b, err := os.ReadFile(filepath.Join(agentsDir, name))
 	if err != nil {
 		panic(err)
@@ -79,51 +78,6 @@ images: { agent: agent-img, sandbox: sandbox-img }
 limits: { agent_jobs: 8 }
 cluster: { data_dir: "DATADIR" }
 `
-
-// withGrants merges every config/agents/grants/*.yaml into cfg.
-func withGrants(t *testing.T, cfg string) []byte {
-	t.Helper()
-	var root yaml.Node
-	if err := yaml.Unmarshal([]byte(cfg), &root); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob(filepath.Join(agentsDir, "grants", "*.yaml"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no grants files: %v", err)
-	}
-	for _, f := range files {
-		var n yaml.Node
-		if err := yaml.Unmarshal([]byte(shipped(filepath.Join("grants", filepath.Base(f)))), &n); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		mergeYAML(root.Content[0], n.Content[0])
-	}
-	b, err := yaml.Marshal(&root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func mergeYAML(dst, src *yaml.Node) {
-	for i := 0; i < len(src.Content); i += 2 {
-		k, v := src.Content[i], src.Content[i+1]
-		found := false
-		for j := 0; j < len(dst.Content); j += 2 {
-			if dst.Content[j].Value == k.Value {
-				found = true
-				if dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
-					mergeYAML(dst.Content[j+1], v)
-				} else {
-					dst.Content[j+1] = v
-				}
-			}
-		}
-		if !found {
-			dst.Content = append(dst.Content, k, v)
-		}
-	}
-}
 
 type harness struct {
 	t       *testing.T
@@ -159,14 +113,14 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	cfgYAML := strings.ReplaceAll(testConfigYAML, "DATADIR", dataDir)
 	files := map[string]string{
 		agentfile.ClaudeMD: "Shared.", agentfile.ClusterPrompt: "Cluster.",
-		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD,
-		"issue-reviewer.md": shipped("issue-reviewer.md"), "issue-implementer.md": shipped("issue-implementer.md"),
-		"pr-handoff.md": shipped("pr-handoff.md"), "handoff.py": shipped("handoff.py"),
+		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD, "pr-ci-rerunner.md": agentFile("pr-ci-rerunner.md"),
+		"issue-reviewer.md": agentFile("issue-reviewer.md"), "issue-implementer.md": agentFile("issue-implementer.md"),
+		"pr-handoff.md": agentFile("pr-handoff.md"), "handoff.py": agentFile("handoff.py"),
 	}
 	for _, e := range edits {
 		e(&cfgYAML, files)
 	}
-	cfg, err := config.Parse(withGrants(t, cfgYAML))
+	cfg, err := config.Parse(shipped.Config(t, cfgYAML))
 	if err != nil {
 		t.Fatal(err)
 	}

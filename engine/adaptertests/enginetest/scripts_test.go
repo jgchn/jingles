@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -21,7 +22,7 @@ func TestShippedScriptAgents(t *testing.T) {
 			t.Errorf("hold = %+v", st)
 		}
 		// The next day: posting goes auto by a config change.
-		cfg, err := config.Parse(withGrants(t, strings.ReplaceAll(testConfigYAML, "DATADIR", h.dataDir)))
+		cfg, err := config.Parse(shipped.Config(t, strings.ReplaceAll(testConfigYAML, "DATADIR", h.dataDir)))
 		if err != nil {
 			t.Fatal(err)
 		}

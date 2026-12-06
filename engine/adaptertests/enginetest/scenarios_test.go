@@ -299,7 +299,9 @@ func TestScenarios(t *testing.T) {
 				h.finish(1, "READY", "")
 				h.gh.set(pr(1, mine, head(shaB), checks(red)))
 				h.step()
-				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/ci_failed/running/b")
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "ci-rerunner/ci_failed/running/b")
+				h.finish(1, "FIX", "the PR broke a test")
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "ci-rerunner/ci_failed/succeeded/b", "fixer/next/running/b")
 				h.finish(1, "DONE", "nothing to do")
 				if st := h.agentSubject("pr-reviewer", 1); st.HoldVersion != shaB {
 					t.Errorf("the held review is gone: %+v", st)
@@ -307,8 +309,33 @@ func TestScenarios(t *testing.T) {
 				h.gh.quietly(pr(1, mine, head(shaB), checks(green)))
 				h.step()
 				h.finish(1, "READY", "")
-				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "fixer/ci_failed/succeeded/b", "reviewer/new_code/succeeded/b")
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "ci-rerunner/ci_failed/succeeded/b", "fixer/next/succeeded/b",
+					"reviewer/new_code/succeeded/b")
 				if got := h.pings.kinds(); !slices.Equal(got, []string{"ready", "ready"}) {
+					t.Errorf("pings = %q", got)
+				}
+			},
+		},
+		{
+			// A flake is rerun without the fixer; a rerun that fails again starts the
+			// rerunner again, and once it gives up the fixer looks.
+			name: "a rerun that fails again comes back to the rerunner, then the fixer",
+			run: func(t *testing.T, h *harness) {
+				h.gh.set(pr(1, mine, checks(green)))
+				h.step()
+				h.finish(1, "READY", "")
+				h.gh.set(pr(1, mine, checks(red)))
+				h.step()
+				h.finish(1, "RERUN", "failed jobs of CI")
+				h.gh.set(pr(1, mine, checks(pending)))
+				h.step()
+				h.gh.set(pr(1, mine, checks(red)))
+				h.step()
+				h.finish(1, "FIX", "still failing after 3 reruns")
+				h.finish(1, "BLOCKED", "CI fails after 3 reruns")
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "ci-rerunner/ci_failed/succeeded/a",
+					"ci-rerunner/ci_failed/succeeded/a", "fixer/next/succeeded/a")
+				if got := h.pings.kinds(); !slices.Equal(got, []string{"ready", "blocked"}) {
 					t.Errorf("pings = %q", got)
 				}
 			},
@@ -316,7 +343,11 @@ func TestScenarios(t *testing.T) {
 		{
 			// test_fixer_round_cap, test_round_cap_ping, test_person_waking_finished_pr_resets_rounds,
 			// test_ci_failure_waking_done_pr_keeps_rounds
+			// The shipped fixer has no cap, so this one gets rounds: 5.
 			name: "the round cap ends stuck and a person resets it",
+			edits: []func(*string, map[string]string){func(_ *string, files map[string]string) {
+				files["pr-fixer.md"] = strings.Replace(fixerMD, "stuck: BLOCKED", "rounds: 5\nstuck: BLOCKED", 1)
+			}},
 			run: func(t *testing.T, h *harness) {
 				h.gh.set(pr(1, mine, checks(green)))
 				h.step()
@@ -333,16 +364,18 @@ func TestScenarios(t *testing.T) {
 				if slices.ContainsFunc(h.runs(1), func(r *core.Run) bool { return r.Status.Active() }) || n != 10 || h.agentSubject("pr-fixer", 1).Rounds != 5 {
 					t.Errorf("after the cap: %q, fixer rounds %d", h.summary(1), h.agentSubject("pr-fixer", 1).Rounds)
 				}
-				// CI failing alone does not reset the rounds.
+				// CI failing alone does not reset the rounds: the rerunner's hand-off
+				// finds the fixer capped.
 				h.gh.set(pr(1, mine, checks(red)))
 				h.step()
-				if len(h.runs(1)) != n {
-					t.Errorf("a capped fixer ran on a CI failure: %q", h.summary(1)[n:])
+				h.finish(1, "FIX", "the PR broke a test")
+				if got := h.summary(1)[n:]; !slices.Equal(got, []string{"ci-rerunner/ci_failed/succeeded/a"}) {
+					t.Errorf("a capped fixer ran on a CI failure: %q", got)
 				}
 				// A person's comment does.
 				h.gh.set(pr(1, mine, checks(red), human(h.clock.Now())))
 				h.step()
-				if got := h.summary(1)[n:]; !slices.Equal(got, []string{"fixer/human/running/a"}) {
+				if got := h.summary(1)[n+1:]; !slices.Equal(got, []string{"fixer/human/running/a"}) {
 					t.Errorf("after a comment: %q", got)
 				}
 			},
