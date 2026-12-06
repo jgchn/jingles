@@ -48,11 +48,11 @@ type Connection struct {
 	Actions map[string]json.RawMessage
 	Scopes  map[string]json.RawMessage
 	// DataDir is the connection's own directory on the controller's volume, for
-	// files it keeps (GitHub's mirrors). Workspace mounts and verify sources are
+	// files it keeps (a checkout mirror). Workspace mounts and verify sources are
 	// paths under it, and it has the same path wherever the adapter runs.
 	DataDir string
 	// RunsDir holds each run's directory, RunsDir/<run id>, where a run's pod
-	// leaves files for the adapter (GitHub's push bundle); the adapter only reads
+	// leaves files for the adapter (a tool's RunFiles); the adapter only reads
 	// it.
 	RunsDir string
 	// Host is the controller's services for this connection; nil where the
@@ -199,7 +199,10 @@ type Tool struct {
 	// Allow are the agent's Bash permission rules for it, each Bash(<Name> ...);
 	// none means Bash(<Name> *).
 	Allow []string `json:"allow,omitempty"`
-	When  ToolWhen `json:"when,omitzero"`
+	// RunFiles are files the tool writes in the run dir (base names), which
+	// the agent may not edit.
+	RunFiles []string `json:"run_files,omitempty"`
+	When     ToolWhen `json:"when,omitzero"`
 }
 
 // AllowRules are t's Bash allow rules, Bash(<Name> *) when it lists none.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // jingles-gh-get API_PATH: one GET of a read endpoint through api-proxy, which
@@ -222,7 +223,7 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return podkit.ExitUsage
 	}
-	if reason, _ := GhGetCheck(args[0], repos(rc, conn), rc.Kind == core.KindIssue); reason != "" {
+	if reason, _ := GhGetCheck(args[0], repos(rc, conn), rc.Kind == ghcore.KindIssue); reason != "" {
 		fmt.Fprintf(stderr, "jingles-gh-get: rejected (%s). %s\n", reason, GhGetUsage)
 		return podkit.ExitUsage
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -32,7 +33,7 @@ func (h *harness) sentBody() map[string]any {
 		h.t.Fatal("nothing was sent")
 	}
 	var m map[string]any
-	if err := json.Unmarshal(w[len(w)-1].(core.RESTRequest).Body, &m); err != nil {
+	if err := json.Unmarshal(w[len(w)-1].(ghcore.RESTRequest).Body, &m); err != nil {
 		h.t.Fatal(err)
 	}
 	return m
@@ -99,8 +100,8 @@ func TestMarkers(t *testing.T) {
 
 func TestGraphQLMarkers(t *testing.T) {
 	h := newHarness(t)
-	var sent core.GraphQLRequest
-	h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
+	var sent ghcore.GraphQLRequest
+	h.gh.graphql = func(req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 		if req.Query == ghapi.NodeQuery {
 			return nodeAnswer("PullRequestReviewThread", repo, 42), nil
 		}
@@ -378,7 +379,7 @@ func TestReads(t *testing.T) {
 	if res.status != 200 || !strings.Contains(string(res.body), `"title":"x"`) {
 		t.Errorf("read: %d %s", res.status, res.body)
 	}
-	if req := h.gh.calls[0].(core.RESTRequest); req.Token != core.TokenRead {
+	if req := h.gh.calls[0].(ghcore.RESTRequest); req.Token != ghcore.TokenRead {
 		t.Errorf("read with %s", req.Token)
 	}
 	if e := h.last(run.ID); e.Action != "pr.read" || e.Outcome != core.AuditOK {
@@ -388,7 +389,7 @@ func TestReads(t *testing.T) {
 	// Logs redirect to blob storage: followed there without a token, the tail kept.
 	log := bytes.Repeat([]byte("a"), 100<<10)
 	copy(log[len(log)-5:], "ERROR")
-	h.gh.rest[logs] = &core.Response{Status: 302, Header: http.Header{"Location": {"https://productionresultssa0.blob.core.windows.net/logs/5?sig=x"}}}
+	h.gh.rest[logs] = &ghcore.Response{Status: 302, Header: http.Header{"Location": {"https://productionresultssa0.blob.core.windows.net/logs/5?sig=x"}}}
 	h.http = func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Authorization") != "" || r.URL.Host != "productionresultssa0.blob.core.windows.net" {
 			return nil, errors.New("bad fetch")
@@ -399,7 +400,7 @@ func TestReads(t *testing.T) {
 	if res.status != 200 || len(res.body) != ghapi.LogTail || !bytes.HasSuffix(res.body, []byte("ERROR")) {
 		t.Errorf("logs: %d, %d bytes", res.status, len(res.body))
 	}
-	h.gh.rest[logs] = &core.Response{Status: 302, Header: http.Header{"Location": {"https://evil.example.com/x"}}}
+	h.gh.rest[logs] = &ghcore.Response{Status: 302, Header: http.Header{"Location": {"https://evil.example.com/x"}}}
 	res = h.do(token, "GET", "/github/repos/"+repo+"/actions/jobs/5/logs", nil)
 	if res.status != 403 || !strings.Contains(res.refused(), "https://evil.example.com is not allowed") {
 		t.Errorf("redirect elsewhere: %d %s", res.status, res.body)
@@ -425,7 +426,7 @@ redirect_body: whole
 `)
 	g.Read = append(g.Read, config.GrantEntry{Action: "actions.artifacts.read"})
 	token, _ := h.newRun("tester")
-	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &core.Response{Status: 302,
+	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &ghcore.Response{Status: 302,
 		Header: http.Header{"Location": {"https://productionresultssa8.blob.core.windows.net/a/9.zip?sig=x"}}}
 	blob := bytes.Repeat([]byte("z"), 300<<10)
 	h.http = func(r *http.Request) (*http.Response, error) {
@@ -471,7 +472,7 @@ redirect_body: whole
 		h.gh.on("GET /repos/"+repo+"/actions/artifacts/9", 200, map[string]any{"name": "oracle", "expired": false,
 			"workflow_run": map[string]any{"id": 7, "head_sha": head, "repository_id": 1, "head_repository_id": headRepo}})
 	}
-	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &core.Response{Status: 302,
+	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &ghcore.Response{Status: 302,
 		Header: http.Header{"Location": {"https://productionresultssa8.blob.core.windows.net/a/9.zip?sig=x"}}}
 	var zipped bytes.Buffer
 	zw := zip.NewWriter(&zipped)
@@ -533,7 +534,7 @@ rest:
 	if res := h.do(token, "GET", vllm, nil); res.status != 200 {
 		t.Fatalf("public read: %d %s", res.status, res.body)
 	}
-	if req := h.gh.calls[len(h.gh.calls)-1].(core.RESTRequest); req.Token != core.TokenPublic {
+	if req := h.gh.calls[len(h.gh.calls)-1].(ghcore.RESTRequest); req.Token != ghcore.TokenPublic {
 		t.Errorf("public read with %s", req.Token)
 	}
 	if e := h.last(run.ID); e.Action != "public.read" || e.Outcome != core.AuditOK {
@@ -552,7 +553,7 @@ rest:
 		}
 	}
 	for _, c := range h.gh.calls[calls:] {
-		if req, ok := c.(core.RESTRequest); ok && req.Token == core.TokenPublic {
+		if req, ok := c.(ghcore.RESTRequest); ok && req.Token == ghcore.TokenPublic {
 			t.Errorf("a watched repo read with the public token: %+v", req)
 		}
 	}
@@ -568,12 +569,12 @@ func TestPush(t *testing.T) {
 	h.gh.on("GET /repos/"+repo+"/actions/runs/77", 200, map[string]any{"id": 77, "head_sha": head})
 	token, run := h.newRun("pr-fixer")
 
-	res := h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: "abc"})
+	res := h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: "abc"})
 	if res.status != 403 || !strings.Contains(res.refused(), "full sha") {
 		t.Errorf("short sha: %d %s", res.status, res.body)
 	}
-	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
-	var pr core.PushResult
+	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2})
+	var pr ghcore.PushResult
 	if res.status != 200 || json.Unmarshal(res.body, &pr) != nil || pr.Pushed != head2 || len(h.pusher.got) != 1 {
 		t.Fatalf("push: %d %s", res.status, res.body)
 	}
@@ -590,14 +591,14 @@ func TestPush(t *testing.T) {
 	}
 	// The built-in's own refusal reaches the agent with its status.
 	h.pusher.err = &ghapi.RefusalError{Status: 409, Reason: "the PR head moved"}
-	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
+	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2})
 	if res.status != 409 || res.refused() != "the PR head moved" {
 		t.Errorf("refused push: %d %s", res.status, res.body)
 	}
 	// Manual mode pushes nothing.
 	h.cfg.Connections["github"].Settings["posting"] = map[string]any{"default": "manual"}
 	h.pusher.err = nil
-	res = h.do(token, "POST", "/github"+core.PushPath, core.PushRequest{Commit: head2})
+	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2})
 	if res.status != 403 || !strings.Contains(res.refused(), "manual") || len(h.pusher.got) != 2 {
 		t.Errorf("manual push: %d %s", res.status, res.body)
 	}
@@ -615,7 +616,7 @@ func TestPushOffTheSubjectsConnection(t *testing.T) {
 	h.ads.Conns.Discover(context.Background()) // github-b's adapter reports, as on a reload
 	token, _ := h.newRun("pr-fixer")
 
-	res := h.do(token, "POST", "/github-b"+core.PushPath, core.PushRequest{Commit: head2})
+	res := h.do(token, "POST", "/github-b"+ghcore.PushPath, ghcore.PushRequest{Commit: head2})
 	if res.status != 403 || !strings.Contains(res.refused(), "own connection") || len(h.pusher.got) != 0 {
 		t.Errorf("push on github-b: %d %s, pushed %d", res.status, res.body, len(h.pusher.got))
 	}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const base = "/repos/" + repo
@@ -332,7 +332,7 @@ func TestReviewRequests(t *testing.T) {
 
 func TestTeamsAreCachedForADay(t *testing.T) {
 	f := newFake(t, prRoutes(pullJSON(nil)))
-	c := newClient(t, f, func(o *Options) { o.TeamsToken = core.TokenWrite })
+	c := newClient(t, f, func(o *Options) { o.TeamsToken = ghcore.TokenWrite })
 	snap := func() {
 		t.Helper()
 		if _, err := c.PRSnapshot(context.Background(), prKey, SnapshotOptions{IncludeTeams: true}); err != nil {
@@ -497,8 +497,8 @@ func TestIssueSnapshot(t *testing.T) {
 		t.Errorf("body hash %q, asks %v: want the empty body's hash and no asks", is.BodyHash, is.Asks)
 	}
 
-	snap, err := c.Snapshot(context.Background(), core.KindIssue, key, SnapshotOptions{})
-	if err != nil || snap.Key().Kind != core.KindIssue || RefOf(snap.Key()) != key {
+	snap, err := c.Snapshot(context.Background(), ghcore.KindIssue, key, SnapshotOptions{})
+	if err != nil || snap.Key().Kind != ghcore.KindIssue || RefOf(snap.Key()) != key {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
 
@@ -558,7 +558,7 @@ func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
 
 func TestSnapshotByKind(t *testing.T) {
 	c := newClient(t, newFake(t, prRoutes(pullJSON(nil))))
-	snap, err := c.Snapshot(context.Background(), core.KindPR, prKey, SnapshotOptions{})
+	snap, err := c.Snapshot(context.Background(), ghcore.KindPR, prKey, SnapshotOptions{})
 	if err != nil || snap.Version() != headSHA {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}

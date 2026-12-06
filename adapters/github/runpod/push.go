@@ -14,6 +14,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // jingles-push [--create BRANCH]: bundle the commits HEAD gained into BundleFile in
@@ -66,7 +67,7 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "jingles-push: "+format+"\n", a...)
 		return code
 	}
-	var req core.PushRequest
+	var req ghcore.PushRequest
 	switch {
 	case len(args) == 0:
 	case len(args) == 2 && args[0] == "--create" && branchRE.MatchString(args[1]) && !strings.Contains(args[1], ".."):
@@ -101,14 +102,14 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(podkit.ExitUsage, "%v", err)
 	}
-	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], core.BundleFile)); err != nil {
+	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], ghcore.BundleFile)); err != nil {
 		return fail(podkit.ExitFailed, "%v", err)
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return fail(podkit.ExitFailed, "%v", err)
 	}
-	resp, err := c.Do(ctx, http.MethodPost, "/"+conn+core.PushPath, body)
+	resp, err := c.Do(ctx, http.MethodPost, "/"+conn+ghcore.PushPath, body)
 	if err != nil {
 		return fail(podkit.ExitFailed, "%v", err)
 	}
@@ -118,7 +119,7 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		return code
 	}
-	var res core.PushResult
+	var res ghcore.PushResult
 	if err := json.Unmarshal(resp.Body, &res); err != nil || res.Pushed == "" {
 		return fail(podkit.ExitFailed, "unexpected answer from api-proxy: %s", strings.TrimSpace(string(resp.Body)))
 	}

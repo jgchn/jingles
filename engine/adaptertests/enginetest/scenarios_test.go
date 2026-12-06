@@ -12,6 +12,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/k8s"
@@ -123,7 +124,7 @@ func TestScenarios(t *testing.T) {
 				h.step()
 				h.finish(1, "READY", "")
 				ptal := t0.Add(9 * time.Minute)
-				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &core.Response{Status: 200, Body: commentsJSON(t,
+				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &ghcore.Response{Status: 200, Body: commentsJSON(t,
 					ghc(5, "bob", "PTAL, fixed it", ptal), ghc(6, owner, "PTAL", ptal),
 					ghc(7, "carol", "Looks fine", ptal))}
 				h.gh.set(pr(1, head(shaB), checks(pending), human(ptal)))
@@ -142,7 +143,7 @@ func TestScenarios(t *testing.T) {
 			edits: []func(*string, map[string]string){managed("{ default: manual }")},
 			run: func(t *testing.T, h *harness) {
 				ptal := t0.Add(9 * time.Minute)
-				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &core.Response{Status: 200,
+				h.gh.restResp["GET /repos/"+repo+"/issues/1/comments"] = &ghcore.Response{Status: 200,
 					Body: commentsJSON(t, ghc(5, "bob", "PTAL", ptal))}
 				h.gh.set(pr(1, checks(pending), human(ptal)))
 				h.at(10 * time.Minute)
@@ -1007,7 +1008,7 @@ llm:`, 1)
 	h.step()
 
 	h.wantRuns(1, "reviewer/first_sight/running/a")
-	runs, err := h.st.SubjectRuns(h.ctx, ghclient.Key("github-jgchn", core.KindPR, other, 1), "", 10)
+	runs, err := h.st.SubjectRuns(h.ctx, ghclient.Key("github-jgchn", ghcore.KindPR, other, 1), "", 10)
 	if err != nil || len(runs) != 1 || runs[0].Agent != "jgchn-reviewer" || runs[0].Version != shaB {
 		t.Fatalf("runs on the github-jgchn PR = %v, %v", runs, err)
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 )
 
@@ -54,7 +55,7 @@ var _ ghapi.Pusher = (*Pusher)(nil)
 
 // Push checks the run's bundle and pushes it. Refusals are *ghapi.RefusalError:
 // 409 when GitHub moved under the run, 403 for everything the run did wrong.
-func (p *Pusher) Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
+func (p *Pusher) Push(ctx context.Context, run *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error) {
 	if !core.ValidRepo(ghclient.RefOf(run.Subject).Repo) {
 		return nil, deny("repo %q is not owner/name", ghclient.RefOf(run.Subject).Repo)
 	}
@@ -79,12 +80,12 @@ type pull struct {
 }
 
 // fastForward is pr.push: the PR branch moves forward to req.Commit.
-func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
-	if run.Subject.Kind != core.KindPR {
+func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error) {
+	if run.Subject.Kind != ghcore.KindPR {
 		return nil, deny("pr.push needs a PR, and %s is a %s", run.Subject, run.Subject.Kind)
 	}
 	var pr pull
-	if err := p.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(run.Subject).Repo, ghclient.RefOf(run.Subject).Number), &pr); err != nil {
+	if err := p.GitHub.Get(ctx, ghcore.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(run.Subject).Repo, ghclient.RefOf(run.Subject).Number), &pr); err != nil {
 		return nil, err
 	}
 	if pr.State != "open" {
@@ -114,11 +115,11 @@ func (p *Pusher) fastForward(ctx context.Context, run *core.Run, req core.PushRe
 	if err != nil {
 		return nil, err
 	}
-	return &core.PushResult{Pushed: req.Commit, Branch: pr.Head.Ref}, nil
+	return &ghcore.PushResult{Pushed: req.Commit, Branch: pr.Head.Ref}, nil
 }
 
 // create is the create-ref variant: a new branch from the default branch.
-func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error) {
+func (p *Pusher) create(ctx context.Context, run *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error) {
 	var pat *regexp.Regexp
 	if p.BranchPattern != nil {
 		pat = p.BranchPattern(run)
@@ -135,7 +136,7 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	var info struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := p.GitHub.Get(ctx, core.TokenRead, "/repos/"+ghclient.RefOf(run.Subject).Repo, &info); err != nil {
+	if err := p.GitHub.Get(ctx, ghcore.TokenRead, "/repos/"+ghclient.RefOf(run.Subject).Repo, &info); err != nil {
 		return nil, err
 	}
 	def := "refs/heads/" + info.DefaultBranch
@@ -162,7 +163,7 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	if f := strings.Fields(existing); len(f) > 0 {
 		if f[0] == req.Commit {
 			// A retry after the push landed: nothing on GitHub changes.
-			return &core.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
+			return &ghcore.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
 		}
 		return nil, deny("branch %s already exists, and is never overwritten", req.Branch)
 	}
@@ -178,23 +179,23 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req core.PushRequest
 	if err != nil {
 		return nil, err
 	}
-	return &core.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
+	return &ghcore.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
 }
 
 // verified fetches the run's bundle into the mirror under a temporary ref,
 // checks it ends at commit, descends from from, and that every commit it adds
 // over from and the base branch passes the trailer policy, then calls push.
 func (p *Pusher) verified(ctx context.Context, run *core.Run, commit, from, base string, push func(dir, ref string) error) error {
-	bundle := filepath.Join(p.RunsDir, strconv.FormatInt(run.ID, 10), core.BundleFile)
+	bundle := filepath.Join(p.RunsDir, strconv.FormatInt(run.ID, 10), ghcore.BundleFile)
 	switch st, err := os.Lstat(bundle); {
 	case errors.Is(err, os.ErrNotExist):
-		return deny("%s is missing from the run dir", core.BundleFile)
+		return deny("%s is missing from the run dir", ghcore.BundleFile)
 	case err != nil:
 		return err
 	case !st.Mode().IsRegular():
-		return deny("%s is not a regular file", core.BundleFile)
+		return deny("%s is not a regular file", ghcore.BundleFile)
 	case st.Size() > MaxBundleBytes:
-		return deny("%s is larger than %d bytes", core.BundleFile, MaxBundleBytes)
+		return deny("%s is larger than %d bytes", ghcore.BundleFile, MaxBundleBytes)
 	}
 	dir := p.Mirrors.Dir(ghclient.RefOf(run.Subject).Repo)
 	ref := fmt.Sprintf("refs/jingles/push/%d", run.ID)
@@ -203,14 +204,14 @@ func (p *Pusher) verified(ctx context.Context, run *core.Run, commit, from, base
 		_, _ = mirror.Git(context.WithoutCancel(ctx), dir, "", "update-ref", "-d", ref)
 	}()
 	if _, err := mirror.Git(ctx, dir, "", "-c", "fetch.fsckObjects=true", "fetch", "-q", bundle, "+HEAD:"+ref); err != nil {
-		return deny("%s does not verify: %v", core.BundleFile, err)
+		return deny("%s does not verify: %v", ghcore.BundleFile, err)
 	}
 	tip, err := mirror.Git(ctx, dir, "", "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return err
 	}
 	if tip != commit {
-		return deny("%s does not end at %s but at %s", core.BundleFile, short(commit), short(tip))
+		return deny("%s does not end at %s but at %s", ghcore.BundleFile, short(commit), short(tip))
 	}
 	if !ancestor(ctx, dir, from, ref) {
 		return deny("%s does not descend from %s, so it is not a fast-forward", short(commit), short(from))
@@ -257,7 +258,7 @@ func (p *Pusher) lastPushed(ctx context.Context, runID int64) (string, error) {
 	last := ""
 	for _, e := range entries {
 		// A push is asked for under the run's own connection.
-		if e.Path == "/"+e.Subject.Origin+core.PushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
+		if e.Path == "/"+e.Subject.Origin+ghcore.PushPath && e.Outcome == core.AuditOK && e.ResponseID != "" {
 			last = e.ResponseID
 		}
 	}

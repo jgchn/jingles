@@ -16,6 +16,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const testRepo = "inference-sim/inference-sim"
@@ -165,7 +166,7 @@ func refuse(status int, reason string) func(recorded) (int, string) {
 
 func TestProxyClientNeedsTheTokenFile(t *testing.T) {
 	p := newFakeProxy(t)
-	setRunKind(t, core.KindPR)
+	setRunKind(t, ghcore.KindPR)
 	for _, path := range []string{"", "/nonexistent/token", writeEmpty(t)} {
 		t.Setenv(core.EnvTokenFile, path)
 		if r := runMain(GhGetMain, "repos/"+testRepo+"/pulls/7"); r.code != podkit.ExitUsage || !strings.Contains(r.stderr, "run token") {

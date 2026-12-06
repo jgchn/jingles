@@ -23,6 +23,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -127,7 +128,7 @@ func carriesToken(r *http.Request, body []byte, token string) bool {
 	if q, err := url.QueryUnescape(r.URL.RawQuery); err == nil {
 		texts = append(texts, q)
 	}
-	if v, err := core.DecodeJSON(body); err == nil {
+	if v, err := rpc.DecodeJSON(body); err == nil {
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // The classification table: each request against a grant, and the action it is
@@ -90,7 +91,7 @@ func TestGraphQLClassification(t *testing.T) {
 		name   string
 		agent  string
 		query  string
-		node   *core.Response // the node query's answer
+		node   *ghcore.Response // the node query's answer
 		action string
 		refuse string
 	}{
@@ -117,8 +118,8 @@ func TestGraphQLClassification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
-			var forwarded []core.GraphQLRequest
-			h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
+			var forwarded []ghcore.GraphQLRequest
+			h.gh.graphql = func(req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 				if req.Query == ghapi.NodeQuery {
 					return tt.node, nil
 				}
@@ -139,7 +140,7 @@ func TestGraphQLClassification(t *testing.T) {
 			}
 			// The literal EYES and the variable reach GitHub as one input variable.
 			in := forwarded[0].Variables["input"].(map[string]any)
-			if in["subjectId"] != "IC_1" || in["content"] != "EYES" || forwarded[0].Token != core.TokenWrite {
+			if in["subjectId"] != "IC_1" || in["content"] != "EYES" || forwarded[0].Token != ghcore.TokenWrite {
 				t.Errorf("forwarded %+v", forwarded[0])
 			}
 		})

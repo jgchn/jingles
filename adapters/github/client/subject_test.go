@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 func TestSnapshotsForCEL(t *testing.T) {
@@ -24,7 +25,7 @@ func TestSnapshotsForCEL(t *testing.T) {
 		t.Error("times reach CEL as timestamps")
 	}
 	var s core.Snapshot = &Issue{Origin: "github", Repo: "o/r", Number: 4}
-	if s.Version() != "" || s.Key().Kind != core.KindIssue || s.CEL()["number"] != int64(4) {
+	if s.Version() != "" || s.Key().Kind != ghcore.KindIssue || s.CEL()["number"] != int64(4) {
 		t.Errorf("issue snapshot = %v", s.CEL())
 	}
 }
@@ -37,7 +38,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	back, err := core.DecodeSnapshot(js)
-	if err != nil || back.Key() != Key("github-jgchn", core.KindPR, "jgchn/jingles", 3) || !back.Open() || back.Version() != "abc" {
+	if err != nil || back.Key() != Key("github-jgchn", ghcore.KindPR, "jgchn/jingles", 3) || !back.Open() || back.Version() != "abc" {
 		t.Errorf("round trip = %+v, %v", back, err)
 	}
 }

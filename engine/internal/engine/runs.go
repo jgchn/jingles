@@ -546,7 +546,7 @@ func (e *Engine) tools(cfg *config.Config, a *agentfile.Agent, r *core.Run) []co
 		for _, t := range info.Tools {
 			if t.Gets(a.Checkout, conn, r.Subject.Origin) && !taken[t.Name] {
 				taken[t.Name] = true
-				m.Tools = append(m.Tools, core.RunTool{Name: t.Name, Allow: t.AllowRules()})
+				m.Tools = append(m.Tools, core.RunTool{Name: t.Name, Allow: t.AllowRules(), Files: t.RunFiles})
 			}
 		}
 		if len(m.Tools) > 0 {

@@ -26,6 +26,7 @@ import (
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
@@ -45,7 +46,7 @@ const (
 
 var (
 	t0    = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	prKey = ghclient.Key("github", core.KindPR, repo, 42)
+	prKey = ghclient.Key("github", ghcore.KindPR, repo, 42)
 )
 
 // testConfig is loadtest's testdata (the example YAML) with testdata/extra.yaml
@@ -123,24 +124,24 @@ func merge(dst, src *yaml.Node) {
 // and GraphQL calls from a func. Every call is recorded.
 type fakeGitHub struct {
 	mu      sync.Mutex
-	rest    map[string]*core.Response
+	rest    map[string]*ghcore.Response
 	restErr map[string]error
-	graphql func(req core.GraphQLRequest) (*core.Response, error)
-	calls   []any // core.RESTRequest or core.GraphQLRequest
+	graphql func(req ghcore.GraphQLRequest) (*ghcore.Response, error)
+	calls   []any // ghcore.RESTRequest or ghcore.GraphQLRequest
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{rest: map[string]*core.Response{}, restErr: map[string]error{}}
+	return &fakeGitHub{rest: map[string]*ghcore.Response{}, restErr: map[string]error{}}
 }
 
-func jsonResp(status int, v any) *core.Response {
+func jsonResp(status int, v any) *ghcore.Response {
 	b, _ := json.Marshal(v)
-	return &core.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}
+	return &ghcore.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}
 }
 
 func (f *fakeGitHub) on(key string, status int, v any) { f.rest[key] = jsonResp(status, v) }
 
-func (f *fakeGitHub) REST(_ context.Context, req core.RESTRequest) (*core.Response, error) {
+func (f *fakeGitHub) REST(_ context.Context, req ghcore.RESTRequest) (*ghcore.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
@@ -154,7 +155,7 @@ func (f *fakeGitHub) REST(_ context.Context, req core.RESTRequest) (*core.Respon
 	return jsonResp(404, map[string]any{"message": "Not Found"}), nil
 }
 
-func (f *fakeGitHub) GraphQL(_ context.Context, req core.GraphQLRequest) (*core.Response, error) {
+func (f *fakeGitHub) GraphQL(_ context.Context, req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, req)
 	fn := f.graphql
@@ -172,12 +173,12 @@ func (f *fakeGitHub) writes() []any {
 	var out []any
 	for _, c := range f.calls {
 		switch c := c.(type) {
-		case core.RESTRequest:
-			if c.Token == core.TokenWrite {
+		case ghcore.RESTRequest:
+			if c.Token == ghcore.TokenWrite {
 				out = append(out, c)
 			}
-		case core.GraphQLRequest:
-			if c.Token == core.TokenWrite {
+		case ghcore.GraphQLRequest:
+			if c.Token == ghcore.TokenWrite {
 				out = append(out, c)
 			}
 		}
@@ -186,7 +187,7 @@ func (f *fakeGitHub) writes() []any {
 }
 
 // nodeAnswer is the node query's answer for a node of typ under repo#number.
-func nodeAnswer(typ, r string, number int) *core.Response {
+func nodeAnswer(typ, r string, number int) *ghcore.Response {
 	parent := map[string]any{"number": number, "repository": map[string]any{"nameWithOwner": r}}
 	node := map[string]any{"__typename": typ}
 	switch typ {
@@ -218,11 +219,11 @@ func (f *fakeSnapshots) CI(_ context.Context, _ core.SubjectKey, ignore []string
 
 type fakeReviews struct {
 	got  []ghapi.Delivery
-	resp *core.Response
+	resp *ghcore.Response
 	err  error
 }
 
-func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*core.Response, error) {
+func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*ghcore.Response, error) {
 	f.got = append(f.got, d)
 	if f.err != nil {
 		return nil, f.err
@@ -234,16 +235,16 @@ func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*core.Respon
 }
 
 type fakePusher struct {
-	got []core.PushRequest
+	got []ghcore.PushRequest
 	err error
 }
 
-func (f *fakePusher) Push(_ context.Context, _ *core.Run, req core.PushRequest) (*core.PushResult, error) {
+func (f *fakePusher) Push(_ context.Context, _ *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error) {
 	f.got = append(f.got, req)
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &core.PushResult{Pushed: req.Commit, Branch: "fix"}, nil
+	return &ghcore.PushResult{Pushed: req.Commit, Branch: "fix"}, nil
 }
 
 type fakeJudge struct {

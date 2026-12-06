@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // maxPages bounds a pagination loop, so a server that always has a next page
@@ -15,8 +15,8 @@ import (
 const maxPages = 1000
 
 // Get GETs path and decodes a 2xx JSON answer into out.
-func (c *Client) Get(ctx context.Context, token core.Token, path string, out any) error {
-	resp, err := c.REST(ctx, core.RESTRequest{Token: token, Method: http.MethodGet, Path: path})
+func (c *Client) Get(ctx context.Context, token ghcore.Token, path string, out any) error {
+	resp, err := c.REST(ctx, ghcore.RESTRequest{Token: token, Method: http.MethodGet, Path: path})
 	if err != nil {
 		return err
 	}
@@ -32,7 +32,7 @@ func (c *Client) Get(ctx context.Context, token core.Token, path string, out any
 // GetAll GETs path and every page its Link headers lead to, and decodes the items
 // of each. itemsKey names the array in an object page ("check_runs"); "" means
 // each page is the array.
-func GetAll[T any](ctx context.Context, c *Client, token core.Token, path, itemsKey string) ([]T, error) {
+func GetAll[T any](ctx context.Context, c *Client, token ghcore.Token, path, itemsKey string) ([]T, error) {
 	var out []T
 	_, err := c.pages(ctx, token, path, func(body []byte) error {
 		items, err := pageItems(body, itemsKey)
@@ -53,13 +53,13 @@ func GetAll[T any](ctx context.Context, c *Client, token core.Token, path, items
 
 // pages GETs path and its next pages, handing each body to each. It reports
 // whether every page came from the cache on a 304.
-func (c *Client) pages(ctx context.Context, token core.Token, path string, each func([]byte) error) (bool, error) {
+func (c *Client) pages(ctx context.Context, token ghcore.Token, path string, each func([]byte) error) (bool, error) {
 	allCached := true
 	for n := 0; path != ""; n++ {
 		if n == maxPages {
 			return false, fmt.Errorf("github: GET %s: more than %d pages", path, maxPages)
 		}
-		resp, hit, err := c.rest(ctx, core.RESTRequest{Token: token, Method: http.MethodGet, Path: path})
+		resp, hit, err := c.rest(ctx, ghcore.RESTRequest{Token: token, Method: http.MethodGet, Path: path})
 		if err != nil {
 			return false, err
 		}
@@ -122,8 +122,8 @@ func nextLink(h string) string {
 
 // Query runs a GraphQL query and decodes its data into out. Errors in the answer
 // are a *GraphQLError, even next to partial data.
-func (c *Client) Query(ctx context.Context, token core.Token, query string, vars map[string]any, out any) error {
-	resp, err := c.GraphQL(ctx, core.GraphQLRequest{Token: token, Query: query, Variables: vars})
+func (c *Client) Query(ctx context.Context, token ghcore.Token, query string, vars map[string]any, out any) error {
+	resp, err := c.GraphQL(ctx, ghcore.GraphQLRequest{Token: token, Query: query, Variables: vars})
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ type PageInfo struct {
 // (["repository", "pullRequest", "reviewThreads"]), passing the cursor as
 // $cursor, and hands each page's nodes to each. The connection must select
 // pageInfo { hasNextPage endCursor } and nodes.
-func (c *Client) QueryPages(ctx context.Context, token core.Token, query string, vars map[string]any, path []string, each func(nodes json.RawMessage) error) error {
+func (c *Client) QueryPages(ctx context.Context, token ghcore.Token, query string, vars map[string]any, path []string, each func(nodes json.RawMessage) error) error {
 	v := make(map[string]any, len(vars)+1)
 	for k, x := range vars {
 		v[k] = x

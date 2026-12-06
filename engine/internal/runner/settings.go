@@ -49,8 +49,9 @@ var homeDeny = []string{
 }
 
 // runDirFixed are the run dir's contract files: the controller and
-// jingles-agent-run write them, never the agent's Write tool.
-var runDirFixed = []string{core.RunContextFile, core.TranscriptFile, core.ResultFile, core.BundleFile}
+// jingles-agent-run write them, never the agent's Write tool. Tools add the
+// files they write (RunTool.Files).
+var runDirFixed = []string{core.RunContextFile, core.TranscriptFile, core.ResultFile}
 
 // Paths are what the permission rules are about. Worktree is "" without a checkout.
 type Paths struct {
@@ -92,7 +93,7 @@ func Tools(a *agentfile.Agent, reported []core.RunTool) []core.RunTool {
 		if len(t.Allow) == 0 {
 			allow = []string{"Bash(" + t.Name + " *)"}
 		}
-		out = append(out, core.RunTool{Name: t.Name, Allow: allow})
+		out = append(out, core.RunTool{Name: t.Name, Allow: allow, Files: t.Files})
 	}
 	for _, t := range reported {
 		add(t)
@@ -157,7 +158,15 @@ func RenderPermissions(a *agentfile.Agent, p Paths, reported []core.RunTool) Per
 	if p.Worktree != "" {
 		deny = append(deny, "Edit("+abs(p.Worktree)+"/.git)", "Edit("+abs(p.Worktree)+"/.git/**)")
 	}
-	for _, f := range runDirFixed {
+	fixed := slices.Clone(runDirFixed)
+	for _, t := range Tools(a, reported) {
+		for _, f := range t.Files {
+			if f == filepath.Base(f) && f != "." && f != ".." && !slices.Contains(fixed, f) {
+				fixed = append(fixed, f)
+			}
+		}
+	}
+	for _, f := range fixed {
 		deny = append(deny, "Edit("+abs(filepath.Join(p.RunDir, f))+")")
 	}
 	return Permissions{

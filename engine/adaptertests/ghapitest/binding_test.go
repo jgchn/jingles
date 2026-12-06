@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -27,9 +27,9 @@ const (
 
 // forwardedGraphQL records the GraphQL calls that reached GitHub, past node
 // lookups, which resolve to typ.
-func forwardedGraphQL(h *harness, typ string) *[]core.GraphQLRequest {
-	var sent []core.GraphQLRequest
-	h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
+func forwardedGraphQL(h *harness, typ string) *[]ghcore.GraphQLRequest {
+	var sent []ghcore.GraphQLRequest
+	h.gh.graphql = func(req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 		if req.Query == ghapi.NodeQuery {
 			return nodeAnswer(typ, repo, 42), nil
 		}
@@ -70,7 +70,7 @@ func TestGraphQLReadsStayOnTheirNode(t *testing.T) {
 	if res := h.gql(token, threadsQuery, map[string]any{"id": "PR_42"}); res.status != 200 || len(*sent) != 1 {
 		t.Fatalf("the reviewer's thread query: %d %s", res.status, res.body)
 	}
-	if (*sent)[0].Token != core.TokenRead {
+	if (*sent)[0].Token != ghcore.TokenRead {
 		t.Errorf("read with %s", (*sent)[0].Token)
 	}
 }

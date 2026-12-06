@@ -2,6 +2,7 @@ package loadtest
 
 import (
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"slices"
 	"strings"
@@ -40,7 +41,7 @@ func TestRepoAgentsLoad(t *testing.T) {
 		if a.Runtime != core.RuntimeScript || a.Run != want.run || a.Checkout != core.CheckoutRead {
 			t.Errorf("%s: runtime %s, run %s, checkout %s", want.name, a.Runtime, a.Run, a.Checkout)
 		}
-		if a.Source == nil || a.Source.Kind != core.KindPR || a.FirstSight.IsZero() || len(a.Triggers) == 0 {
+		if a.Source == nil || a.Source.Kind != ghcore.KindPR || a.FirstSight.IsZero() || len(a.Triggers) == 0 {
 			t.Errorf("%s: source %+v, triggers %d", want.name, a.Source, len(a.Triggers))
 		}
 		if got := a.EndStates(); !slices.Equal(got, want.ends) {

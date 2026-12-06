@@ -32,6 +32,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
@@ -63,7 +64,7 @@ var _ ghapi.ReviewDelivery = (*Delivery)(nil)
 
 // Deliver puts one review on GitHub. A review that waits behind my own pending
 // review answers 202 with a body saying so.
-func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Response, error) {
+func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*ghcore.Response, error) {
 	req := del.Request
 	if !isCreate(req) {
 		// Submitting an existing review as an approval: the scope checked it, and
@@ -85,7 +86,7 @@ func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*core.Respo
 
 // send puts dr up in its mode: a submitted review in auto, my pending review in
 // manual. dr is sending.
-func (d *Delivery) send(ctx context.Context, dr *Draft) (*core.Response, error) {
+func (d *Delivery) send(ctx context.Context, dr *Draft) (*ghcore.Response, error) {
 	if dr.Mode == string(ghadapter.ModeManual) {
 		return d.publish(ctx, dr)
 	}
@@ -198,7 +199,7 @@ func (d *Delivery) tick(ctx context.Context, dr *Draft) error {
 // the watch interval; GitHub is asked only when the watch has none.
 func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, error) {
 	snap, err := d.Host.GetSubject(ctx, k)
-	if err == nil && snap.Key().Kind == core.KindPR {
+	if err == nil && snap.Key().Kind == ghcore.KindPR {
 		if state, ok := snap.CEL()["state"].(string); ok {
 			return state, nil
 		}
@@ -209,7 +210,7 @@ func (d *Delivery) prState(ctx context.Context, k core.SubjectKey) (string, erro
 	var pr struct {
 		State string `json:"state"`
 	}
-	err = d.GitHub.Get(ctx, core.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number), &pr)
+	err = d.GitHub.Get(ctx, ghcore.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number), &pr)
 	return pr.State, err
 }
 
@@ -249,7 +250,7 @@ func (d *Delivery) newDraft(del ghapi.Delivery) (*Draft, error) {
 // post sends an auto-mode review as a submitted review. GitHub refuses any new
 // review while I have one pending (an agent's left from manual mode, or mine), so
 // on that refusal the one-pending-review rules apply and it tries once more.
-func (d *Delivery) post(ctx context.Context, dr *Draft) (*core.Response, error) {
+func (d *Delivery) post(ctx context.Context, dr *Draft) (*ghcore.Response, error) {
 	resp, err := d.create(ctx, dr)
 	if err == nil && onePendingRefusal(resp) {
 		if resp, done, err := d.makeRoom(ctx, dr); done || err != nil {
@@ -265,7 +266,7 @@ func (d *Delivery) post(ctx context.Context, dr *Draft) (*core.Response, error) 
 
 // publish puts a manual-mode draft up as my pending review, after the
 // one-pending-review rules. dr is sending.
-func (d *Delivery) publish(ctx context.Context, dr *Draft) (*core.Response, error) {
+func (d *Delivery) publish(ctx context.Context, dr *Draft) (*ghcore.Response, error) {
 	if resp, waited, err := d.makeRoom(ctx, dr); waited || err != nil {
 		return resp, err
 	}
@@ -277,7 +278,7 @@ func (d *Delivery) publish(ctx context.Context, dr *Draft) (*core.Response, erro
 }
 
 // onePendingRefusal says GitHub refused a new review because I have one pending.
-func onePendingRefusal(resp *core.Response) bool {
+func onePendingRefusal(resp *ghcore.Response) bool {
 	return resp.Status == http.StatusUnprocessableEntity && bytes.Contains(resp.Body, []byte("one pending review"))
 }
 
@@ -285,7 +286,7 @@ func onePendingRefusal(resp *core.Response) bool {
 // agent pending review is deleted, my own is waited behind, and one that already
 // carries dr's marker is adopted. done means the answer is resp and nothing is to
 // be created.
-func (d *Delivery) makeRoom(ctx context.Context, dr *Draft) (resp *core.Response, done bool, err error) {
+func (d *Delivery) makeRoom(ctx context.Context, dr *Draft) (resp *ghcore.Response, done bool, err error) {
 	reviews, err := d.reviews(ctx, dr.Subject)
 	if err != nil {
 		resp, err = d.wait(ctx, dr, "GitHub could not be asked for my pending review: "+err.Error())
@@ -317,7 +318,7 @@ func (d *Delivery) makeRoom(ctx context.Context, dr *Draft) (resp *core.Response
 // answered records GitHub's answer to a create: 2xx moves dr to ok, a refused
 // review is rejected and alerted, and any other 4xx fails with GitHub's answer
 // passed to the agent.
-func (d *Delivery) answered(ctx context.Context, dr *Draft, resp *core.Response, ok DraftStatus) (*core.Response, error) {
+func (d *Delivery) answered(ctx context.Context, dr *Draft, resp *ghcore.Response, ok DraftStatus) (*ghcore.Response, error) {
 	switch {
 	case resp.Status/100 == 2:
 		var r struct {
@@ -341,7 +342,7 @@ func (d *Delivery) answered(ctx context.Context, dr *Draft, resp *core.Response,
 // settleUnknown looks for dr's marker after a create whose outcome is unknown:
 // found means it landed. If GitHub cannot be asked, dr stays sending and the
 // agent gets a 502, which api-proxy records as unknown; Tick settles it later.
-func (d *Delivery) settleUnknown(ctx context.Context, dr *Draft, why string) (*core.Response, error) {
+func (d *Delivery) settleUnknown(ctx context.Context, dr *Draft, why string) (*ghcore.Response, error) {
 	found, err := d.findMine(ctx, dr)
 	switch {
 	case err != nil:
@@ -355,13 +356,13 @@ func (d *Delivery) settleUnknown(ctx context.Context, dr *Draft, why string) (*c
 }
 
 // wait keeps a manual draft for Tick to retry and tells the agent.
-func (d *Delivery) wait(ctx context.Context, dr *Draft, why string) (*core.Response, error) {
+func (d *Delivery) wait(ctx context.Context, dr *Draft, why string) (*ghcore.Response, error) {
 	d.move(ctx, dr, DraftWaiting, why)
 	body, _ := json.Marshal(map[string]any{
 		"waiting": why + "; the review is kept as a draft and goes up as my pending review once nothing is in its way",
 		"draft":   dr.ID,
 	})
-	return &core.Response{Status: http.StatusAccepted, Header: jsonHeader(), Body: body}, nil
+	return &ghcore.Response{Status: http.StatusAccepted, Header: jsonHeader(), Body: body}, nil
 }
 
 // adopt records a review found on GitHub as dr's.
@@ -377,7 +378,7 @@ func (d *Delivery) adopt(ctx context.Context, dr *Draft, r *ghReview) {
 // follow checks a pending review: did I submit it, delete it, or neither?
 func (d *Delivery) follow(ctx context.Context, dr *Draft) error {
 	var r ghReview
-	err := d.GitHub.Get(ctx, core.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", ghclient.RefOf(dr.Subject).Repo, ghclient.RefOf(dr.Subject).Number, dr.ReviewID), &r)
+	err := d.GitHub.Get(ctx, ghcore.TokenWrite, fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d", ghclient.RefOf(dr.Subject).Repo, ghclient.RefOf(dr.Subject).Number, dr.ReviewID), &r)
 	switch {
 	case ghclient.IsNotFound(err):
 		d.move(ctx, dr, DraftDiscarded, "my pending review was deleted")
@@ -388,7 +389,7 @@ func (d *Delivery) follow(ctx context.Context, dr *Draft) error {
 		return nil
 	}
 	path := fmt.Sprintf("/repos/%s/pulls/%d/reviews/%d/comments?per_page=100", ghclient.RefOf(dr.Subject).Repo, ghclient.RefOf(dr.Subject).Number, dr.ReviewID)
-	got, err := ghclient.GetAll[inline](ctx, d.GitHub, core.TokenWrite, path, "")
+	got, err := ghclient.GetAll[inline](ctx, d.GitHub, ghcore.TokenWrite, path, "")
 	if err != nil {
 		return err
 	}
@@ -431,7 +432,7 @@ func (d *Delivery) move(ctx context.Context, dr *Draft, to DraftStatus, why stri
 
 // create sends dr as a new review with the write token: no event makes it my
 // pending review.
-func (d *Delivery) create(ctx context.Context, dr *Draft) (*core.Response, error) {
+func (d *Delivery) create(ctx context.Context, dr *Draft) (*ghcore.Response, error) {
 	payload := map[string]any{"commit_id": dr.CommitID, "body": dr.Body, "comments": dr.Comments}
 	if dr.Event != "" {
 		payload["event"] = dr.Event
@@ -440,13 +441,13 @@ func (d *Delivery) create(ctx context.Context, dr *Draft) (*core.Response, error
 	if err != nil {
 		return nil, err
 	}
-	return d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(dr.Subject)), Body: body,
+	return d.GitHub.REST(ctx, ghcore.RESTRequest{
+		Token: ghcore.TokenWrite, Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(dr.Subject)), Body: body,
 	})
 }
 
 // forward sends a request as the agent made it, with the write token.
-func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*core.Response, error) {
+func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*ghcore.Response, error) {
 	if req.GraphQL {
 		if req.Field == "" {
 			return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: "a GraphQL review names its mutation"}
@@ -455,7 +456,7 @@ func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*core.Respo
 		r := []rune(req.Field)
 		r[0] = unicode.ToUpper(r[0])
 		doc := fmt.Sprintf("mutation($input: %sInput!) { %s(input: $input) { clientMutationId } }", string(r), req.Field)
-		return d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: core.TokenWrite, Query: doc, Variables: map[string]any{"input": req.Body}})
+		return d.GitHub.GraphQL(ctx, ghcore.GraphQLRequest{Token: ghcore.TokenWrite, Query: doc, Variables: map[string]any{"input": req.Body}})
 	}
 	body, err := json.Marshal(req.Body)
 	if err != nil {
@@ -465,7 +466,7 @@ func (d *Delivery) forward(ctx context.Context, req *ghapi.Request) (*core.Respo
 	if len(req.Query) > 0 {
 		path += "?" + req.Query.Encode()
 	}
-	return d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: req.Method, Path: path, Body: body})
+	return d.GitHub.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenWrite, Method: req.Method, Path: path, Body: body})
 }
 
 // isCreate reports whether req makes a new review, as opposed to submitting one.
@@ -498,7 +499,7 @@ func (d *Delivery) alert(ctx context.Context, kind, message string) {
 	}
 }
 
-func unknownReason(resp *core.Response, err error) string {
+func unknownReason(resp *ghcore.Response, err error) string {
 	if err != nil {
 		return "GitHub did not answer: " + err.Error()
 	}
@@ -538,12 +539,12 @@ func githubMessage(body []byte) string {
 
 func jsonHeader() http.Header { return http.Header{"Content-Type": {"application/json"}} }
 
-func refusalResponse(status int, reason string) *core.Response {
+func refusalResponse(status int, reason string) *ghcore.Response {
 	body, _ := json.Marshal(core.Refusal{Refused: reason})
-	return &core.Response{Status: status, Header: jsonHeader(), Body: body}
+	return &ghcore.Response{Status: status, Header: jsonHeader(), Body: body}
 }
 
-func reviewResponse(r *ghReview) *core.Response {
+func reviewResponse(r *ghReview) *ghcore.Response {
 	body, _ := json.Marshal(r)
-	return &core.Response{Status: http.StatusCreated, Header: jsonHeader(), Body: body}
+	return &ghcore.Response{Status: http.StatusCreated, Header: jsonHeader(), Body: body}
 }

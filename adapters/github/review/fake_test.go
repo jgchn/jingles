@@ -18,6 +18,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
@@ -31,7 +32,7 @@ var (
 	ctx = context.Background()
 	t0  = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	sha = strings.Repeat("a", 40)
-	key = ghclient.Key("github", core.KindPR, repo, 7)
+	key = ghclient.Key("github", ghcore.KindPR, repo, 7)
 )
 
 // What the fake does with the next create.
@@ -291,7 +292,7 @@ func comment(path string, line int, body string) map[string]any {
 
 // deliver hands Deliver a review the way api-proxy does: with a pending audit
 // entry whose seq numbers the marker, and every body marked.
-func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*core.Response, markers.Marker, error) {
+func (e *env) deliver(t *testing.T, mode ghadapter.Mode, event, body string, comments ...map[string]any) (*ghcore.Response, markers.Marker, error) {
 	t.Helper()
 	entry := &core.AuditEntry{RunID: e.run.ID, At: e.clock.Now(), Agent: e.run.Agent, Subject: key,
 		Action: "pr.review", Method: http.MethodPost, Path: reviewsPath(ghclient.RefOf(key)), Outcome: core.AuditPending}

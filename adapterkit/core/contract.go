@@ -2,21 +2,15 @@ package core
 
 import "time"
 
-// The wire contract between a run's pod and the controller pod. The in-pod helpers
-// (jingles-gh, jingles-gh-get, jingles-push, sandbox-run) and the servers (api-proxy,
-// the sandbox API) both build on these names, so they never drift apart.
+// The wire contract between a run's pod and the controller pod. The run-pod
+// tools (the adapters' and the engine's own) and the servers (api-proxy, the
+// sandbox API) both build on these names, so they never drift apart.
 
 // Ports and paths of api-proxy, served by jingles-controller on cluster.api_proxy_port.
 const (
 	// Any path but ProxyStatePath is /<connection>/<rest>, handed to that
-	// connection's adapter: for a GitHub connection, METHOD
-	// /<connection>/repos/o/r/... as api.github.com would take it,
-	// /<connection>/graphql for one GraphQL request body, and
-	// /<connection>/push (PushPath) for the push of the run's bundle.
+	// connection's adapter's API, which reads rest as its own.
 
-	// PushPath, under the run's own connection, asks its adapter to push the
-	// run's bundle (PushRequest).
-	PushPath = "/push"
 	// ProxyStatePath reads (GET) and writes (PUT) a script agent's state (StateRecord):
 	// GET ?head=<sha> for the run's subject at a head, or ?key=<name> for a record
 	// of the agent's own that spans subjects.
@@ -29,25 +23,10 @@ const RunTokenHeader = "Authorization"
 
 // Refusal is api-proxy's answer, with status 403, when a call is not allowed, and
 // with 409 when it is allowed but cannot be done now (for example the head moved).
-// A forwarded call returns GitHub's own status and body unchanged.
+// A forwarded call returns the upstream's own status and body unchanged.
 type Refusal struct {
 	Refused string `json:"refused"` // one line, safe to show the agent
 	Action  string `json:"action,omitempty"`
-}
-
-// PushRequest asks for pr.push (fast-forward of the PR head) or, with Create, the
-// create-ref variant. The bundle is BundleFile in the run dir; the controller reads it
-// from the PVC and never trusts the pod's claim about its contents.
-type PushRequest struct {
-	Commit string `json:"commit"`           // the full sha the bundle ends at
-	Branch string `json:"branch,omitempty"` // create-ref only: the new branch name
-	Create bool   `json:"create,omitempty"`
-}
-
-// PushResult is the answer to a PushRequest that was carried out.
-type PushResult struct {
-	Pushed string `json:"pushed"` // the commit now at the branch tip
-	Branch string `json:"branch"`
 }
 
 // StateRecord is one script-agent record, always the run token's agent's: a
@@ -67,7 +46,6 @@ const (
 	RunContextFile = "run-context.json" // written by the controller before launch
 	TranscriptFile = "transcript.jsonl"
 	ResultFile     = "result.json" // written by jingles-agent-run, always, even on failure
-	BundleFile     = "push.bundle" // written by jingles-push before it calls PushPath
 )
 
 // Environment variables a run's pod gets.

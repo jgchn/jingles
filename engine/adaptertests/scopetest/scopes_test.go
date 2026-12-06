@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
@@ -409,7 +409,7 @@ func TestGrantsBindAgents(t *testing.T) {
 	h = newHarness(t)
 	token, _ = h.run("pr-reviewer")
 	wantRefused(t, "the reviewer commenting", h.do(token, "POST", r+"/issues/42/comments", map[string]any{"body": "b"}), "not granted")
-	wantRefused(t, "the reviewer pushing", h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2}), "not granted")
+	wantRefused(t, "the reviewer pushing", h.do(token, http.MethodPost, "/github"+ghcore.PushPath, map[string]any{"commit": head2}), "not granted")
 
 	h = newHarness(t)
 	h.issue("frank")
@@ -678,7 +678,7 @@ func TestScopeIssueBranch(t *testing.T) {
 		h := newHarness(t)
 		h.issue("frank", owner)
 		token, _ := h.run("issue-implementer")
-		res := h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2, "create": true, "branch": tc.branch})
+		res := h.do(token, http.MethodPost, "/github"+ghcore.PushPath, map[string]any{"commit": head2, "create": true, "branch": tc.branch})
 		if tc.refused == "" {
 			wantOK(t, tc.branch, res)
 		} else {
@@ -689,7 +689,7 @@ func TestScopeIssueBranch(t *testing.T) {
 	h := newHarness(t)
 	h.issue("frank", owner)
 	token, _ := h.run("issue-implementer")
-	wantRefused(t, "pr.push", h.do(token, http.MethodPost, "/github"+core.PushPath, map[string]any{"commit": head2}), "not granted")
+	wantRefused(t, "pr.push", h.do(token, http.MethodPost, "/github"+ghcore.PushPath, map[string]any{"commit": head2}), "not granted")
 }
 
 func TestScopeIssueDraft(t *testing.T) {

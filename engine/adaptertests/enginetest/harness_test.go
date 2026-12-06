@@ -23,6 +23,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
 	"github.com/jgchn/jingles/engine/adaptertests/shipped"
@@ -276,7 +277,7 @@ func (h *harness) writeResult(id int64, res core.RunResult) {
 // pushed records, as api-proxy and the push built-in would, that run r pushed sha.
 func (h *harness) pushed(sha string) func(*core.Run) {
 	return func(r *core.Run) {
-		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: "/github" + core.PushPath, Outcome: core.AuditOK, ResponseID: sha, Version: sha})
+		h.audit(r, &core.AuditEntry{Action: "pr.push", Path: "/github" + ghcore.PushPath, Outcome: core.AuditOK, ResponseID: sha, Version: sha})
 		if err := h.st.MarkRunPushed(h.ctx, r.ID); err != nil {
 			h.t.Fatal(err)
 		}
@@ -309,8 +310,8 @@ func (h *harness) agentSubject(agent string, n int) *store.AgentSubject {
 	return st
 }
 
-func key(n int) core.SubjectKey      { return ghclient.Key("github", core.KindPR, repo, n) }
-func issueKey(n int) core.SubjectKey { return ghclient.Key("github", core.KindIssue, repo, n) }
+func key(n int) core.SubjectKey      { return ghclient.Key("github", ghcore.KindPR, repo, n) }
+func issueKey(n int) core.SubjectKey { return ghclient.Key("github", ghcore.KindIssue, repo, n) }
 
 // PR snapshots.
 
@@ -365,8 +366,8 @@ type fakeGitHub struct {
 	version   map[int]int
 	listed    map[int]int
 	marked    map[int][]ghclient.Posted
-	rest      []core.RESTRequest
-	restResp  map[string]*core.Response // "METHOD path-without-query"
+	rest      []ghcore.RESTRequest
+	restResp  map[string]*ghcore.Response // "METHOD path-without-query"
 	snapOpts  []ghclient.SnapshotOptions
 	snapErr   map[int]error
 	listErr   map[string]error // by repo
@@ -376,7 +377,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub() *fakeGitHub {
 	return &fakeGitHub{prs: map[int]*ghclient.PR{}, issues: map[int]*ghclient.Issue{}, version: map[int]int{}, listed: map[int]int{},
-		marked: map[int][]ghclient.Posted{}, restResp: map[string]*core.Response{}, snapErr: map[int]error{},
+		marked: map[int][]ghclient.Posted{}, restResp: map[string]*ghcore.Response{}, snapErr: map[int]error{},
 		listErr: map[string]error{}}
 }
 
@@ -464,7 +465,7 @@ func (f *fakeGitHub) Snapshot(_ context.Context, kind core.SubjectKind, k ghclie
 	if err := f.snapErr[k.Number]; err != nil {
 		return nil, err
 	}
-	if kind == core.KindIssue {
+	if kind == ghcore.KindIssue {
 		is, ok := f.issues[k.Number]
 		if !ok {
 			return nil, errors.New("no such issue")
@@ -512,7 +513,7 @@ func (m *fakeMirrors) Sync(_ context.Context, repo, _ string) error {
 	return nil
 }
 
-func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response, error) {
+func (f *fakeGitHub) REST(_ context.Context, r ghcore.RESTRequest) (*ghcore.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rest = append(f.rest, r)
@@ -520,10 +521,10 @@ func (f *fakeGitHub) REST(_ context.Context, r core.RESTRequest) (*core.Response
 	if resp := f.restResp[r.Method+" "+path]; resp != nil {
 		return resp, nil
 	}
-	return &core.Response{Status: 200, Body: []byte("[]")}, nil
+	return &ghcore.Response{Status: 200, Body: []byte("[]")}, nil
 }
 
-func (f *fakeGitHub) GraphQL(context.Context, core.GraphQLRequest) (*core.Response, error) {
+func (f *fakeGitHub) GraphQL(context.Context, ghcore.GraphQLRequest) (*ghcore.Response, error) {
 	return nil, errors.New("no GraphQL in engine tests")
 }
 

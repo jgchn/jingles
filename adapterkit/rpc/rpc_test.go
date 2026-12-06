@@ -44,7 +44,7 @@ func TestSnapshotCELRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := th.CEL()
-	// dyn is read as core.DecodeJSON reads JSON: whole numbers as int64.
+	// dyn is read as rpc.DecodeJSON reads JSON: whole numbers as int64.
 	want["extra"] = map[string]any{"n": int64(7), "list": []any{"a", true}}
 	if got := snap.CEL(); !reflect.DeepEqual(got, want) {
 		t.Errorf("CEL is\n%#v\nwant\n%#v", got, want)
@@ -158,7 +158,7 @@ func TestInfoValidate(t *testing.T) {
 func facts() adapter.Info {
 	info := adaptertest.FullInfo(adaptertest.NewThings())
 	info.Tools = []adapter.Tool{{Name: "thing-get", Package: "./cmd/thing-get", Allow: []string{"Bash(thing-get *)", "Bash(thing-get)"},
-		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead}, Subject: true}}}
+		RunFiles: []string{"thing.out"}, When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead}, Subject: true}}}
 	info.Reactions = []string{"+1", "eyes"}
 	info.Shorthand = &adapter.Shorthand{Option: "thing", Kind: adaptertest.KindThing, FirstSight: true, NoTriggers: true}
 	info.HostReads = []string{adapter.HostReadStore}
@@ -211,6 +211,8 @@ func TestInfoFactsValidate(t *testing.T) {
 		"allow prefix":   func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-getter *)"} },
 		"allow unclosed": func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-get *"} },
 		"checkout":       func(i *adapter.Info) { i.Tools[0].When.Checkout = []core.Checkout{"full"} },
+		"run file path":  func(i *adapter.Info) { i.Tools[0].RunFiles = []string{"../thing.out"} },
+		"run file empty": func(i *adapter.Info) { i.Tools[0].RunFiles = []string{""} },
 		"reaction":       func(i *adapter.Info) { i.Reactions = []string{"eyes", "eyes"} },
 		"shorthand":      func(i *adapter.Info) { i.Shorthand.Kind = "nope" },
 		"host read":      func(i *adapter.Info) { i.HostReads = []string{"secrets"} },
@@ -266,5 +268,19 @@ func TestConnectionRoundTrip(t *testing.T) {
 	want.Secrets = nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("decoded\n%#v\nwant\n%#v", got, want)
+	}
+}
+
+func TestDecodeJSON(t *testing.T) {
+	v, err := rpc.DecodeJSON([]byte(`{"id": 12345678901, "ratio": 0.5, "nodes": [{"n": 1}], "x": null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := v.(map[string]any)
+	if m["id"] != int64(12345678901) || m["ratio"] != 0.5 || m["nodes"].([]any)[0].(map[string]any)["n"] != int64(1) || m["x"] != nil {
+		t.Errorf("DecodeJSON = %#v", m)
+	}
+	if _, err := rpc.DecodeJSON([]byte(`{`)); err == nil {
+		t.Error("bad JSON accepted")
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const sha40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -19,7 +20,7 @@ var repoPath = "repos/" + testRepo
 func setRunKind(t *testing.T, kind core.SubjectKind) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), core.RunContextFile)
-	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: testRepo + "#7"},
+	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Origin: "github", Kind: ghcore.KindPR, ID: testRepo + "#7"},
 		Config: map[string]any{"repos": []any{testRepo}}})
 	writeFile(t, path, string(b))
 	t.Setenv(core.EnvRunContext, path)
@@ -42,7 +43,7 @@ func TestGhGetSendsAGetWithTheRunToken(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			p := newFakeProxy(t)
-			setRunKind(t, core.KindPR)
+			setRunKind(t, ghcore.KindPR)
 			r := runMain(GhGetMain, path)
 			if r.code != 0 || !strings.Contains(r.stdout, `"ok"`) {
 				t.Fatalf("%+v", r)
@@ -59,7 +60,7 @@ func TestGhGetSendsAGetWithTheRunToken(t *testing.T) {
 
 func TestGhGetRejectsEverythingElse(t *testing.T) {
 	p := newFakeProxy(t)
-	setRunKind(t, core.KindPR)
+	setRunKind(t, ghcore.KindPR)
 	for _, argv := range [][]string{
 		{},
 		{repoPath + "/pulls/7", repoPath + "/pulls/8"},
@@ -122,7 +123,7 @@ func TestGhGetRejectsEverythingElse(t *testing.T) {
 
 func TestGhGetHTTPErrorsAndRefusals(t *testing.T) {
 	p := newFakeProxy(t)
-	setRunKind(t, core.KindPR)
+	setRunKind(t, ghcore.KindPR)
 	p.respond = func(recorded) (int, string) { return 404, `{"message":"Not Found"}` }
 	if r := runMain(GhGetMain, repoPath+"/pulls/7"); r.code != podkit.ExitFailed || !strings.Contains(r.stdout, "Not Found") ||
 		!strings.Contains(r.stderr, "HTTP 404") {
@@ -152,7 +153,7 @@ func TestGhGetIssueRunsReadMore(t *testing.T) {
 		"search/code?q=CUDA_LAUNCH_BLOCKING+repo:" + upstreamRepo,
 	} {
 		p := newFakeProxy(t)
-		setRunKind(t, core.KindIssue)
+		setRunKind(t, ghcore.KindIssue)
 		if r := runMain(GhGetMain, path); r.code != 0 || len(p.sent()) != 1 {
 			t.Errorf("%s: %+v", path, r)
 		}
@@ -179,7 +180,7 @@ func TestGhGetSearchesNotScopedToWatchedReposArePublic(t *testing.T) {
 
 func TestGhGetPRAgentsKeepTheNarrowList(t *testing.T) {
 	p := newFakeProxy(t)
-	setRunKind(t, core.KindPR)
+	setRunKind(t, ghcore.KindPR)
 	for _, path := range []string{
 		repoPath + "/issues/7/timeline", // issue endpoints are for issue runs only
 		repoPath + "/commits?path=a.go",
@@ -197,7 +198,7 @@ func TestGhGetPRAgentsKeepTheNarrowList(t *testing.T) {
 
 func TestGhGetIssueRunsAreStillRefusedOtherShapes(t *testing.T) {
 	p := newFakeProxy(t)
-	setRunKind(t, core.KindIssue)
+	setRunKind(t, ghcore.KindIssue)
 	for _, path := range []string{
 		repoPath + "/issues/7/lock",
 		repoPath + "/commits?path=a.go&x=1",

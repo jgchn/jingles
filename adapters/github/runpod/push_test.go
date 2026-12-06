@@ -10,6 +10,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // pushSetup is a write checkout of PR 7 with jingles-push's env and a fake
@@ -22,9 +23,9 @@ func pushSetup(t *testing.T) (wt string, m testMirror, runDir string, p *fakePro
 	t.Setenv(core.EnvStartHead, m.head)
 	p = newFakeProxy(t)
 	p.respond = func(r recorded) (int, string) {
-		var req core.PushRequest
+		var req ghcore.PushRequest
 		json.Unmarshal(r.Body, &req)
-		b, _ := json.Marshal(core.PushResult{Pushed: req.Commit, Branch: "fix-branch"})
+		b, _ := json.Marshal(ghcore.PushResult{Pushed: req.Commit, Branch: "fix-branch"})
 		return 200, string(b)
 	}
 	return wt, m, runDir, p
@@ -52,14 +53,14 @@ func TestPushBundlesTheNewCommits(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	sent := p.sent()
-	var req core.PushRequest
-	if len(sent) != 1 || sent[0].RawPath != "/github"+core.PushPath || sent[0].Method != "POST" ||
+	var req ghcore.PushRequest
+	if len(sent) != 1 || sent[0].RawPath != "/github"+ghcore.PushPath || sent[0].Method != "POST" ||
 		sent[0].Auth != "Bearer run-token-value" || json.Unmarshal(sent[0].Body, &req) != nil ||
-		req != (core.PushRequest{Commit: head}) {
+		req != (ghcore.PushRequest{Commit: head}) {
 		t.Fatalf("sent %+v", sent)
 	}
 
-	bundle := filepath.Join(runDir, core.BundleFile)
+	bundle := filepath.Join(runDir, ghcore.BundleFile)
 	if heads := gitT(t, wt, "bundle", "list-heads", bundle); heads != head+" HEAD" {
 		t.Errorf("bundle heads = %q", heads)
 	}
@@ -109,7 +110,7 @@ func TestPushLeavesOutWhatTheMirrorHas(t *testing.T) {
 	if r := runMain(PushMain); r.code != 0 {
 		t.Fatalf("%+v", r)
 	}
-	req := prerequisites(t, m.mirror, filepath.Join(runDir, core.BundleFile))
+	req := prerequisites(t, m.mirror, filepath.Join(runDir, ghcore.BundleFile))
 	if !slices.Contains(req, baseTip) {
 		t.Errorf("the base branch's commit should be a prerequisite, not in the bundle: %v", req)
 	}
@@ -123,9 +124,9 @@ func TestPushCreatesABranchFromTheDefaultTip(t *testing.T) {
 	if r := runMain(PushMain, "--create", "jingles/issue-2819"); r.code != 0 {
 		t.Fatalf("%+v", r)
 	}
-	var req core.PushRequest
+	var req ghcore.PushRequest
 	json.Unmarshal(p.sent()[0].Body, &req)
-	if req != (core.PushRequest{Commit: head, Branch: "jingles/issue-2819", Create: true}) {
+	if req != (ghcore.PushRequest{Commit: head, Branch: "jingles/issue-2819", Create: true}) {
 		t.Errorf("request = %+v", req)
 	}
 	if got := gitT(t, wt, "rev-parse", defaultTip); got != m.head {
@@ -168,7 +169,7 @@ func TestPushRefusesBeforeCallingTheProxy(t *testing.T) {
 	if len(p.sent()) != 0 {
 		t.Errorf("sent %d requests", len(p.sent()))
 	}
-	if _, err := os.Stat(filepath.Join(runDir, core.BundleFile)); err == nil {
+	if _, err := os.Stat(filepath.Join(runDir, ghcore.BundleFile)); err == nil {
 		t.Error("wrote a bundle")
 	}
 }

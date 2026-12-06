@@ -28,6 +28,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/githubtest"
 	"github.com/jgchn/jingles/adapters/github/mirror"
@@ -376,11 +377,11 @@ func (w *world) step() {
 func (w *world) runs(n int) []string {
 	w.t.Helper()
 	// GitHub numbers PRs and issues from one sequence, so only one kind has runs.
-	rs, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindPR, repo, n), "", 100)
+	rs, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", ghcore.KindPR, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	issueRuns, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), "", 100)
+	issueRuns, err := w.st.SubjectRuns(w.ctx, ghclient.Key("github", ghcore.KindIssue, repo, n), "", 100)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -421,11 +422,11 @@ func (w *world) logs() string {
 // any refused call.
 func (w *world) audit(n int, agent string) []string {
 	w.t.Helper()
-	es, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindPR, repo, n), agent, "")
+	es, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", ghcore.KindPR, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	issueEs, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", core.KindIssue, repo, n), agent, "")
+	issueEs, err := w.st.SubjectAudit(w.ctx, ghclient.Key("github", ghcore.KindIssue, repo, n), agent, "")
 	if err != nil {
 		w.t.Fatal(err)
 	}

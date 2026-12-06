@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // Snapshot types: GitHub's PRs and issues, as the store keeps them.
@@ -69,7 +70,7 @@ func ParseRef(s string) (Ref, error) {
 
 // url is where a person looks at a PR or an issue.
 func url(kind core.SubjectKind, repo string, number int) string {
-	if kind == core.KindIssue {
+	if kind == ghcore.KindIssue {
 		return fmt.Sprintf("https://github.com/%s/issues/%d", repo, number)
 	}
 	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
@@ -170,15 +171,15 @@ type PR struct {
 	ClosedAt        time.Time // zero while open
 }
 
-func (p *PR) Kind() core.SubjectKind { return core.KindPR }
-func (p *PR) Key() core.SubjectKey   { return Key(p.Origin, core.KindPR, p.Repo, p.Number) }
+func (p *PR) Kind() core.SubjectKind { return ghcore.KindPR }
+func (p *PR) Key() core.SubjectKey   { return Key(p.Origin, ghcore.KindPR, p.Repo, p.Number) }
 func (p *PR) Ref() Ref               { return Ref{p.Repo, p.Number} }
 func (p *PR) Type() string           { return TypePR }
 func (p *PR) Version() string        { return p.HeadSHA }
 func (p *PR) Open() bool             { return p.State == "open" }
 func (p *PR) ClosedTime() time.Time  { return p.ClosedAt }
 func (p *PR) Label() string          { return subjectLabel(p.Repo, p.Number, p.Title) }
-func (p *PR) URL() string            { return url(core.KindPR, p.Repo, p.Number) }
+func (p *PR) URL() string            { return url(ghcore.KindPR, p.Repo, p.Number) }
 func (p *PR) Scope() string          { return p.Repo }
 func (p *PR) Author() string         { return p.AuthorLogin }
 
@@ -188,7 +189,7 @@ func (p *PR) ActivityAt() time.Time { return later(p.HumanActivityAt, p.LastRequ
 
 func (p *PR) CEL() map[string]any {
 	return map[string]any{
-		"kind":              string(core.KindPR),
+		"kind":              string(ghcore.KindPR),
 		"repo":              p.Repo,
 		"number":            int64(p.Number),
 		"node_id":           p.NodeID,
@@ -260,15 +261,15 @@ func (a Ask) cel() map[string]any {
 	}
 }
 
-func (i *Issue) Kind() core.SubjectKind { return core.KindIssue }
-func (i *Issue) Key() core.SubjectKey   { return Key(i.Origin, core.KindIssue, i.Repo, i.Number) }
+func (i *Issue) Kind() core.SubjectKind { return ghcore.KindIssue }
+func (i *Issue) Key() core.SubjectKey   { return Key(i.Origin, ghcore.KindIssue, i.Repo, i.Number) }
 func (i *Issue) Ref() Ref               { return Ref{i.Repo, i.Number} }
 func (i *Issue) Type() string           { return TypeIssue }
 func (i *Issue) Open() bool             { return i.State == "open" }
 func (i *Issue) ClosedTime() time.Time  { return i.ClosedAt }
 func (i *Issue) ActivityAt() time.Time  { return i.HumanActivityAt }
 func (i *Issue) Label() string          { return subjectLabel(i.Repo, i.Number, i.Title) }
-func (i *Issue) URL() string            { return url(core.KindIssue, i.Repo, i.Number) }
+func (i *Issue) URL() string            { return url(ghcore.KindIssue, i.Repo, i.Number) }
 func (i *Issue) Scope() string          { return i.Repo }
 func (i *Issue) Author() string         { return i.AuthorLogin }
 
@@ -281,7 +282,7 @@ func (i *Issue) CEL() map[string]any {
 		asks[agent] = a.cel()
 	}
 	return map[string]any{
-		"kind":         string(core.KindIssue),
+		"kind":         string(ghcore.KindIssue),
 		"repo":         i.Repo,
 		"number":       int64(i.Number),
 		"node_id":      i.NodeID,

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // A request that carries the run's own token anywhere but its Authorization
@@ -14,7 +15,9 @@ import (
 func TestRunTokenNeverPassesOn(t *testing.T) {
 	h := newHarness(t)
 	h.gh.on("POST "+issueComments, 201, map[string]any{"id": 1})
-	h.gh.graphql = func(core.GraphQLRequest) (*core.Response, error) { return nodeAnswer("IssueComment", repo, 42), nil }
+	h.gh.graphql = func(ghcore.GraphQLRequest) (*ghcore.Response, error) {
+		return nodeAnswer("IssueComment", repo, 42), nil
+	}
 	token, run := h.newRun("tester")
 	escaped := strings.Replace(token, "t", `t`, 1) // "token-..." with its t JSON-escaped
 	calls := []struct {
@@ -54,7 +57,7 @@ func TestRunTokenNeverPassesOn(t *testing.T) {
 func TestRefusalsQuoteNoAgentValues(t *testing.T) {
 	const secret = "s3cretvalue"
 	h := newHarness(t)
-	h.gh.graphql = func(core.GraphQLRequest) (*core.Response, error) {
+	h.gh.graphql = func(ghcore.GraphQLRequest) (*ghcore.Response, error) {
 		return jsonResp(200, map[string]any{"errors": []any{map[string]any{"message": "Could not resolve to a node with the global id of '" + secret + "'"}}}), nil
 	}
 	token, run := h.newRun("tester")
@@ -69,7 +72,7 @@ func TestRefusalsQuoteNoAgentValues(t *testing.T) {
 		{token, "POST", "/github/graphql", map[string]any{"query": `{ x }`, secret: 1}},
 		{token, "GET", "/github/repos/" + repo + "/pulls/42?a=1&a=" + secret, nil},
 		{token, "POST", "/github" + issueComments, "{" + secret},
-		{token, "POST", "/github" + core.PushPath, map[string]any{secret: 1}},
+		{token, "POST", "/github" + ghcore.PushPath, map[string]any{secret: 1}},
 		{token, "GET", "/github/repos/o/" + secret + "/pulls/1", nil},
 		{rtoken, "POST", "/github/repos/" + repo + "/pulls/42/reviews", map[string]any{"event": "APPROVE", "commit_id": secret}},
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/wire"
 	"github.com/jgchn/jingles/adapters/slack/slack"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
@@ -144,7 +145,7 @@ func (h *harness) newRun(agent string) (string, *core.Run) {
 	h.t.Helper()
 	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
 	r := &core.Run{
-		Agent: agent, Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: "o/r#1"},
+		Agent: agent, Subject: core.SubjectKey{Origin: "github", Kind: ghcore.KindPR, ID: "o/r#1"},
 		Version: "v1", Status: core.RunRunning, TokenHash: core.HashToken(token), CreatedAt: time.Now(),
 	}
 	if err := h.st.CreateRun(context.Background(), r); err != nil {

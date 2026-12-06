@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -22,34 +23,34 @@ func TestFindMarked(t *testing.T) {
 		wantKind          string
 		wantID            int64
 	}{
-		{"none", core.KindPR, nil, nil, nil, "", 0},
-		{"a review", core.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": body("ok", m), "state": "APPROVED", "commit_id": headSHA, "submitted_at": at(1), "html_url": "u9"}}, nil, nil, PostedReview, 9},
-		{"another call's review", core.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": body("ok", other), "submitted_at": at(1)}}, nil, nil, "", 0},
-		{"not mine", core.KindPR, []any{map[string]any{"id": 9, "user": usr("mallory"), "body": body("ok", m), "submitted_at": at(1)}}, nil, nil, "", 0},
-		{"not the last line", core.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": m.String() + "\nmore text after it", "submitted_at": at(1)}}, nil, nil, "", 0},
-		{"a trailing newline", core.KindPR, nil, []any{map[string]any{"id": 4, "user": usr(owner), "body": body("hi", m) + "\n", "created_at": at(1)}}, nil, PostedIssueComment, 4},
-		{"a thread reply", core.KindPR, nil, nil, []any{map[string]any{"id": 5, "user": usr(owner), "body": body("fixed", m), "created_at": at(1), "pull_request_review_id": 3}}, PostedReviewComment, 5},
+		{"none", ghcore.KindPR, nil, nil, nil, "", 0},
+		{"a review", ghcore.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": body("ok", m), "state": "APPROVED", "commit_id": headSHA, "submitted_at": at(1), "html_url": "u9"}}, nil, nil, PostedReview, 9},
+		{"another call's review", ghcore.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": body("ok", other), "submitted_at": at(1)}}, nil, nil, "", 0},
+		{"not mine", ghcore.KindPR, []any{map[string]any{"id": 9, "user": usr("mallory"), "body": body("ok", m), "submitted_at": at(1)}}, nil, nil, "", 0},
+		{"not the last line", ghcore.KindPR, []any{map[string]any{"id": 9, "user": usr(owner), "body": m.String() + "\nmore text after it", "submitted_at": at(1)}}, nil, nil, "", 0},
+		{"a trailing newline", ghcore.KindPR, nil, []any{map[string]any{"id": 4, "user": usr(owner), "body": body("hi", m) + "\n", "created_at": at(1)}}, nil, PostedIssueComment, 4},
+		{"a thread reply", ghcore.KindPR, nil, nil, []any{map[string]any{"id": 5, "user": usr(owner), "body": body("fixed", m), "created_at": at(1), "pull_request_review_id": 3}}, PostedReviewComment, 5},
 		{
-			"the review before its inline comments", core.KindPR,
+			"the review before its inline comments", ghcore.KindPR,
 			[]any{map[string]any{"id": 9, "user": usr(owner), "body": body("ok", m), "submitted_at": at(1)}}, nil,
 			[]any{map[string]any{"id": 5, "user": usr(owner), "body": body("nit", m), "created_at": at(1), "pull_request_review_id": 9}},
 			PostedReview, 9,
 		},
-		{"an issue comment", core.KindIssue, nil, []any{map[string]any{"id": 4, "user": usr(owner), "body": body("hi", m), "created_at": at(1)}}, nil, PostedIssueComment, 4},
+		{"an issue comment", ghcore.KindIssue, nil, []any{map[string]any{"id": 4, "user": usr(owner), "body": body("hi", m), "created_at": at(1)}}, nil, PostedIssueComment, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			num := "/7"
-			if tc.kind == core.KindIssue {
+			if tc.kind == ghcore.KindIssue {
 				num = "/8"
 			}
 			routes := map[string]any{base + "/issues" + num + "/comments": orEmpty(tc.comments)}
-			if tc.kind == core.KindPR {
+			if tc.kind == ghcore.KindPR {
 				routes[base+"/pulls"+num+"/reviews"] = orEmpty(tc.reviews)
 				routes[base+"/pulls"+num+"/comments"] = orEmpty(tc.inline)
 			}
 			c := newClient(t, newFake(t, routes))
 			key := prKey
-			if tc.kind == core.KindIssue {
+			if tc.kind == ghcore.KindIssue {
 				key.Number = 8
 			}
 			got, err := c.FindMarked(context.Background(), tc.kind, key, m)

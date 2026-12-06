@@ -9,7 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // tester is granted nothing to act on, so every call stops after classification
@@ -155,7 +155,7 @@ func TestClassification(t *testing.T) {
 		if create {
 			body["create"], body["branch"], want = true, "jingles/issue-42", "repo.branch.create"
 		}
-		h.do(token, http.MethodPost, "/github"+core.PushPath, body)
+		h.do(token, http.MethodPost, "/github"+ghcore.PushPath, body)
 		if got := h.last(run).Action; got != want {
 			t.Errorf("push (create %v) = %q, want %q", create, got, want)
 		}

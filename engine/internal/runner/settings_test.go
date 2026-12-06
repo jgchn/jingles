@@ -111,7 +111,7 @@ func TestReportedTools(t *testing.T) {
 }
 
 func TestDenyCoversRawToolsAndSensitivePaths(t *testing.T) {
-	perms := RenderPermissions(reviewer(t), testPaths, nil)
+	perms := RenderPermissions(reviewer(t), testPaths, []core.RunTool{{Name: "x-tool", Files: []string{"x.out", "../escape"}}})
 	for _, rule := range []string{
 		"Read(//proc/**)",
 		"Read(//etc/**)",
@@ -136,10 +136,16 @@ func TestDenyCoversRawToolsAndSensitivePaths(t *testing.T) {
 		"Edit(//data/runs/5/run-context.json)",
 		"Edit(//data/runs/5/transcript.jsonl)",
 		"Edit(//data/runs/5/result.json)",
-		"Edit(//data/runs/5/push.bundle)",
+		// So are the files a tool writes there.
+		"Edit(//data/runs/5/x.out)",
 	} {
 		if !slices.Contains(perms.Deny, rule) {
 			t.Errorf("deny lacks %s", rule)
+		}
+	}
+	for _, r := range perms.Deny {
+		if strings.Contains(r, "escape") {
+			t.Errorf("deny has %s; a tool's run file must be a base name", r)
 		}
 	}
 	for _, r := range perms.Allow {

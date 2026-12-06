@@ -30,7 +30,7 @@ func TestRunGetsItsConnectionsTools(t *testing.T) {
 	fakeInfo.Tools = []adapter.Tool{
 		{Name: "fake-read", Package: "./cmd/fake-read", Allow: []string{"Bash(fake-read get *)"}},
 		{Name: "fake-write", Package: "./cmd/fake-write", When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutWrite}}},
-		{Name: "fake-own", Package: "./cmd/fake-own", When: adapter.ToolWhen{Subject: true}},
+		{Name: "fake-own", Package: "./cmd/fake-own", RunFiles: []string{"own.out"}, When: adapter.ToolWhen{Subject: true}},
 	}
 	fakeInfo.SecretEnv = []string{"FAKE_PASSWORD"}
 	h := newHarness(t)
@@ -42,7 +42,7 @@ func TestRunGetsItsConnectionsTools(t *testing.T) {
 	spec := h.l.launched[0]
 	want := []core.ToolMount{{Conn: "fake", Tools: []core.RunTool{
 		{Name: "fake-read", Allow: []string{"Bash(fake-read get *)"}},
-		{Name: "fake-own", Allow: []string{"Bash(fake-own *)"}},
+		{Name: "fake-own", Allow: []string{"Bash(fake-own *)"}, Files: []string{"own.out"}},
 	}}}
 	if !reflect.DeepEqual(spec.Tools, want) || !slices.Equal(spec.SecretEnv, []string{"FAKE_PASSWORD"}) {
 		t.Errorf("tools %+v, secret env %v", spec.Tools, spec.SecretEnv)

@@ -20,7 +20,7 @@ func TestSettleOnlyTheCallsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	run := &core.Run{Agent: "bot", Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: "o/r#1"}, Status: core.RunRunning, TokenHash: "hash"}
+	run := &core.Run{Agent: "bot", Subject: core.SubjectKey{Origin: "src", Kind: "change", ID: "o/r#1"}, Status: core.RunRunning, TokenHash: "hash"}
 	if err := st.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
 	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
@@ -37,8 +38,8 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		}
 		return p
 	}
-	subject := ghclient.Key("", core.KindPR, repo, 10)
-	ctx, _ := json.Marshal(core.RunContext{Kind: core.KindPR, Subject: subject, Version: strings.Repeat("b", 40), Config: cfg.JSONValues("github")})
+	subject := ghclient.Key("", ghcore.KindPR, repo, 10)
+	ctx, _ := json.Marshal(core.RunContext{Kind: ghcore.KindPR, Subject: subject, Version: strings.Repeat("b", 40), Config: cfg.JSONValues("github")})
 	ctxFile := write("context.json", string(ctx))
 	token := write("token", "run-token")
 	show := "import importlib.util, json, os, sys\n" +

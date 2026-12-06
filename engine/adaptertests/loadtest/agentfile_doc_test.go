@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 )
 
@@ -32,7 +33,7 @@ func TestDesignDocReviewer(t *testing.T) {
 	if strings.Join(a.Tools, ",") != "Bash,Read,Grep,Glob,Write" {
 		t.Errorf("tools = %v", a.Tools)
 	}
-	if src := a.Source; src.Connection != "github" || src.Kind != core.KindPR || src.Every != time.Minute || src.IgnoreChecks != "review.ignore_checks" {
+	if src := a.Source; src.Connection != "github" || src.Kind != ghcore.KindPR || src.Every != time.Minute || src.IgnoreChecks != "review.ignore_checks" {
 		t.Errorf("source = %+v", src)
 	}
 	if strings.Join(a.Triggers.Names(), ",") != "new_code,requested,human" {

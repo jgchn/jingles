@@ -222,6 +222,11 @@ func (i Info) validateFacts(kinds map[core.SubjectKind]bool) error {
 				return fmt.Errorf("tool %s: allow rule %q must be Bash(%s ...)", t.Name, rule, t.Name)
 			}
 		}
+		for _, f := range t.RunFiles {
+			if f == "" || f == "." || f == ".." || path.Base(f) != f || strings.Contains(f, "\\") {
+				return fmt.Errorf("tool %s: run file %q must be a base name", t.Name, f)
+			}
+		}
 		for _, c := range t.When.Checkout {
 			if c != core.CheckoutNone && c != core.CheckoutRead && c != core.CheckoutWrite {
 				return fmt.Errorf("tool %s: unknown checkout %q", t.Name, c)

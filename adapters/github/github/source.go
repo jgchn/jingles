@@ -14,6 +14,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // Client is the GitHub reads a Source makes; *github.Client is one.
@@ -145,7 +146,7 @@ func (s *Source) repos(w adapter.Watch, agents []string) []string {
 func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]ghclient.Ref, error) {
 	var listing *ghclient.Listing
 	var err error
-	if w.Kind == core.KindPR {
+	if w.Kind == ghcore.KindPR {
 		listing, err = s.client.ListPRs(ctx, repo)
 	} else {
 		listing, err = s.client.ListIssues(ctx, repo)

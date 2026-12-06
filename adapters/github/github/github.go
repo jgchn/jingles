@@ -17,6 +17,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	ghclient "github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // Name is the adapter's name.
@@ -49,7 +50,7 @@ var Tools = []adapter.Tool{
 	{Name: "jingles-gh", Package: "./cmd/jingles-gh"},
 	{Name: "jingles-git", Package: "./cmd/jingles-git",
 		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead, core.CheckoutWrite}, Subject: true}},
-	{Name: "jingles-push", Package: "./cmd/jingles-push",
+	{Name: "jingles-push", Package: "./cmd/jingles-push", RunFiles: []string{ghcore.BundleFile},
 		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutWrite}, Subject: true}},
 }
 
@@ -79,7 +80,7 @@ func CheckAlertTo(to string, _ adapter.Definitions) error {
 var EndActions = map[string]adapter.EndAction{
 	// Jingles' own approvals of older heads still count toward branch
 	// protection, so an end that does not find the PR ready takes them back.
-	"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},
+	"github.dismiss_stale_approvals": {Kind: ghcore.KindPR, Grant: "pr.review.dismiss"},
 }
 
 // ci is the CI state of a PR's head.
@@ -103,7 +104,7 @@ var ask = adapter.Object(map[string]adapter.Type{
 })
 
 // PR is what ghclient.PR.CEL emits.
-var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
+var PR = adapter.KindSchema{Kind: ghcore.KindPR, Fields: map[string]adapter.Type{
 	"kind":              adapter.String,
 	"repo":              adapter.String,
 	"number":            adapter.Int,
@@ -128,7 +129,7 @@ var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
 }}
 
 // Issue is what ghclient.Issue.CEL emits.
-var Issue = adapter.KindSchema{Kind: core.KindIssue, Fields: map[string]adapter.Type{
+var Issue = adapter.KindSchema{Kind: ghcore.KindIssue, Fields: map[string]adapter.Type{
 	"kind":         adapter.String,
 	"repo":         adapter.String,
 	"number":       adapter.Int,

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -47,7 +48,7 @@ func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key Ref,
 		}
 		return nil
 	}
-	if kind == core.KindPR {
+	if kind == ghcore.KindPR {
 		reviews, err := c.MarkedReviews(ctx, key)
 		if err != nil {
 			return nil, err
@@ -63,7 +64,7 @@ func (c *Client) FindMarked(ctx context.Context, kind core.SubjectKind, key Ref,
 	if p := match(comments); p != nil {
 		return p, nil
 	}
-	if kind != core.KindPR {
+	if kind != ghcore.KindPR {
 		return nil, nil
 	}
 	inline, err := c.markedComments(ctx, key, "pulls", PostedReviewComment)

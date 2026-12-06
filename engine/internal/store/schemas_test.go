@@ -22,7 +22,7 @@ func testSchemas(key core.SubjectKey) (adapter.KindSchema, error) {
 // and a stand-in for the GitHub adapter of the subject key migration's rows.
 var testAdapters = []adapter.Info{adaptertest.Info(), adaptertest.FullInfo(nil), {
 	Name: "github", Capabilities: []adapter.Capability{adapter.CapSource},
-	Kinds: []adapter.KindSchema{{Kind: core.KindPR, Fields: ghFields}, {Kind: core.KindIssue, Fields: ghFields}},
+	Kinds: []adapter.KindSchema{{Kind: kindPR, Fields: ghFields}, {Kind: kindIssue, Fields: ghFields}},
 }}
 
 var ghFields = map[string]adapter.Type{"state": adapter.String, "author": adapter.String}

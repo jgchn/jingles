@@ -13,14 +13,9 @@ import (
 	"time"
 )
 
-// SubjectKind is what kind of thing a subject is on its origin: a PR or an issue
-// on GitHub. Each Source publishes its kinds (adapter.KindSchema).
+// SubjectKind is what kind of thing a subject is on its origin, as its adapter
+// names it. Each Source publishes its kinds (adapter.KindSchema).
 type SubjectKind string
-
-const (
-	KindPR    SubjectKind = "pr"
-	KindIssue SubjectKind = "issue"
-)
 
 // SubjectKey names what one run is about: its origin (the connection, or a
 // built-in source, it comes from), its kind there, and an id the origin gives it,

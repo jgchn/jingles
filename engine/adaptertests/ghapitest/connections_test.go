@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -72,7 +73,7 @@ func TestScopeTargetOnTheSubjectsConnection(t *testing.T) {
 	}
 	posts := 0
 	for _, c := range h.gh.calls {
-		if r, ok := c.(core.RESTRequest); ok && r.Method == "POST" {
+		if r, ok := c.(ghcore.RESTRequest); ok && r.Method == "POST" {
 			posts++
 		}
 	}

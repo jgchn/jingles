@@ -15,6 +15,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/jingles/jingles"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
@@ -78,7 +79,7 @@ func TestRunsThroughProxy(t *testing.T) {
 		},
 	})
 
-	pr := core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: "o/r#7"}
+	pr := core.SubjectKey{Origin: "github", Kind: ghcore.KindPR, ID: "o/r#7"}
 	for i, at := range []time.Time{t0.Add(-48 * time.Hour), t0.Add(-2 * time.Hour), t0.Add(-time.Hour)} {
 		r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code", Status: core.RunSucceeded,
 			EndState: "READY", AgentsConfigMap: "jingles-agents-secretish", TokenHash: fmt.Sprintf("hash%d", i),

@@ -24,7 +24,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/config` | `config.yaml`: the engine's settings, the agents' (free-form, `agent_settings`), connections, and grants, parsed and validated; each connection's actions and scopes are kept as written and checked by its adapter (`Info.Actions`), whose vocabulary grants are checked against. Secrets never live in it. |
 | `internal/agentfile` | Agent files: frontmatter parsed and validated, engine keys stripped before claude sees the file; a source's own options (the schedule's cron) are checked by its adapter (`Info.Options`); an agent set is one agents ConfigMap. |
 | `adapterkit/adapter` | The boundary between the core and an adapter: the four capability interfaces, the kind schema types, `Host` (what an adapter may ask of the controller), `As` (how the core asks a handle for a capability, which a remote handle reports), and `Info`, what an adapter reports of itself. `internal/adapter` holds the controller's side: the `Registry` of what each adapter reported and `Connections`, which reaches each connection's adapter over the wire. |
-| `adapterkit/rpc` | The wire between the controller and an adapter in its own process: HTTP+JSON under `/v1/`, `InterfaceVersion`, the error shape, and the wire snapshot the controller reads by its kind's schema. |
+| `adapterkit/rpc` | The wire between the controller and an adapter in its own process: HTTP+JSON under `/v1/`, `InterfaceVersion`, the error shape, the wire snapshot the controller reads by its kind's schema, and `DecodeJSON`, JSON as CEL sees it (whole numbers as int64). |
 | `adapterkit/serve` | The adapter's side of the wire: serves an adapter's `Info` and open connections, reads its mounted Secrets, and gives it a `Host` over the controller's host API; an adapter's main is `serve.Main(info)`. |
 | `adapterkit/remote` | The controller's side of the wire: a client whose open handle implements every capability interface and reports those the adapter has (`adapter.As` asks it), and the host API server. |
 | `adapterkit/conformance` | Tests only: the suite every adapter's tests run over the real wire (Info, snapshots against schemas, Poll, API decisions, Workspace and Upkeep). |
@@ -32,6 +32,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `adapterkit/policy` | The one CEL environment behind triggers, grant subjects, holds, ends, action predicates, and scopes; adapters add their own functions to it. |
 | `internal/host` | The controller's side of `adapter.Host`: the store reads only the `jingles` connection is answered on (bounded windows, rows cut to what a summary shows). |
 | `internal/engine` | The watch and run loop: snapshots, triggers, first sight, holds, gates, the queue under the shared policy (one active run per subject, the global cap, pause, timeout, rounds, dormancy, retries), ends (`next:`, `ping:`), pings, and the stale-approval hook. |
+| `adapters/github/ghcore` | What the GitHub adapter's packages share: the `pr` and `issue` kinds, the push request and its bundle file, the tokens, and the `GitHub` transport interface (below). |
 | `adapters/github/client` | The GitHub client: the transport (tokens, conditional GETs, rate-limit waits), pagination, the per-repo change listing, and the `pr` and `issue` snapshots, CI state included. |
 | `adapters/github/markers` | The Jingles marker on every body an agent posts, and `marked()`, which it adds to the CEL environment. |
 | `internal/proxy` | api-proxy's front half: finds the run for a token, routes `/<connection>/...` to that connection's adapter API with the agent's grant there, counts calls, and audits every call; at startup hands unknown outcomes to each adapter to settle. Also the state API for script agents. |
@@ -66,12 +67,13 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 
 ## Interfaces between packages
 
-All in `adapterkit/core`:
+All in `adapterkit/core`, which names no adapter, kind, or API:
 
-- `GitHub`: the transport every GitHub caller goes through (`REST`, `GraphQL`), with the token picked per request (`Token`: write, read, public). Implemented by `adapters/github/client`, faked in tests.
 - `Launcher`: starts and stops run pods from a `LaunchSpec` and reports their `JobPhase`. Implemented by `internal/k8s`.
 - `AlertSink`: delivers an `Alert`. Quiet hours and once-per-head are the engine's rules, not the sink's. Implemented by `internal/alert`.
 - `Clock`: the time. `SystemClock` in production, `FakeClock` in tests.
+
+The GitHub adapter's own interface lives in `adapters/github/ghcore`: `GitHub`, the transport every GitHub caller goes through (`REST`, `GraphQL`), with the token picked per request (`Token`: write, read, public). Implemented by `adapters/github/client`, faked in tests.
 
 ## The agent's contract
 

@@ -124,8 +124,8 @@ func TestProduced(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range []*core.AuditEntry{
-		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/github" + core.PushPath, Outcome: core.AuditOK, ResponseID: "pushed", Version: "pushed"},
-		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/github" + core.PushPath, Outcome: core.AuditRefused, ResponseID: "refused", Version: "refused"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/src/push", Outcome: core.AuditOK, ResponseID: "pushed", Version: "pushed"},
+		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/src/push", Outcome: core.AuditRefused, ResponseID: "refused", Version: "refused"},
 		{RunID: run.ID, At: t0, Agent: run.Agent, Subject: pr, Path: "/github/repos/x", Outcome: core.AuditOK, ResponseID: "other"},
 	} {
 		if err := s.AppendAudit(ctx, e); err != nil {

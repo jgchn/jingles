@@ -38,6 +38,8 @@ func ToolsDir(cacheDir string) string { return filepath.Join(cacheDir, "tools") 
 type RunTool struct {
 	Name  string   `json:"name"`
 	Allow []string `json:"allow"`
+	// Files are run dir files the tool writes, which the agent may not edit.
+	Files []string `json:"files,omitempty"`
 }
 
 // ToolMount is connection Conn's tools a run gets, from its tools built at Key.

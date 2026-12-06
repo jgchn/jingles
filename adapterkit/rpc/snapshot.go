@@ -99,9 +99,9 @@ func encodeValue(v any) any {
 // DecodeSnapshot reads w with its kind's schema, so CEL sees the Go types an
 // adapter's own snapshot gives it: time.Time, time.Duration, int64, []any, and
 // map[string]any (objects and maps), with dyn and fields outside the schema as
-// core.DecodeJSON reads them. A value of the wrong type is an error.
+// DecodeJSON reads them. A value of the wrong type is an error.
 func DecodeSnapshot(w Wire, schema adapter.KindSchema) (*Snapshot, error) {
-	raw, err := core.DecodeJSON(w.CEL)
+	raw, err := DecodeJSON(w.CEL)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s: reading its CEL: %w", w.Key, err)
 	}

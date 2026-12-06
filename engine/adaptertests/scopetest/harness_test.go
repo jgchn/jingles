@@ -18,6 +18,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
 	"github.com/jgchn/jingles/engine/adaptertests/shipped"
@@ -72,18 +73,18 @@ func shippedConfig(t *testing.T, edit ...func(string) string) *config.Config {
 	return cfg
 }
 
-func jsonResp(status int, v any) *core.Response {
+func jsonResp(status int, v any) *ghcore.Response {
 	b, _ := json.Marshal(v)
-	return &core.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}
+	return &ghcore.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}
 }
 
 // fakeGitHub answers REST calls by "METHOD /path" (the query is ignored) and
 // GraphQL calls by the first registered substring of the query.
 type fakeGitHub struct {
 	mu      sync.Mutex
-	rest    map[string]*core.Response
+	rest    map[string]*ghcore.Response
 	graphql [][2]any // substring, response
-	nodes   map[string]*core.Response
+	nodes   map[string]*ghcore.Response
 	calls   []any
 }
 
@@ -93,7 +94,7 @@ func (f *fakeGitHub) onGraphQL(substr string, data any) {
 	f.graphql = append(f.graphql, [2]any{substr, jsonResp(200, map[string]any{"data": data})})
 }
 
-func (f *fakeGitHub) REST(_ context.Context, req core.RESTRequest) (*core.Response, error) {
+func (f *fakeGitHub) REST(_ context.Context, req ghcore.RESTRequest) (*ghcore.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
@@ -104,7 +105,7 @@ func (f *fakeGitHub) REST(_ context.Context, req core.RESTRequest) (*core.Respon
 	return jsonResp(404, map[string]any{"message": "Not Found"}), nil
 }
 
-func (f *fakeGitHub) GraphQL(_ context.Context, req core.GraphQLRequest) (*core.Response, error) {
+func (f *fakeGitHub) GraphQL(_ context.Context, req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
@@ -114,7 +115,7 @@ func (f *fakeGitHub) GraphQL(_ context.Context, req core.GraphQLRequest) (*core.
 	}
 	for _, g := range f.graphql {
 		if strings.Contains(req.Query, g[0].(string)) {
-			return g[1].(*core.Response), nil
+			return g[1].(*ghcore.Response), nil
 		}
 	}
 	return jsonResp(200, map[string]any{"errors": []any{map[string]any{"message": "no fake for " + req.Query}}}), nil
@@ -127,12 +128,12 @@ func (f *fakeGitHub) writes() int {
 	n := 0
 	for _, c := range f.calls {
 		switch c := c.(type) {
-		case core.RESTRequest:
-			if c.Token == core.TokenWrite {
+		case ghcore.RESTRequest:
+			if c.Token == ghcore.TokenWrite {
 				n++
 			}
-		case core.GraphQLRequest:
-			if c.Token == core.TokenWrite {
+		case ghcore.GraphQLRequest:
+			if c.Token == ghcore.TokenWrite {
 				n++
 			}
 		}
@@ -168,16 +169,16 @@ func (f *fakeSnapshots) CI(context.Context, core.SubjectKey, []string) (ghclient
 
 type fakeReviews struct{ got []ghapi.Delivery }
 
-func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*core.Response, error) {
+func (f *fakeReviews) Deliver(_ context.Context, d ghapi.Delivery) (*ghcore.Response, error) {
 	f.got = append(f.got, d)
 	return jsonResp(200, map[string]any{"id": 900, "html_url": "https://github.com/" + repo + "/pull/42#review-900"}), nil
 }
 
-type fakePusher struct{ got []core.PushRequest }
+type fakePusher struct{ got []ghcore.PushRequest }
 
-func (f *fakePusher) Push(_ context.Context, _ *core.Run, req core.PushRequest) (*core.PushResult, error) {
+func (f *fakePusher) Push(_ context.Context, _ *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error) {
 	f.got = append(f.got, req)
-	return &core.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
+	return &ghcore.PushResult{Pushed: req.Commit, Branch: req.Branch}, nil
 }
 
 type harness struct {
@@ -205,7 +206,7 @@ func newHarness(t *testing.T, edit ...func(string) string) *harness {
 	}
 	h := &harness{
 		t: t, cfg: shippedConfig(t, edit...), st: st,
-		gh:      &fakeGitHub{rest: map[string]*core.Response{}, nodes: map[string]*core.Response{}},
+		gh:      &fakeGitHub{rest: map[string]*ghcore.Response{}, nodes: map[string]*ghcore.Response{}},
 		snaps:   &fakeSnapshots{ci: ghclient.CI{State: ghclient.CISuccess}},
 		reviews: &fakeReviews{}, pusher: &fakePusher{},
 	}
@@ -305,7 +306,7 @@ func (h *harness) do(token, method, path string, body any) result {
 		rd = bytes.NewReader(nil)
 	}
 	url := "/github" + path
-	if path == "/github/graphql" || path == "/github"+core.PushPath {
+	if path == "/github/graphql" || path == "/github"+ghcore.PushPath {
 		url = path
 	}
 	req := httptest.NewRequest(method, url, rd)

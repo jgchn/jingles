@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 	"github.com/jgchn/jingles/engine/internal/host"
 )
@@ -33,7 +33,7 @@ func TestScopeOwn(t *testing.T) {
 			h := newHarness(t)
 			h.snaps.snap.(*ghclient.PR).RequestedEver = true
 			var scopeVars, forwarded []map[string]any
-			h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
+			h.gh.graphql = func(req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 				switch {
 				case req.Query == ghapi.NodeQuery:
 					return nodeAnswer("PullRequestReviewThread", repo, 42), nil
@@ -102,7 +102,7 @@ func TestScopeWhenGreen(t *testing.T) {
 				snap.HeadSHA = tt.snapHead
 			}
 			reads := 0
-			h.gh.graphql = func(req core.GraphQLRequest) (*core.Response, error) {
+			h.gh.graphql = func(req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 				if req.Variables["id"] != "PR_42" {
 					return nil, fmt.Errorf("unexpected query %s", req.Query)
 				}

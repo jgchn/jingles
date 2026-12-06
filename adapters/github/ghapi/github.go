@@ -6,7 +6,8 @@ import (
 	"net/url"
 	"regexp"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // maxPages bounds every paginated read the proxy makes for itself.
@@ -20,14 +21,14 @@ func (p *API) getJSON(ctx context.Context, path string) (any, error) {
 
 // getPage is getJSON that also returns the Link header's next page, as a path.
 func (p *API) getPage(ctx context.Context, path string) (any, string, error) {
-	resp, err := p.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: "GET", Path: path})
+	resp, err := p.d.GitHub.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenRead, Method: "GET", Path: path})
 	if err != nil {
 		return nil, "", err
 	}
 	if resp.Status/100 != 2 {
 		return nil, "", fmt.Errorf("GET %s: HTTP %d", path, resp.Status)
 	}
-	v, err := core.DecodeJSON(resp.Body)
+	v, err := rpc.DecodeJSON(resp.Body)
 	if err != nil {
 		return nil, "", fmt.Errorf("GET %s: %v", path, err)
 	}
@@ -73,15 +74,15 @@ func nextPage(link string) (string, error) {
 }
 
 // graphQLData runs a query and returns its data, treating GraphQL errors as errors.
-func (p *API) graphQLData(ctx context.Context, token core.Token, query string, vars map[string]any) (map[string]any, error) {
-	resp, err := p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: token, Query: query, Variables: vars})
+func (p *API) graphQLData(ctx context.Context, token ghcore.Token, query string, vars map[string]any) (map[string]any, error) {
+	resp, err := p.d.GitHub.GraphQL(ctx, ghcore.GraphQLRequest{Token: token, Query: query, Variables: vars})
 	if err != nil {
 		return nil, err
 	}
 	if resp.Status/100 != 2 {
 		return nil, fmt.Errorf("GraphQL: HTTP %d", resp.Status)
 	}
-	v, err := core.DecodeJSON(resp.Body)
+	v, err := rpc.DecodeJSON(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("GraphQL: %v", err)
 	}
