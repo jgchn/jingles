@@ -19,6 +19,7 @@ on:
       - runtime/**
       - adapterkit/**
       - adapters/**
+      - deploy/**
       - .dockerignore
       - scripts/kind-e2e.sh
       - .github/workflows/e2e.yml
@@ -46,7 +47,7 @@ jobs:
             adapterkit/go.sum
             adapters/*/go.sum
             engine/go.sum
-            engine/deploy/configure/go.sum
+            deploy/configure/go.sum
       # kind and kubectl only; the script makes its own cluster.
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:

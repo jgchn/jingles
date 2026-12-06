@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 )
 
 // fakeSandbox is the sandbox API: it records requests and answers with respond.
@@ -105,7 +106,7 @@ func TestSandboxRunErrors(t *testing.T) {
 	if r := runMain(SandboxMain, "ls"); r.code != SandboxErrorExit || !strings.Contains(r.stderr, "sandbox API returned 400: cwd escapes") {
 		t.Errorf("400: %+v", r)
 	}
-	if r := runMain(SandboxMain); r.code != ExitUsage {
+	if r := runMain(SandboxMain); r.code != podkit.ExitUsage {
 		t.Errorf("no command: %+v", r)
 	}
 	t.Chdir(t.TempDir())

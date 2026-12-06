@@ -30,15 +30,18 @@ fmt: venv
 	$(VENV)/bin/ruff format .
 
 # Every Go module: adapterkit/, what the engine and adapters share; each adapter in
-# adapters/; the engine in engine/, with its tests that run adapters (engine/adaptertests)
-# and the renderer, which checks config.yaml with every adapter (engine/deploy/configure);
-# and the adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
-# (GOWORK=off), as its image builds it; the root go.work is for editors.
+# adapters/, with its tests behind the engine (adapters/<name>/enginetest, on
+# engine/harness); the engine in engine/; the tests that run the engine with every
+# adapter (integration/); the renderer, which checks config.yaml with every adapter
+# (deploy/configure); and the adapter runtime's supervisor in runtime/. Each is checked
+# against its own go.mod (GOWORK=off), as its image builds it; the root go.work is for
+# editors.
 GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
-	engine engine/adaptertests engine/deploy/configure runtime
+	adapters/github/enginetest adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
+	engine integration deploy/configure runtime
 
 # go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an
-# adapter imports only adapterkit, and the engine's binaries link no adapter.
+# adapter imports only adapterkit, and nothing under engine/ imports or requires one.
 go-test: go-deps-check
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go test ./...); done
 
@@ -50,7 +53,8 @@ go-deps-check:
 
 # One adapter's module, as CI checks it on a change under adapters/<name>: gofmt, vet,
 # and its tests, which are its unit tests and its conformance suite (adapterkit/conformance)
-# against its mock connection; then the module boundaries. make adapter-test ADAPTER=github
+# against its mock connection, then its engine tests (adapters/<name>/enginetest) if it
+# has them; then the module boundaries. make adapter-test ADAPTER=github
 ADAPTERS := $(notdir $(patsubst %/,%,$(wildcard adapters/*/)))
 
 adapter-test:
@@ -58,17 +62,19 @@ adapter-test:
 		echo "usage: make adapter-test ADAPTER=<name>, one of: $(ADAPTERS)"; exit 2; fi
 	@out="$$(gofmt -l adapters/$(ADAPTER))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	cd adapters/$(ADAPTER) && GOWORK=off go vet ./... && GOWORK=off go test ./...
+	@if [ -f adapters/$(ADAPTER)/enginetest/go.mod ]; then \
+		cd adapters/$(ADAPTER)/enginetest && GOWORK=off go vet ./... && GOWORK=off go test ./...; fi
 	scripts/go-deps-check.sh
 
 go-fmt-check:
 	@out="$$(gofmt -l $(GO_MODULES))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
-# Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
-# applies nothing). engine/deploy/README.md says what to apply when. The renderer is its
-# own module, which links every adapter to check config.yaml, so the engine links none.
+# Render deploy/jingles.env into deploy/generated/ (client-side only; applies
+# nothing). deploy/README.md says what to apply when. The renderer is its own module;
+# it builds every adapter in adapters/ and checks config.yaml with each over the RPC.
 engine-deploy-config:
-	cd engine/deploy/configure && GOWORK=off go build -o ../../configure .
-	cd engine && ./configure
+	cd deploy/configure && GOWORK=off go build -o configure .
+	./deploy/configure/configure
 
 # Build the Go engine's image for this machine, and check it as the cluster runs pods.
 # DOCKER=podman to use podman. CI builds and checks it for linux/amd64 (image.yml).

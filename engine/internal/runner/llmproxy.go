@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // jingles-llm-proxy is the agent pod's LiteLLM sidecar. It keeps the LiteLLM key
@@ -135,9 +137,9 @@ func LLMProxyCheck(stderr io.Writer) int {
 // LLMProxyMain is jingles-llm-proxy. It exits 0 on SIGTERM (ctx canceled): as
 // PID 1 in its container it would otherwise wait out the grace period and be killed.
 func LLMProxyMain(ctx context.Context, stderr io.Writer) int {
-	key, upstream := os.Getenv(EnvLiteLLMKey), os.Getenv(EnvLLMUpstream)
+	key, upstream := os.Getenv(core.EnvLiteLLMKey), os.Getenv(core.EnvLLMUpstream)
 	if key == "" || upstream == "" {
-		fmt.Fprintf(stderr, "jingles-llm-proxy: %s and %s are required\n", EnvLiteLLMKey, EnvLLMUpstream)
+		fmt.Fprintf(stderr, "jingles-llm-proxy: %s and %s are required\n", core.EnvLiteLLMKey, core.EnvLLMUpstream)
 		return 1
 	}
 	srv := &http.Server{Addr: LLMProxyAddr, Handler: NewLLMProxy(upstream, key), ReadHeaderTimeout: 30 * time.Second}

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
 )
 
@@ -118,7 +119,7 @@ func readObject(r *http.Request) (map[string]any, error) {
 	if len(b) == 0 {
 		return map[string]any{}, nil
 	}
-	v, err := core.DecodeJSON(b)
+	v, err := rpc.DecodeJSON(b)
 	if err != nil {
 		return nil, errors.New("body is not JSON")
 	}

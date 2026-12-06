@@ -26,8 +26,8 @@ var (
 const cfgYAML = `
 owner: jgchn
 connections:
-  fake: { adapter: fake, repos: [fake/all] }
-  fake-b: { adapter: fake, repos: [fake/all] }
+  fake: { adapter: fake, scope: [fake/all] }
+  fake-b: { adapter: fake, scope: [fake/all] }
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
 agents:
@@ -85,9 +85,18 @@ func newEnv(t *testing.T) *env {
 		AgentSets: func(string) (*agentfile.Set, error) { return set, nil },
 		Alerts:    func(_ context.Context, a core.Alert) error { e.alerts = append(e.alerts, a); return nil },
 		Ledgers:   e.calls.Ledger, DataDir: data,
+		Reads: func(conn string) []string {
+			if conn == storeReader {
+				return []string{adapter.HostReadStore}
+			}
+			return nil
+		},
 	})
 	return e
 }
+
+// storeReader is the connection whose adapter reads the store.
+const storeReader = "reader"
 
 func (e *env) run(t *testing.T, agent string, key core.SubjectKey) *core.Run {
 	t.Helper()
@@ -164,8 +173,8 @@ func TestHostAnswersOnlyAboutItsConnection(t *testing.T) {
 	if _, err := hb.GetSubject(ctx, onFake.Subject); !errors.Is(err, adapter.ErrNotFound) {
 		t.Errorf("another connection's subject: %v", err)
 	}
-	if _, err := e.hosts.For(Jingles).GetSubject(ctx, onFake.Subject); err != nil {
-		t.Errorf("jingles reads any subject: %v", err)
+	if _, err := e.hosts.For(storeReader).GetSubject(ctx, onFake.Subject); err != nil {
+		t.Errorf("the store reader reads any subject: %v", err)
 	}
 
 	if _, err := h.PutRecord(ctx, adapter.Record{Collection: "c", ID: "1", Value: json.RawMessage(`{"a":1}`)}); err != nil {
@@ -184,9 +193,9 @@ func TestHostAnswersOnlyAboutItsConnection(t *testing.T) {
 	if _, err := h.RunsQueued(ctx, t0.Add(-time.Hour), t0.Add(time.Hour), "", 0, 10); err == nil {
 		t.Error("fake read the store")
 	}
-	runs, err := e.hosts.For(Jingles).RunsQueued(ctx, t0.Add(-time.Hour), t0.Add(time.Hour), "", 0, 10)
+	runs, err := e.hosts.For(storeReader).RunsQueued(ctx, t0.Add(-time.Hour), t0.Add(time.Hour), "", 0, 10)
 	if err != nil || len(runs) != 3 || runs[0].TokenHash != "" {
-		t.Errorf("jingles' runs = %+v, %v", runs, err)
+		t.Errorf("the store reader's runs = %+v, %v", runs, err)
 	}
 }
 
@@ -217,7 +226,7 @@ func TestJudgeVerifyAndAlert(t *testing.T) {
 		t.Error("verified over another connection's directory")
 	}
 
-	if err := h.Alert(ctx, "github", "down"); err != nil || len(e.alerts) != 1 || e.alerts[0] != (core.Alert{Kind: "github", Text: "down"}) {
+	if err := h.Alert(ctx, "outage", "down"); err != nil || len(e.alerts) != 1 || e.alerts[0] != (core.Alert{Kind: "outage", Text: "down"}) {
 		t.Errorf("alert = %+v, %v", e.alerts, err)
 	}
 	if _, err := h.Ledger("call-1"); !errors.Is(err, adapter.ErrNotFound) {

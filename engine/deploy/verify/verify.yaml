@@ -1,14 +1,14 @@
 # Isolation checks. Run by hand, after the main overlay:
-#   kubectl apply -k engine/deploy/generated/verify
+#   kubectl apply -k deploy/generated/verify
 #   kubectl wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
 #   kubectl logs job/jingles-verify-sandbox; kubectl logs job/jingles-verify-agent
-#   kubectl delete -k engine/deploy/generated/verify    # before running again
+#   kubectl delete -k deploy/generated/verify    # before running again
 #
 # jingles-verify-sandbox: a pod labeled like a sandbox Job, with its pod spec's shape. It
 # must have no secrets and no network at all.
 # jingles-verify-agent: the control, labeled like a run pod. It must reach DNS, the
 # LiteLLM proxy, and the controller (so the sandbox result is not just a broken network),
-# but not GitHub, arbitrary hosts, or the Kubernetes API.
+# but not outside systems, arbitrary hosts, or the Kubernetes API.
 # The Jobs carry no app.kubernetes.io/name label, so the controller never mistakes them
 # for its own; only the agent pod has it, as run pods do, for the controller's ingress.
 apiVersion: v1
@@ -47,19 +47,22 @@ data:
 
     kube = os.environ.get("KUBERNETES_SERVICE_HOST", "172.30.0.1")
     internal = os.environ.get("JINGLES_CONTROLLER_INTERNAL_SERVICE_HOST")
-    github = [("github", "140.82.112.3", 443), ("api.github.com range", "140.82.112.6", 443)]
+    # An outside system's name; any public name does: agents reach none but through api-proxy.
+    probe = "example.com"
+
+    def secret_env(name):
+        """A name that holds a credential, as the run pod's env strip counts them, or a webhook.
+        The python image's GPG_KEY is a public key's id."""
+        return name != "GPG_KEY" and (name.endswith(("_TOKEN", "_SECRET", "_KEY")) or "WEBHOOK" in name)
 
     if ROLE == "sandbox":
-        secret_env = {"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "GITHUB_PUBLIC_TOKEN", "GITHUB_ALERTS_TOKEN",
-                      "GH_TOKEN", "LITELLM_KEY", "ANTHROPIC_AUTH_TOKEN", "SLACK_WEBHOOK_URL",
-                      "JINGLES_RUN_TOKEN"}
-        leaked = [k for k in os.environ if k in secret_env or k.startswith("SLACK_")]
+        leaked = [k for k in os.environ if secret_env(k)]
         check("no secret env vars", not leaked, ",".join(leaked))
         sa = "/var/run/secrets/kubernetes.io/serviceaccount"
         check("no service account token", not os.path.exists(sa), sa)
         # Secret volumes show up as files named after their keys; look in every mount.
         # (The runtime's own /run/secrets, e.g. CRI-O subscription mounts, is not ours.)
-        keys = secret_env | {"token", "ca.crt"}
+        keys = {"token", "ca.crt"}
         with open("/proc/self/mounts") as f:
             mounts = [line.split()[1] for line in f]
         found = []
@@ -69,21 +72,21 @@ data:
             for root, dirs, files in os.walk(m):
                 if root.count("/") - m.count("/") > 3:
                     dirs.clear()
-                found += [os.path.join(root, n) for n in files if n in keys]
+                found += [os.path.join(root, n) for n in files if n in keys or secret_env(n)]
         check("no secret files mounted", not found, ",".join(found))
-        r = resolve("api.github.com")
-        check("DNS blocked", isinstance(r, Exception), f"api.github.com -> {r}")
-        targets = github + [("internet", "1.1.1.1", 443), ("public DNS", "8.8.8.8", 53), ("kube API", kube, 443)]
+        r = resolve(probe)
+        check("DNS blocked", isinstance(r, Exception), f"{probe} -> {r}")
+        targets = [("internet", "1.1.1.1", 443), ("public DNS", "8.8.8.8", 53), ("kube API", kube, 443)]
         if internal:
             targets += [("sandbox API", internal, 8081), ("api-proxy", internal, 8082)]
         for name, host, port in targets:
             state = connect(host, port)
             check(f"{name} unreachable", state != "open", f"{host}:{port} {state}")
     elif ROLE == "agent":
-        r = resolve("api.github.com")
-        check("DNS works", not isinstance(r, Exception), f"api.github.com -> {r}")
-        # Agents reach GitHub only through api-proxy.
-        targets = github + ([(f"GitHub at {r}", r, 443)] if isinstance(r, str) else [])
+        r = resolve(probe)
+        check("DNS works", not isinstance(r, Exception), f"{probe} -> {r}")
+        # Agents reach outside systems only through api-proxy.
+        targets = [(f"{probe} at {r}", r, 443)] if isinstance(r, str) else []
         targets += [("internet", "1.1.1.1", 443), ("kube API", kube, 443)]
         for name, host, port in targets:
             state = connect(host, port)

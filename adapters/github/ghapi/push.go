@@ -9,6 +9,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -31,7 +32,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		p.refuse(ctx, w, c, deny("a push goes to the run's own connection, %s", c.run.Subject.Origin))
 		return
 	}
-	var pr core.PushRequest
+	var pr ghcore.PushRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&pr); err != nil {
@@ -48,7 +49,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	req := &Request{
-		Action: action, Method: http.MethodPost, Path: core.PushPath,
+		Action: action, Method: http.MethodPost, Path: ghcore.PushPath,
 		Repo: ghclient.RefOf(c.run.Subject).Repo, Number: ghclient.RefOf(c.run.Subject).Number,
 		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
 	}

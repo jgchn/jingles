@@ -85,14 +85,19 @@ func (s *server) check(_ *http.Request, req *rpc.CheckRequest) (rpc.CheckRespons
 	out := rpc.CheckResponse{Settings: req.Settings}
 	var errs []error
 	if f := s.c.Info.Settings; f != nil {
-		set, err := f(req.Settings)
+		set, err := f(req.Settings, req.Scope)
 		errs = append(errs, parts(err)...)
 		out.Settings = set
+	} else if len(req.Scope) > 0 {
+		errs = append(errs, fmt.Errorf("scope: a %s connection takes none", s.c.Info.Name))
 	}
 	if f := s.c.Info.Actions; f != nil {
 		v, err := f(req.Definitions())
 		errs = append(errs, parts(err)...)
 		out.Vocabulary = &v
+	}
+	if req.AlertTo != "" {
+		errs = append(errs, s.c.Info.CheckAlertTo(req.AlertTo, req.Definitions()))
 	}
 	return out, errors.Join(errs...)
 }

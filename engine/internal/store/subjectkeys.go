@@ -11,6 +11,11 @@ package store
 // state on a subject retention already forgot) takes its own snapshot's kind, else
 // pr. Snapshots become {"type": "github.<kind>", "value": ...}, with the
 // connection in Origin, and their open state and close time become columns.
+//
+// It is frozen: a one-time migration of what deploys stored before adapters,
+// which is why it alone in the engine names GitHub's origin, kinds, and push
+// path. Migrations are append-only, so it never changes; nothing else may
+// depend on what it names.
 
 func init() {
 	migrations = append(migrations,

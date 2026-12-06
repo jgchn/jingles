@@ -9,10 +9,15 @@ package github
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"slices"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	ghclient "github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // Name is the adapter's name.
@@ -28,15 +33,55 @@ func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.I
 		Open:         open,
 		EndActions:   EndActions,
 		Settings:     CheckSettings,
+		Options:      Options,
 		Actions:      ghconf.Check,
+		AlertTo:      CheckAlertTo,
+		Reactions:    slices.Clone(ghclient.ReactionContents),
+		Pod:          Pod,
+		ScopeLabel:   "Repos",
+		Tools:        Tools,
 	}
+}
+
+// Tools are the run-pod tools (package runpod), each allowed with any
+// arguments: the API ones on every run with a grant on the connection, and the
+// git ones only where the connection holds the run's checkout.
+var Tools = []adapter.Tool{
+	{Name: "jingles-gh-get", Package: "./cmd/jingles-gh-get"},
+	{Name: "jingles-gh", Package: "./cmd/jingles-gh"},
+	{Name: "jingles-git", Package: "./cmd/jingles-git",
+		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead, core.CheckoutWrite}, Subject: true}},
+	{Name: "jingles-push", Package: "./cmd/jingles-push", RunFiles: []string{ghcore.BundleFile},
+		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutWrite}, Subject: true}},
+}
+
+// Pod is what the adapter's pods get: room for a cold build of the adapter,
+// and the runs' dirs, where push reads the bundle a run leaves. The connection
+// named github takes the optional public token from the environment (wire).
+var Pod = adapter.Pod{
+	Memory:   adapter.Resource{Request: "512Mi", Limit: "1Gi"},
+	CPU:      adapter.Resource{Request: "500m", Limit: "2"},
+	ReadRuns: true,
+	Env: []adapter.PodEnv{{Name: "GITHUB_PUBLIC_TOKEN", Secret: "jingles-github-public", Key: "GITHUB_PUBLIC_TOKEN",
+		Optional: true, Connection: Name}},
+}
+
+var issueRefRE = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
+
+// CheckAlertTo is Info.AlertTo: alerts go to an issue, owner/repo#number, as
+// a comment (Notify).
+func CheckAlertTo(to string, _ adapter.Definitions) error {
+	if !issueRefRE.MatchString(to) {
+		return fmt.Errorf("want an issue, owner/repo#number, got %q", to)
+	}
+	return nil
 }
 
 // EndActions are the adapter's end actions.
 var EndActions = map[string]adapter.EndAction{
 	// Jingles' own approvals of older heads still count toward branch
 	// protection, so an end that does not find the PR ready takes them back.
-	"github.dismiss_stale_approvals": {Kind: core.KindPR, Grant: "pr.review.dismiss"},
+	"github.dismiss_stale_approvals": {Kind: ghcore.KindPR, Grant: "pr.review.dismiss"},
 }
 
 // ci is the CI state of a PR's head.
@@ -60,7 +105,7 @@ var ask = adapter.Object(map[string]adapter.Type{
 })
 
 // PR is what ghclient.PR.CEL emits.
-var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
+var PR = adapter.KindSchema{Kind: ghcore.KindPR, Fields: map[string]adapter.Type{
 	"kind":              adapter.String,
 	"repo":              adapter.String,
 	"number":            adapter.Int,
@@ -85,7 +130,7 @@ var PR = adapter.KindSchema{Kind: core.KindPR, Fields: map[string]adapter.Type{
 }}
 
 // Issue is what ghclient.Issue.CEL emits.
-var Issue = adapter.KindSchema{Kind: core.KindIssue, Fields: map[string]adapter.Type{
+var Issue = adapter.KindSchema{Kind: ghcore.KindIssue, Fields: map[string]adapter.Type{
 	"kind":         adapter.String,
 	"repo":         adapter.String,
 	"number":       adapter.Int,

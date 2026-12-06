@@ -19,6 +19,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 )
 
@@ -121,7 +122,7 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	s.worktree = filepath.Join(root, "worktree")
 	git(t, root, "clone", "-q", mirrors.Dir(repo), s.worktree)
 	start := s.head
-	if kind == core.KindIssue {
+	if kind == ghcore.KindIssue {
 		git(t, s.worktree, "checkout", "-q", "main")
 		start = main
 	} else {
@@ -138,7 +139,7 @@ func newSetup(t *testing.T, kind core.SubjectKind) *setup {
 	}
 	s.st = adaptertest.NewHost()
 	agent := "pr-fixer"
-	if kind == core.KindIssue {
+	if kind == ghcore.KindIssue {
 		agent = "issue-implementer"
 	}
 	s.run = &core.Run{ID: 1, Agent: agent, Subject: ghclient.Key("github", kind, repo, 7), Trigger: "next",
@@ -158,7 +159,7 @@ func (s *setup) bundle(t *testing.T, from string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git(t, s.worktree, "bundle", "create", "-q", filepath.Join(dir, core.BundleFile), "HEAD", "^"+from)
+	git(t, s.worktree, "bundle", "create", "-q", filepath.Join(dir, ghcore.BundleFile), "HEAD", "^"+from)
 	return git(t, s.worktree, "rev-parse", "HEAD")
 }
 
@@ -168,8 +169,8 @@ func (s *setup) originRef(t *testing.T, ref string) string {
 	return git(t, s.origin, "for-each-ref", "--format=%(objectname)", ref)
 }
 
-func (s *setup) push(commit string) (*core.PushResult, error) {
-	return s.p.Push(ctx, s.run, core.PushRequest{Commit: commit})
+func (s *setup) push(commit string) (*ghcore.PushResult, error) {
+	return s.p.Push(ctx, s.run, ghcore.PushRequest{Commit: commit})
 }
 
 // refused checks err is a refusal with status whose reason contains want.
@@ -182,7 +183,7 @@ func refused(t *testing.T, err error, status int, want string) {
 }
 
 func TestFastForwardIsPushed(t *testing.T) {
-	s := newSetup(t, core.KindPR)
+	s := newSetup(t, ghcore.KindPR)
 	commit(t, s.worktree, "b.go", "package b // fixed\n", "Fix b\n\nAssisted-by: Claude Code")
 	fixed := s.bundle(t, s.head)
 	res, err := s.push(fixed)
@@ -198,7 +199,7 @@ func TestFastForwardIsPushed(t *testing.T) {
 
 	// A second push in the same run builds on the head it pushed last.
 	entry := &core.AuditEntry{RunID: s.run.ID, Agent: s.run.Agent, Subject: s.run.Subject, Action: "pr.push",
-		Method: http.MethodPost, Path: "/github" + core.PushPath, Outcome: core.AuditOK, ResponseID: fixed}
+		Method: http.MethodPost, Path: "/github" + ghcore.PushPath, Outcome: core.AuditOK, ResponseID: fixed}
 	if err := s.st.AppendAudit(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +219,7 @@ func TestMergeOfTheBaseBranchIsPushed(t *testing.T) {
 		// Base commits are the repo's already: prcheck reads base..head, so even a
 		// base commit that breaks the policy does not stop the push.
 		t.Run(message, func(t *testing.T) {
-			s := newSetup(t, core.KindPR)
+			s := newSetup(t, ghcore.KindPR)
 			git(t, s.seed, "checkout", "-q", "main")
 			commit(t, s.seed, "c.go", "package c\n", message)
 			git(t, s.seed, "push", "-q", s.origin, "main")
@@ -298,7 +299,7 @@ func TestPushIsRefused(t *testing.T) {
 		}, http.StatusForbidden, "missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newSetup(t, core.KindPR)
+			s := newSetup(t, ghcore.KindPR)
 			before := s.originRef(t, "refs/heads/"+branch)
 			c := tc.setup(t, s)
 			_, err := s.push(c)
@@ -326,10 +327,10 @@ func fix(t *testing.T, s *setup) string {
 }
 
 func TestCreateRef(t *testing.T) {
-	s := newSetup(t, core.KindIssue)
+	s := newSetup(t, ghcore.KindIssue)
 	commit(t, s.worktree, "a.go", "package a\n\n// streamed\n", "Stream phased workloads\n\nAssisted-by: Claude Code")
 	c := s.bundle(t, s.run.Version)
-	req := core.PushRequest{Commit: c, Branch: "jingles/issue-7", Create: true}
+	req := ghcore.PushRequest{Commit: c, Branch: "jingles/issue-7", Create: true}
 	res, err := s.p.Push(ctx, s.run, req)
 	if err != nil || res.Pushed != c || res.Branch != "jingles/issue-7" {
 		t.Fatalf("Push = %+v, %v", res, err)
@@ -366,7 +367,7 @@ func TestCreateRefIsRefused(t *testing.T) {
 		}, status: http.StatusConflict, want: "no longer on main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newSetup(t, core.KindIssue)
+			s := newSetup(t, ghcore.KindIssue)
 			message := tc.message
 			if message == "" {
 				message = "Change a"
@@ -376,7 +377,7 @@ func TestCreateRefIsRefused(t *testing.T) {
 			if tc.before != nil {
 				tc.before(t, s)
 			}
-			_, err := s.p.Push(ctx, s.run, core.PushRequest{Commit: c, Branch: tc.branch, Create: true})
+			_, err := s.p.Push(ctx, s.run, ghcore.PushRequest{Commit: c, Branch: tc.branch, Create: true})
 			refused(t, err, tc.status, tc.want)
 			if tc.name != "branch exists" && s.originRef(t, "refs/heads/"+tc.branch) != "" {
 				t.Error("the branch was created")
@@ -386,9 +387,9 @@ func TestCreateRefIsRefused(t *testing.T) {
 }
 
 func TestCreateRefNeedsAPattern(t *testing.T) {
-	s := newSetup(t, core.KindIssue)
+	s := newSetup(t, ghcore.KindIssue)
 	s.p.BranchPattern = nil
-	_, err := s.p.Push(ctx, s.run, core.PushRequest{Commit: s.run.Version, Branch: "jingles/issue-7", Create: true})
+	_, err := s.p.Push(ctx, s.run, ghcore.PushRequest{Commit: s.run.Version, Branch: "jingles/issue-7", Create: true})
 	refused(t, err, http.StatusForbidden, "no branch pattern")
 }
 

@@ -1,4 +1,4 @@
-// Package ghclient is the engine's GitHub client: the core.GitHub transport (tokens,
+// Package ghclient is the engine's GitHub client: the ghcore.GitHub transport (tokens,
 // conditional GETs, rate-limit waits), pagination and GraphQL helpers, the per-repo
 // change listing, and the pr and issue snapshots the engine watches.
 package ghclient
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const (
@@ -60,15 +61,15 @@ type Options struct {
 	// SnapshotToken is the token listings, snapshots, and the marker helpers read
 	// with; TeamsToken the one /user/teams is read with (it needs Organization
 	// members read). Both default to TokenRead: the caller decides to use another.
-	SnapshotToken core.Token
-	TeamsToken    core.Token
+	SnapshotToken ghcore.Token
+	TeamsToken    ghcore.Token
 	// OnTeamsError hears of a failed team list refresh. The snapshot goes on with
 	// the last good list, as today, so a missing Organization members permission
 	// never stops reviews.
 	OnTeamsError func(error)
 }
 
-// Client implements core.GitHub and the engine's reads on top of it. It is safe
+// Client implements ghcore.GitHub and the engine's reads on top of it. It is safe
 // for concurrent use.
 type Client struct {
 	owner     string
@@ -79,8 +80,8 @@ type Client struct {
 	clock     core.Clock
 	sleep     func(context.Context, time.Duration) error
 	maxWait   time.Duration
-	snapToken core.Token
-	teamToken core.Token
+	snapToken ghcore.Token
+	teamToken ghcore.Token
 
 	cache etagCache
 
@@ -92,7 +93,7 @@ type Client struct {
 	teamsErr   func(error)
 }
 
-var _ core.GitHub = (*Client)(nil)
+var _ ghcore.GitHub = (*Client)(nil)
 
 // New makes a Client.
 func New(o Options) (*Client, error) {
@@ -140,10 +141,10 @@ func New(o Options) (*Client, error) {
 		c.maxWait = DefaultMaxWait
 	}
 	if c.snapToken == "" {
-		c.snapToken = core.TokenRead
+		c.snapToken = ghcore.TokenRead
 	}
 	if c.teamToken == "" {
-		c.teamToken = core.TokenRead
+		c.teamToken = ghcore.TokenRead
 	}
 	if c.teamsErr == nil {
 		c.teamsErr = func(error) {}
@@ -157,13 +158,13 @@ func (c *Client) Owner() string { return c.owner }
 // REST sends one REST call. A GET without its own If-None-Match is conditional:
 // a 304 answers with the cached 200, so an unchanged resource costs no rate limit.
 // Redirects are returned, not followed.
-func (c *Client) REST(ctx context.Context, req core.RESTRequest) (*core.Response, error) {
+func (c *Client) REST(ctx context.Context, req ghcore.RESTRequest) (*ghcore.Response, error) {
 	resp, _, err := c.rest(ctx, req)
 	return resp, err
 }
 
 // rest is REST that also reports whether the answer came from the cache on a 304.
-func (c *Client) rest(ctx context.Context, req core.RESTRequest) (*core.Response, bool, error) {
+func (c *Client) rest(ctx context.Context, req ghcore.RESTRequest) (*ghcore.Response, bool, error) {
 	if !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") {
 		return nil, false, fmt.Errorf("github: path %q is not relative to the API root", req.Path)
 	}
@@ -203,7 +204,7 @@ func (c *Client) rest(ctx context.Context, req core.RESTRequest) (*core.Response
 
 // GraphQL sends one GraphQL call. GitHub reports query errors in a 200's body,
 // which Query turns into a *GraphQLError.
-func (c *Client) GraphQL(ctx context.Context, req core.GraphQLRequest) (*core.Response, error) {
+func (c *Client) GraphQL(ctx context.Context, req ghcore.GraphQLRequest) (*ghcore.Response, error) {
 	body, err := json.Marshal(map[string]any{"query": req.Query, "variables": req.Variables})
 	if err != nil {
 		return nil, fmt.Errorf("github: GraphQL variables: %w", err)
@@ -214,7 +215,7 @@ func (c *Client) GraphQL(ctx context.Context, req core.GraphQLRequest) (*core.Re
 
 // send makes the call, waiting out rate limits (any method) and retrying 5xx and
 // transport errors (GET only, since a POST may have landed).
-func (c *Client) send(ctx context.Context, token core.Token, method, path string, body []byte, hdr http.Header) (*core.Response, error) {
+func (c *Client) send(ctx context.Context, token ghcore.Token, method, path string, body []byte, hdr http.Header) (*ghcore.Response, error) {
 	auth, err := c.auth(token)
 	if err != nil {
 		return nil, err
@@ -244,7 +245,7 @@ func (c *Client) send(ctx context.Context, token core.Token, method, path string
 	}
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body []byte, hdr http.Header, auth string) (*core.Response, error) {
+func (c *Client) do(ctx context.Context, method, path string, body []byte, hdr http.Header, auth string) (*ghcore.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -274,18 +275,18 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, hdr h
 	if len(b) > maxBodyBytes {
 		return nil, fmt.Errorf("response over %d bytes", maxBodyBytes)
 	}
-	return &core.Response{Status: resp.StatusCode, Header: resp.Header, Body: b}, nil
+	return &ghcore.Response{Status: resp.StatusCode, Header: resp.Header, Body: b}, nil
 }
 
 // auth is the secret for token, "" for an anonymous public read.
-func (c *Client) auth(t core.Token) (string, error) {
+func (c *Client) auth(t ghcore.Token) (string, error) {
 	var s string
 	switch t {
-	case core.TokenWrite:
+	case ghcore.TokenWrite:
 		s = c.tokens.Write
-	case core.TokenRead:
+	case ghcore.TokenRead:
 		s = c.tokens.Read
-	case core.TokenPublic:
+	case ghcore.TokenPublic:
 		return c.tokens.Public, nil
 	default:
 		return "", fmt.Errorf("github: unknown token %q", t)
@@ -298,7 +299,7 @@ func (c *Client) auth(t core.Token) (string, error) {
 
 // rateLimited reports whether resp is a primary or secondary rate limit, and sets
 // how long to wait before trying again.
-func (c *Client) rateLimited(resp *core.Response, wait *time.Duration) bool {
+func (c *Client) rateLimited(resp *ghcore.Response, wait *time.Duration) bool {
 	if resp.Status != http.StatusForbidden && resp.Status != http.StatusTooManyRequests {
 		return false
 	}
@@ -348,8 +349,8 @@ type cached struct {
 	body   []byte
 }
 
-func (e *cached) response() *core.Response {
-	return &core.Response{Status: http.StatusOK, Header: e.header.Clone(), Body: bytes.Clone(e.body)}
+func (e *cached) response() *ghcore.Response {
+	return &ghcore.Response{Status: http.StatusOK, Header: e.header.Clone(), Body: bytes.Clone(e.body)}
 }
 
 func (c *etagCache) get(key string) *cached {
@@ -392,7 +393,7 @@ func (e *StatusError) Forbidden() bool {
 	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
 }
 
-func statusError(method, path string, r *core.Response) error {
+func statusError(method, path string, r *ghcore.Response) error {
 	var body struct {
 		Message string `json:"message"`
 	}

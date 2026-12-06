@@ -17,6 +17,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/mirror"
 	"github.com/jgchn/jingles/adapters/github/push"
@@ -99,7 +100,7 @@ func withEnvURLs(c adapter.Connection) adapter.Connection {
 // IssueBranch is the branch a create-ref push may make: jingles/issue-<n> for an
 // issue, as today's issue implementer; none for anything else.
 func IssueBranch(run *core.Run) *regexp.Regexp {
-	if run.Subject.Kind != core.KindIssue {
+	if run.Subject.Kind != ghcore.KindIssue {
 		return nil
 	}
 	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(ghclient.RefOf(run.Subject).Number) + `$`)

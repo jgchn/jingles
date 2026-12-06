@@ -18,8 +18,9 @@ spec:
 ---
 # Agent pods, claude and script runs alike: no ingress; egress only to DNS, the
 # controller (sandbox API and api-proxy), and, from the LLM sidecar, the LiteLLM proxy,
-# whose rule the overlay appends. No GitHub: api-proxy reads and writes for them, so no
-# token and no route to GitHub is in the pod. No package registries: deps Jobs fetch.
+# whose rule the overlay appends. No outside systems: api-proxy reads and writes for
+# them, so no token and no route to one is in the pod. No package registries: deps
+# Jobs fetch.
 # DNS stays open, so a prompt-injected agent could leak data in DNS queries; an accepted
 # risk unless the cluster has an egress proxy.
 apiVersion: networking.k8s.io/v1
@@ -110,7 +111,7 @@ spec:
 # the controller only; the kubelet's probes on 8091 need no rule, as the controller's
 # on 8080. Egress only to DNS, the controller's host API, and, by the rule the overlay
 # appends, HTTPS to DEPS_EGRESS_CIDRS (the module proxy, for builds) and
-# ADAPTER_EGRESS_CIDRS (the outside systems: GitHub, Slack; any address unless set).
+# ADAPTER_EGRESS_CIDRS (the outside systems adapters reach; any address unless set).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

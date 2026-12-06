@@ -13,8 +13,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -116,6 +118,16 @@ type Info struct {
 	ChecksSettings bool `json:"checks_settings,omitempty"`
 	ChecksActions  bool `json:"checks_actions,omitempty"`
 	ChecksOptions  bool `json:"checks_options,omitempty"`
+	// ChecksAlertTo says the adapter has Info.AlertTo, which /v1/check runs on
+	// CheckRequest.AlertTo.
+	ChecksAlertTo bool               `json:"checks_alert_to,omitempty"`
+	Tools         []adapter.Tool     `json:"tools,omitempty"`
+	Reactions     []string           `json:"reactions,omitempty"`
+	Shorthand     *adapter.Shorthand `json:"shorthand,omitempty"`
+	HostReads     []string           `json:"host_reads,omitempty"`
+	Pod           adapter.Pod        `json:"pod,omitzero"`
+	SecretEnv     []string           `json:"secret_env,omitempty"`
+	ScopeLabel    string             `json:"scope_label,omitempty"`
 }
 
 // InfoOf is info as /v1/info reports it.
@@ -124,12 +136,18 @@ func InfoOf(info adapter.Info) Info {
 		Name: info.Name, InterfaceVersion: InterfaceVersion, Capabilities: info.Capabilities,
 		Kinds: info.Kinds, EndActions: info.EndActions, Builtin: info.Builtin,
 		ChecksSettings: info.Settings != nil, ChecksActions: info.Actions != nil, ChecksOptions: info.Options != nil,
+		ChecksAlertTo: info.AlertTo != nil, Tools: info.Tools, Reactions: info.Reactions, Shorthand: info.Shorthand,
+		HostReads: info.HostReads, Pod: info.Pod, SecretEnv: info.SecretEnv, ScopeLabel: info.ScopeLabel,
 	}
 }
 
 // Adapter is the plain data of i as an adapter.Info, with no funcs.
 func (i Info) Adapter() adapter.Info {
-	return adapter.Info{Name: i.Name, Capabilities: i.Capabilities, Kinds: i.Kinds, EndActions: i.EndActions, Builtin: i.Builtin}
+	return adapter.Info{
+		Name: i.Name, Capabilities: i.Capabilities, Kinds: i.Kinds, EndActions: i.EndActions, Builtin: i.Builtin,
+		Tools: i.Tools, Reactions: i.Reactions, Shorthand: i.Shorthand, HostReads: i.HostReads, Pod: i.Pod,
+		SecretEnv: i.SecretEnv, ScopeLabel: i.ScopeLabel,
+	}
 }
 
 // Kind is the schema of kind.
@@ -170,6 +188,89 @@ func (i Info) Validate() error {
 			return fmt.Errorf("adapter %s, end action %s: needs a grant and one of the source's kinds", i.Name, name)
 		}
 	}
+	if err := i.validateFacts(seen); err != nil {
+		return fmt.Errorf("adapter %s: %w", i.Name, err)
+	}
+	return nil
+}
+
+var (
+	toolRE   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	optionRE = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	envRE    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+)
+
+// validateFacts checks what the adapter reports beyond its kinds: tools,
+// reactions, shorthand, host reads, pod, and secret env.
+func (i Info) validateFacts(kinds map[core.SubjectKind]bool) error {
+	tools := map[string]bool{}
+	for _, t := range i.Tools {
+		switch {
+		case !toolRE.MatchString(t.Name):
+			return fmt.Errorf("tool %q: want lowercase words joined by -", t.Name)
+		case tools[t.Name]:
+			return fmt.Errorf("tool %s is listed twice", t.Name)
+		case slices.Contains(adapter.ReservedTools, t.Name):
+			return fmt.Errorf("tool %s: the name is reserved (%s)", t.Name, strings.Join(adapter.ReservedTools, ", "))
+		case !strings.HasPrefix(t.Package, "./") || path.Clean(t.Package) != t.Package[2:] || strings.HasPrefix(path.Clean(t.Package), ".."):
+			return fmt.Errorf("tool %s: package %q must be a clean path under the adapter's directory, as ./cmd/%s", t.Name, t.Package, t.Name)
+		}
+		tools[t.Name] = true
+		for _, rule := range t.Allow {
+			rest, ok := strings.CutPrefix(rule, "Bash("+t.Name)
+			if !ok || !strings.HasSuffix(rest, ")") || (rest != ")" && rest[0] != ' ') {
+				return fmt.Errorf("tool %s: allow rule %q must be Bash(%s ...)", t.Name, rule, t.Name)
+			}
+		}
+		for _, f := range t.RunFiles {
+			if f == "" || f == "." || f == ".." || path.Base(f) != f || strings.Contains(f, "\\") {
+				return fmt.Errorf("tool %s: run file %q must be a base name", t.Name, f)
+			}
+		}
+		for _, c := range t.When.Checkout {
+			if c != core.CheckoutNone && c != core.CheckoutRead && c != core.CheckoutWrite {
+				return fmt.Errorf("tool %s: unknown checkout %q", t.Name, c)
+			}
+		}
+	}
+	if err := unique("reaction", i.Reactions, func(s string) bool { return s != "" }); err != nil {
+		return err
+	}
+	if s := i.Shorthand; s != nil {
+		if !optionRE.MatchString(s.Option) || !kinds[s.Kind] {
+			return fmt.Errorf("shorthand: needs an option, lowercase, and one of the source's kinds, got %q and %q", s.Option, s.Kind)
+		}
+	}
+	if err := unique("host read", i.HostReads, func(s string) bool { return s == adapter.HostReadStore }); err != nil {
+		return err
+	}
+	for name, r := range map[string]adapter.Resource{"memory": i.Pod.Memory, "cpu": i.Pod.CPU} {
+		if (r.Request == "") != (r.Limit == "") {
+			return fmt.Errorf("pod %s: needs both a request and a limit, or neither", name)
+		}
+	}
+	envs := make([]string, len(i.Pod.Env))
+	for k, e := range i.Pod.Env {
+		if e.Secret == "" || e.Key == "" || (e.Connection != "" && !core.ValidOrigin(e.Connection)) {
+			return fmt.Errorf("pod env %s: needs a Secret and its key, and a valid connection when it names one", e.Name)
+		}
+		envs[k] = e.Name
+	}
+	if err := unique("pod env", envs, envRE.MatchString); err != nil {
+		return err
+	}
+	return unique("secret env", i.SecretEnv, envRE.MatchString)
+}
+
+// unique is an error for the first of list that is not ok or is listed twice.
+func unique(what string, list []string, ok func(string) bool) error {
+	seen := map[string]bool{}
+	for _, s := range list {
+		if !ok(s) || seen[s] {
+			return fmt.Errorf("%s %q is malformed or listed twice", what, s)
+		}
+		seen[s] = true
+	}
 	return nil
 }
 
@@ -198,20 +299,24 @@ func ValidType(t adapter.Type) error {
 	return fmt.Errorf("unknown type %q", t.Kind)
 }
 
-// CheckRequest is POST /v1/check: a connection's settings as config.yaml has
-// them, for Info.Settings, and its Definitions, for Info.Actions.
+// CheckRequest is POST /v1/check: a connection's settings and scope as
+// config.yaml has them, for Info.Settings, its Definitions, for Info.Actions,
+// and for the alerts connection its alerts.to, for Info.AlertTo.
 type CheckRequest struct {
-	Settings map[string]any             `json:"settings,omitempty"`
-	Actions  map[string]json.RawMessage `json:"actions,omitempty"`
-	Scopes   map[string]json.RawMessage `json:"scopes,omitempty"`
-	Secrets  []string                   `json:"secrets,omitempty"`
-	Values   Values                     `json:"values,omitempty"`
-	Images   []string                   `json:"images,omitempty"`
+	Settings map[string]any `json:"settings,omitempty"`
+	Scope    []string       `json:"scope,omitempty"`
+	// AlertTo, when set, is alerts.to for the connection, for Info.AlertTo.
+	AlertTo string                     `json:"alert_to,omitempty"`
+	Actions map[string]json.RawMessage `json:"actions,omitempty"`
+	Scopes  map[string]json.RawMessage `json:"scopes,omitempty"`
+	Secrets []string                   `json:"secrets,omitempty"`
+	Values  Values                     `json:"values,omitempty"`
+	Images  []string                   `json:"images,omitempty"`
 }
 
-// CheckRequestOf is the check of settings and d.
-func CheckRequestOf(settings map[string]any, d adapter.Definitions) CheckRequest {
-	return CheckRequest{Settings: settings, Actions: d.Actions, Scopes: d.Scopes, Secrets: d.Secrets, Values: d.Values, Images: d.Images}
+// CheckRequestOf is the check of settings, scope, and d.
+func CheckRequestOf(settings map[string]any, scope []string, d adapter.Definitions) CheckRequest {
+	return CheckRequest{Settings: settings, Scope: scope, Actions: d.Actions, Scopes: d.Scopes, Secrets: d.Secrets, Values: d.Values, Images: d.Images}
 }
 
 // Definitions are the request's Definitions.

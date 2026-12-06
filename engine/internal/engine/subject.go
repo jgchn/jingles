@@ -4,37 +4,20 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
-	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-// ignoreChecks is the agent's source.ignore_checks list from config. A key that is
-// not a list is reported and ignores nothing, so CI never reads greener than it is.
-func (e *Engine) ignoreChecks(ctx context.Context, cfg *config.Config, a *agentfile.Agent) []string {
-	if a.Source == nil || a.Source.IgnoreChecks == "" {
-		return nil
-	}
-	l, err := cfg.StringList(a.Source.Connection, a.Source.IgnoreChecks)
-	if err != nil {
-		e.alert(ctx, "config", fmt.Sprintf("%s: source.ignore_checks: %v", a.Name, err), nil)
-		return nil
-	}
-	return l
-}
-
 // forAgent is the shared snapshot as one agent sees it: its source's view with
-// the agent's source options (GitHub leaves its ignore_checks out of CI).
-func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
-	ignore := e.ignoreChecks(ctx, cfg, a)
-	if len(ignore) == 0 {
+// the agent's source options (such as checks it leaves out of CI).
+func (e *Engine) forAgent(ctx context.Context, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
+	if a.Source == nil || len(a.Source.Options) == 0 {
 		return snap
 	}
 	src, err := e.d.Sources.Source(ctx, snap.Key().Origin)
@@ -43,17 +26,17 @@ func (e *Engine) forAgent(ctx context.Context, cfg *config.Config, a *agentfile.
 		return snap
 	}
 	if v, ok := adapter.As[adapter.Viewer](src); ok {
-		return v.View(snap, map[string]any{"ignore_checks": ignore})
+		return v.View(snap, a.Source.Options)
 	}
 	return snap
 }
 
 // inGrant reports whether the agent's grant on conn, the subject's connection,
 // covers the subject: its subjects: predicate holds (or it has none). An error is
-// a no. A built-in source (the schedule) has no grant entry: the agent's grant
-// covers its own subjects there.
+// a no. A built-in adapter's connection (Info.Builtin) needs no grant entry:
+// the agent's grant covers its own subjects there.
 func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn string, subject map[string]any) bool {
-	if engadapter.Builtin(conn) {
+	if cfg.Builtin(conn) {
 		return cfg.Agents[agent] != nil
 	}
 	g := cfg.Grant(agent, conn)
@@ -153,18 +136,19 @@ func (e *Engine) truth(ctx context.Context, what string, x *policy.Expr, vars ma
 	return ok
 }
 
-func isOpen(cur map[string]any) bool { return cur["state"] == "open" }
-
-// watched reports whether the agent may run on the subject as it is now: open,
-// or closed within its source's closed_within.
-func (e *Engine) watched(a *agentfile.Agent, cur map[string]any) bool {
-	if isOpen(cur) {
+// watched reports whether the agent may run on the subject as it is: open, or
+// closed within its source's closed_within. A nil snapshot is not watched.
+func (e *Engine) watched(a *agentfile.Agent, snap core.Snapshot) bool {
+	if snap == nil {
+		return false
+	}
+	if snap.Open() {
 		return true
 	}
 	if a.Source == nil || a.Source.ClosedWithin == 0 {
 		return false
 	}
-	closed := timeField(cur, "closed_at")
+	closed := snap.ClosedTime()
 	return !closed.IsZero() && e.now().Sub(closed) <= a.Source.ClosedWithin
 }
 
@@ -176,16 +160,6 @@ func closedWithin(agents []*agentfile.Agent) time.Duration {
 		d = max(d, a.Source.ClosedWithin)
 	}
 	return d
-}
-
-func author(snap core.Snapshot) string {
-	s, _ := snap.CEL()["author"].(string)
-	return s
-}
-
-func timeField(m map[string]any, k string) time.Time {
-	t, _ := m[k].(time.Time)
-	return t
 }
 
 func randomToken() (string, error) {

@@ -21,9 +21,9 @@ func testConfig(t *testing.T, alerts string) *config.Config {
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
 connections:
-  slack-alerts:
-    adapter: slack
-    secrets: { alerts: jingles-slack-alerts }
+  chat-alerts:
+    adapter: chat
+    secrets: { alerts: jingles-chat-alerts }
 llm: { base_url: http://litellm }
 images: { agent: a, sandbox: s }
 alerts: ` + alerts + `
@@ -43,34 +43,34 @@ func (n *notifier) Notify(_ context.Context, to, text string) error {
 }
 
 // An alert goes to the alerts connection's Notifier, to the webhook alerts:
-// names. Slack's own tests check what it posts.
-func TestPingsGoThroughTheSlackConnection(t *testing.T) {
-	cfg := testConfig(t, "{ connection: slack-alerts, webhook: alerts }")
+// names. The adapter's own tests check what it posts.
+func TestPingsGoThroughTheAlertsConnection(t *testing.T) {
+	cfg := testConfig(t, "{ connection: chat-alerts, webhook: alerts }")
 	n := &notifier{}
 	s := &Sink{Config: func() *config.Config { return cfg }, Notifier: func(_ context.Context, conn string) (adapter.Notifier, error) {
-		if conn != "slack-alerts" {
+		if conn != "chat-alerts" {
 			t.Errorf("notified through %s", conn)
 		}
 		return n, nil
 	}}
-	if err := s.Send(ctx, core.Alert{Kind: "ready", Text: "Ready to merge", URL: "https://github.com/o/r/pull/1"}); err != nil {
+	if err := s.Send(ctx, core.Alert{Kind: "ready", Text: "Ready to merge", URL: "https://forge.example/o/r/1"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "alerts Ready to merge https://github.com/o/r/pull/1"; len(n.got) != 1 || n.got[0] != want {
+	if want := "alerts Ready to merge https://forge.example/o/r/1"; len(n.got) != 1 || n.got[0] != want {
 		t.Errorf("notified %q, want %q", n.got, want)
 	}
 }
 
 func TestFormatKeepsTheURL(t *testing.T) {
-	url := "https://github.com/o/r/pull/1"
+	url := "https://forge.example/o/r/1"
 	if got := Format(core.Alert{Text: "Ready", URL: url}); got != "Ready "+url {
 		t.Errorf("Format = %q", got)
 	}
 	if got := Format(core.Alert{Text: "See " + url, URL: url}); got != "See "+url {
 		t.Errorf("a URL in the text is not repeated: %q", got)
 	}
-	long := Format(core.Alert{Text: strings.Repeat("x", 2*maxMessage), URL: url})
-	if !strings.HasSuffix(long, "... "+url) || len(long) > maxMessage+len(url)+4 {
+	long := adapter.FitMessage(Format(core.Alert{Text: strings.Repeat("x", 7000), URL: url}), 3500)
+	if !strings.HasSuffix(long, "... "+url) || len(long) > 3500 {
 		t.Errorf("a long detail cut the URL off: ...%q", long[len(long)-60:])
 	}
 }
@@ -106,15 +106,15 @@ func TestLimitedSendsOneOfAKindPerHour(t *testing.T) {
 	sink := &recordSink{err: io.ErrUnexpectedEOF}
 	l := &Limited{Sink: sink, Store: st, Clock: clock}
 	// A failed send does not stamp the kind.
-	if err := l.Send(ctx, core.Alert{Kind: "github"}); err == nil {
+	if err := l.Send(ctx, core.Alert{Kind: "down"}); err == nil {
 		t.Fatal("sink error swallowed")
 	}
 	sink.err = nil
-	l.Send(ctx, core.Alert{Kind: "github", Text: "1"})
-	l.Send(ctx, core.Alert{Kind: "github", Text: "2"})
+	l.Send(ctx, core.Alert{Kind: "down", Text: "1"})
+	l.Send(ctx, core.Alert{Kind: "down", Text: "2"})
 	l.Send(ctx, core.Alert{Kind: "run_failed", Text: "3"})
 	clock.Advance(RateLimit)
-	l.Send(ctx, core.Alert{Kind: "github", Text: "4"})
+	l.Send(ctx, core.Alert{Kind: "down", Text: "4"})
 	var texts []string
 	for _, a := range sink.sent {
 		texts = append(texts, a.Text)

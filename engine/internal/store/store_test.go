@@ -138,7 +138,7 @@ func TestSubjects(t *testing.T) {
 	if _, err := s.GetSubject(ctx, pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing subject: %v", err)
 	}
-	snap := &adaptertest.Subject{Kind: adaptertest.KindItem, ID: prRepo + "#42", Ver: "abc", Author: "jgchn", Labels: []string{"ready"}}
+	snap := &adaptertest.Subject{Kind: adaptertest.KindItem, ID: prRepo + "#42", Ver: "abc", By: "jgchn", Labels: []string{"ready"}}
 	if err := s.PutSubject(ctx, snap, t0); err != nil {
 		t.Fatal(err)
 	}

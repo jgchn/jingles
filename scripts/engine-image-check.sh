@@ -50,8 +50,7 @@ run() { # MEMORY SCRIPT
 # engine/deploy/base/controller.yaml limits.memory
 run 2g '
   echo "== tools"
-  for tool in jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
-      jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock \
+  for tool in jingles-controller jingles-agent-run jingles-save sandbox-run jingles-llm-proxy jingles-npm-lock \
       claude git go gofmt golangci-lint node npm python3 make; do
     command -v "$tool" >/dev/null || { echo "missing: $tool"; exit 1; }
   done

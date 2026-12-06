@@ -24,6 +24,10 @@ func Lookup(config map[string]any, key string) (any, bool) {
 	return cur, true
 }
 
+// ConfigKey reports whether key is a dotted config key such as
+// review.ignore_checks.
+func ConfigKey(key string) bool { return configKeyRE.MatchString(key) }
+
 // StringList is Lookup for a key that must hold a list of strings, such as an
 // agent's ignore_checks.
 func StringList(config map[string]any, key string) ([]string, error) {

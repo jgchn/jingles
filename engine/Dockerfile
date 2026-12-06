@@ -69,7 +69,8 @@ FROM docker.io/library/python:3.12.16-slim-trixie AS base
 ARG CLAUDE_CODE_VERSION=2.1.334
 
 # git: mirrors, worktrees, and pushes. gcc and libc6-dev: cgo, which `go test -race`
-# needs. make: the repos' Makefiles. No gh: agents reach GitHub only through api-proxy.
+# needs. make: the repos' Makefiles. No API CLIs: agents reach outside systems only
+# through api-proxy.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev make \
     && rm -rf /var/lib/apt/lists/*
@@ -110,8 +111,7 @@ RUN useradd --uid 1001 --gid 0 --home-dir /home/jingles --create-home --shell /b
 
 FROM base
 COPY --from=bin /out/bin/ /usr/local/bin/
-RUN command -v jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
-        jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock
+RUN command -v jingles-controller jingles-agent-run jingles-save sandbox-run jingles-llm-proxy jingles-npm-lock
 
 USER 1001
 WORKDIR /home/jingles

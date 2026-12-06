@@ -64,7 +64,7 @@ func TestBaseChecks(t *testing.T) {
 	if v.Actions["public.read"].Reach == "" || v.Actions["pr.read"].Reach != "" {
 		t.Errorf("a public read's reach: %+v", v.Actions)
 	}
-	if v.Scopes["filed"].Target != adapter.TargetRepo || v.Scopes["own"].Target != "" {
+	if v.Scopes["filed"].Target != TargetRepo || v.Scopes["own"].Target != "" {
 		t.Errorf("scope targets: %+v", v.Scopes)
 	}
 	voc, err := Parse(adapter.Connection{Actions: definitions(t, base).Actions, Scopes: definitions(t, base).Scopes, Values: definitions(t, base).Values})
@@ -101,6 +101,8 @@ func TestInvalid(t *testing.T) {
 		{name: "write token named", action: "pr.x: { token: write, rest: [{ method: GET, path: '/repos/{repo}' }] }", want: "only token"},
 		{name: "bad action name", action: "comment: { builtin: push }", want: "resource.action"},
 		{name: "redirects on a write", action: "pr.x: { rest: [{ method: POST, path: /a }], redirect_hosts: [h] }", want: "only read actions"},
+		{name: "an unknown redirect body", action: "pr.x: { rest: [{ method: GET, path: /a }], redirect_hosts: [h], redirect_body: some }", want: "tail or whole"},
+		{name: "a redirect body without hosts", action: "pr.x: { rest: [{ method: GET, path: /a }], redirect_body: whole }", want: "needs redirect_hosts"},
 		{name: "no allow or verify", scope: "s: { fetch: { a: { snapshot: ci } } }", want: "needs allow or verify"},
 		{name: "allow compile error", scope: "s: { allow: 'request.body.x &&' }", want: "scopes.s.allow"},
 		{name: "let before its dependency", scope: "s: { let: { b: 'a + 1', a: '1' }, allow: 'b > 1' }", want: "undeclared reference to 'a'"},

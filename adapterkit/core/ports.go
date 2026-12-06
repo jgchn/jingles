@@ -1,55 +1,10 @@
 package core
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
 	"sync"
 	"time"
 )
-
-// Token picks which of Jingles' GitHub tokens a request uses. The caller chooses:
-// the GitHub client never decides on its own to use the write token.
-type Token string
-
-const (
-	TokenWrite  Token = "write"  // jingles-github
-	TokenRead   Token = "read"   // jingles-github-read
-	TokenPublic Token = "public" // public repos beyond the watched ones; anonymous if unset
-)
-
-// RESTRequest is one GitHub REST call. Path is relative to the API root and may
-// carry a query string ("/repos/o/r/pulls?state=open").
-type RESTRequest struct {
-	Token  Token
-	Method string
-	Path   string
-	Body   []byte      // JSON, or nil
-	Header http.Header // extra headers, for example If-None-Match
-}
-
-// GraphQLRequest is one GitHub GraphQL call.
-type GraphQLRequest struct {
-	Token     Token
-	Query     string
-	Variables map[string]any
-}
-
-// Response is GitHub's answer as received. For GraphQL, Body is the whole
-// {"data": ..., "errors": ...} document.
-type Response struct {
-	Status int
-	Header http.Header
-	Body   []byte
-}
-
-// GitHub is the transport every GitHub caller goes through. A non-2xx status is
-// a Response, not an error; an error means no usable answer arrived.
-type GitHub interface {
-	REST(ctx context.Context, req RESTRequest) (*Response, error)
-	GraphQL(ctx context.Context, req GraphQLRequest) (*Response, error)
-}
 
 // Checkout says whether an agent's pod gets the subject's code.
 type Checkout string
@@ -59,6 +14,12 @@ const (
 	CheckoutRead  Checkout = "read"
 	CheckoutWrite Checkout = "write"
 )
+
+// Identity is who a run's commits are authored as.
+type Identity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
 
 // Runtime is how an agent runs in its pod.
 type Runtime string
@@ -86,6 +47,10 @@ type LaunchSpec struct {
 	Env     map[string]string
 	Mounts  []Mount
 	Timeout time.Duration
+	// Tools are the adapters' tools the run gets, by connection.
+	Tools []ToolMount
+	// SecretEnv are variable names the pod strips from the agent's env.
+	SecretEnv []string
 }
 
 // Mount is a directory of the controller's volume a run's pod sees. A writable
@@ -157,36 +122,4 @@ func (c *FakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	c.now = c.now.Add(d)
 	c.mu.Unlock()
-}
-
-// DecodeJSON decodes GitHub JSON for CEL: objects become map[string]any, arrays
-// []any, and whole numbers int64, so ids compare as ints rather than floats.
-func DecodeJSON(b []byte) (any, error) {
-	var v any
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	return normalizeNumbers(v), nil
-}
-
-func normalizeNumbers(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		for k, e := range x {
-			x[k] = normalizeNumbers(e)
-		}
-	case []any:
-		for i, e := range x {
-			x[i] = normalizeNumbers(e)
-		}
-	case json.Number:
-		if n, err := x.Int64(); err == nil {
-			return n
-		}
-		f, _ := x.Float64()
-		return f
-	}
-	return v
 }

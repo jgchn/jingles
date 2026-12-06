@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const base = "/repos/" + repo
@@ -85,7 +85,7 @@ func TestPRSnapshot(t *testing.T) {
 	}
 	pr := snapshot(t, routes, SnapshotOptions{})
 	want := &PR{
-		Repo: repo, Number: 7, NodeID: "PR_7", Title: "Add routing", Author: "alice",
+		Repo: repo, Number: 7, NodeID: "PR_7", Title: "Add routing", AuthorLogin: "alice",
 		HeadSHA: headSHA, HeadRef: "routing", HeadRepo: "alice/inference-sim", Base: "main",
 		State: "open", Mergeable: "MERGEABLE", CI: CI{State: CINone},
 		Labels:       []string{"bug"},
@@ -102,7 +102,7 @@ func TestPRSnapshot(t *testing.T) {
 
 func equalPR(a, b *PR) bool {
 	return a.Repo == b.Repo && a.Number == b.Number && a.NodeID == b.NodeID && a.Title == b.Title &&
-		a.Author == b.Author && a.HeadSHA == b.HeadSHA && a.HeadRef == b.HeadRef && a.HeadRepo == b.HeadRepo &&
+		a.AuthorLogin == b.AuthorLogin && a.HeadSHA == b.HeadSHA && a.HeadRef == b.HeadRef && a.HeadRepo == b.HeadRepo &&
 		a.Base == b.Base && a.State == b.State && a.Draft == b.Draft && a.Mergeable == b.Mergeable &&
 		equalCI(a.CI, b.CI) && slices.Equal(a.Labels, b.Labels) &&
 		a.RequestedNow == b.RequestedNow && a.RequestedEver == b.RequestedEver &&
@@ -137,8 +137,8 @@ func TestPRStates(t *testing.T) {
 			}
 		})
 	}
-	if pr := snapshot(t, prRoutes(pullJSON(map[string]any{"user": nil})), SnapshotOptions{}); pr.Author != "ghost" {
-		t.Errorf("a deleted author is %q", pr.Author)
+	if pr := snapshot(t, prRoutes(pullJSON(map[string]any{"user": nil})), SnapshotOptions{}); pr.AuthorLogin != "ghost" {
+		t.Errorf("a deleted author is %q", pr.AuthorLogin)
 	}
 }
 
@@ -332,7 +332,7 @@ func TestReviewRequests(t *testing.T) {
 
 func TestTeamsAreCachedForADay(t *testing.T) {
 	f := newFake(t, prRoutes(pullJSON(nil)))
-	c := newClient(t, f, func(o *Options) { o.TeamsToken = core.TokenWrite })
+	c := newClient(t, f, func(o *Options) { o.TeamsToken = ghcore.TokenWrite })
 	snap := func() {
 		t.Helper()
 		if _, err := c.PRSnapshot(context.Background(), prKey, SnapshotOptions{IncludeTeams: true}); err != nil {
@@ -485,7 +485,7 @@ func TestIssueSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if is.Repo != repo || is.Number != 5 || is.NodeID != "I_5" || is.Title != "Crash on start" || is.Author != "frank" ||
+	if is.Repo != repo || is.Number != 5 || is.NodeID != "I_5" || is.Title != "Crash on start" || is.AuthorLogin != "frank" ||
 		is.State != "closed" || is.StateReason != "not_planned" ||
 		!slices.Equal(is.Labels, []string{"bug", "triage"}) || !slices.Equal(is.Assignees, []string{owner, "erin"}) ||
 		!is.HumanActivityAt.Equal(hours(2)) || !is.CreatedAt.Equal(hours(0)) || !is.UpdatedAt.Equal(hours(9)) ||
@@ -497,8 +497,8 @@ func TestIssueSnapshot(t *testing.T) {
 		t.Errorf("body hash %q, asks %v: want the empty body's hash and no asks", is.BodyHash, is.Asks)
 	}
 
-	snap, err := c.Snapshot(context.Background(), core.KindIssue, key, SnapshotOptions{})
-	if err != nil || snap.Key().Kind != core.KindIssue || RefOf(snap.Key()) != key {
+	snap, err := c.Snapshot(context.Background(), ghcore.KindIssue, key, SnapshotOptions{})
+	if err != nil || snap.Key().Kind != ghcore.KindIssue || RefOf(snap.Key()) != key {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
 
@@ -558,7 +558,7 @@ func TestIssueSnapshotBodyHashAndAsks(t *testing.T) {
 
 func TestSnapshotByKind(t *testing.T) {
 	c := newClient(t, newFake(t, prRoutes(pullJSON(nil))))
-	snap, err := c.Snapshot(context.Background(), core.KindPR, prKey, SnapshotOptions{})
+	snap, err := c.Snapshot(context.Background(), ghcore.KindPR, prKey, SnapshotOptions{})
 	if err != nil || snap.Version() != headSHA {
 		t.Errorf("Snapshot = %v, %v", snap, err)
 	}
