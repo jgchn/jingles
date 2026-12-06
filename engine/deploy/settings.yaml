@@ -1,4 +1,4 @@
-# The settings half of config.yaml (engine/internal/config). engine/deploy/configure
+# The settings half of config.yaml (engine/internal/config). deploy/configure
 # fills in the values jingles.env holds, merges every config/agents/grants/*.yaml (the
 # grants, and each connection's actions and scopes), and validates the result into
 # generated/config.yaml.

@@ -10,9 +10,10 @@ Every value specific to one install, secrets included, goes in one file, `engine
 | `../../.github/workflows/runtime-image.yml` | The same for `runtime/Dockerfile`: `ghcr.io/jgchn/jingles-adapter-runtime:<sha>` and `:main` |
 | `kind/` | The kind end-to-end deploy (`scripts/kind-e2e.sh`, run by `e2e.yml`): its `jingles.env`, the mock connections, a hostPath volume as the RWX PVC, and a script agent |
 | `image/requirements-repos.txt` | Hash-pinned Python test deps of the reviewed repos, for the sandbox |
+| `../../deploy/configure/` | The renderer (`make engine-deploy-config`, run from the repo root), a Go module of its own: it builds every adapter in `adapters/`, checks `config.yaml` and the agent files with each over the RPC, and packs each adapter's source; client-side only, never prints a secret, applies nothing |
+| `../../adapters/<name>/deploy.yaml` | What `jingles.env` holds for that adapter and what configure renders from it: its keys, `config.yaml` values, Secrets, connections that need a key, and its alerts sink |
 | `jingles.env.example` | Every deploy value with its meaning; copy to `jingles.env` (gitignored) |
 | `settings.yaml` | The settings half of `config.yaml`, with nothing per install in it |
-| `configure/` | The renderer (`make engine-deploy-config`), a Go module of its own that checks `config.yaml` and the agent files with every adapter and packs each adapter's source; client-side only, never prints a secret, applies nothing |
 | `base/` | The manifests; the overlay adds the rest, so leave them alone unless the design changes |
 | `base/rbac.yaml` | Role `jingles-controller`: Jobs, pods and their logs, ConfigMaps (agents discovery and retention), Secrets (per-run tokens) |
 | `base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082, host API on 8083 |

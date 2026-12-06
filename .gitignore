@@ -13,6 +13,7 @@ engine/deploy/adapter-tokens.key
 engine/deploy/generated/
 # scripts/kind-e2e.sh's render
 engine/deploy/kind/generated/
-# go build output of the engine's cmds and deploy/configure, run from engine/
+# go build output of the engine's cmds, run from engine/, and of deploy/configure
 /engine/configure
+/deploy/configure/configure
 /engine/jingles-*

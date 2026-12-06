@@ -87,7 +87,7 @@ jobs:
             adapters/*/enginetest/go.sum
             engine/go.sum
             engine/adaptertests/go.sum
-            engine/deploy/configure/go.sum
+            deploy/configure/go.sum
       - run: make go-fmt-check
       - run: make go-vet
       - run: make go-test

@@ -1,0 +1,38 @@
+# What jingles.env holds for the Slack adapter and what deploy/configure renders from
+# it (engine/deploy/jingles.env.example says what each key is). configure applies every
+# adapter's deploy.yaml alike. Never echo a webhook URL: it is a credential.
+keys:
+  SLACK_WEBHOOK_URL:
+    match: '^https://hooks\.slack\.com/'
+    must: start with https://hooks.slack.com/
+  SLACK_DIGEST_WEBHOOK_URL:
+    match: '^https://hooks\.slack\.com/'
+    must: start with https://hooks.slack.com/
+
+retired:
+  SLACK_MODE: alerts go to a Slack workflow webhook (SLACK_WEBHOOK_URL) or a GitHub issue
+  SLACK_BOT_TOKEN: the Slack app is gone until the Slack bot agent
+  SLACK_APP_TOKEN: the Slack app is gone until the Slack bot agent
+  SLACK_DM_USER: the Slack app is gone until the Slack bot agent
+  SLACK_TEAM_CHANNEL: the Slack app is gone until the Slack bot agent
+
+# The digest's connection (config/agents/grants/digest.yaml): without its webhook, the
+# connection and daily-digest's grant are dropped, so the deploy still starts.
+secrets:
+  jingles-slack-digest: [SLACK_DIGEST_WEBHOOK_URL]
+connections:
+  slack-digest: { needs: [SLACK_DIGEST_WEBHOOK_URL] }
+
+# ALERT_SINK=slack, the default: a Slack workflow webhook through connection
+# slack-alerts, as the role alerts.
+alerts:
+  default: true
+  needs: [SLACK_WEBHOOK_URL]
+  config:
+    connections.slack-alerts:
+      adapter: slack
+      secrets: { alerts: jingles-slack-alerts }
+    alerts.connection: slack-alerts
+    alerts.to: alerts
+  secrets:
+    jingles-slack-alerts: [SLACK_WEBHOOK_URL]

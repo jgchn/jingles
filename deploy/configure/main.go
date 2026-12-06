@@ -1,8 +1,12 @@
 // Command configure renders engine/deploy/jingles.env into the kustomize overlays
 // under engine/deploy/generated/: the deploy, its adapter pods (adapters/, which
-// also applies alone), and its verify Jobs. It runs client-side only: it never
-// contacts the cluster, applies nothing, and never prints a secret. Run it from
-// engine/ (make engine-deploy-config).
+// also applies alone), and its verify Jobs. It finds the adapters in adapters/
+// (each a module whose root package is main), builds each, and checks
+// config.yaml and the agent files with them as the controller will, each run
+// as its own process as its pod runs it. Each adapter's deploy.yaml says what
+// jingles.env holds for it. It runs client-side only: it never contacts the
+// cluster, applies nothing, and never prints a secret. Run it from the repo
+// root (make engine-deploy-config).
 package main
 
 import (
@@ -19,8 +23,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/check"
 )
 
 // maxAgentsBytes keeps the agents ConfigMap under Kubernetes' 1 MiB object limit,
@@ -30,14 +33,14 @@ const maxAgentsBytes = 900 << 10
 func main() {
 	envDefault := os.Getenv("JINGLES_ENV")
 	if envDefault == "" {
-		envDefault = "deploy/jingles.env"
+		envDefault = "engine/deploy/jingles.env"
 	}
 	o := options{}
-	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else deploy/jingles.env)")
-	flag.StringVar(&o.deploy, "deploy", "deploy", "engine/deploy, with base/, verify/, and settings.yaml")
-	flag.StringVar(&o.agents, "agents", "../config/agents", "the agent files, with grants/ in it")
-	flag.StringVar(&o.out, "out", "deploy/generated", "where the overlays go; emptied first")
-	flag.StringVar(&o.repo, "repo", "..", "the repo root, with adapters/ and adapterkit/")
+	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else engine/deploy/jingles.env)")
+	flag.StringVar(&o.deploy, "deploy", "engine/deploy", "engine/deploy, with base/, verify/, and settings.yaml")
+	flag.StringVar(&o.agents, "agents", "config/agents", "the agent files, with grants/ in it")
+	flag.StringVar(&o.out, "out", "engine/deploy/generated", "where the overlays go; emptied first")
+	flag.StringVar(&o.repo, "repo", ".", "the repo root, with adapters/ and adapterkit/")
 	flag.StringVar(&o.tokens, "tokens-key", "", "the key adapter tokens come from; made if missing (default adapter-tokens.key beside -env)")
 	flag.Parse()
 	if err := configure(o, os.Stderr); err != nil {
@@ -48,23 +51,45 @@ func main() {
 		"  kubectl kustomize %[1]s | less\nthen apply it yourself (engine/deploy/README.md).\n", o.out)
 }
 
-type options struct{ env, deploy, agents, out, repo, tokens string }
+type options struct {
+	env, deploy, agents, out, repo, tokens string
+	// built are adapters already found and built (tests); nil finds and
+	// builds repo's.
+	built []*adapterDir
+}
 
 func configure(o options, log io.Writer) error {
 	text, err := os.ReadFile(o.env)
 	if err != nil {
-		return fmt.Errorf("%w; copy deploy/jingles.env.example to it and fill it in", err)
+		return fmt.Errorf("%w; copy engine/deploy/jingles.env.example to it and fill it in", err)
 	}
-	env, notes, err := parseEnv(string(text))
+	ads := o.built
+	if ads == nil {
+		if ads, err = findAdapters(o.repo); err != nil {
+			return err
+		}
+	}
+	env, notes, err := parseEnv(string(text), ads)
 	if err != nil {
 		return fmt.Errorf("%s: %w", o.env, err)
 	}
 	for _, n := range notes {
 		fmt.Fprintln(log, "configure:", n)
 	}
-	v, err := check(env)
+	v, err := checkEnv(env, ads)
 	if err != nil {
 		return fmt.Errorf("%s: %w", o.env, err)
+	}
+	ctx := context.Background()
+	bin, err := os.MkdirTemp("", "jingles-configure-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(bin)
+	if o.built == nil {
+		if err := buildAdapters(ctx, o.repo, bin, ads); err != nil {
+			return err
+		}
 	}
 
 	settings, err := os.ReadFile(filepath.Join(o.deploy, "settings.yaml"))
@@ -75,20 +100,21 @@ func configure(o options, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	configYAML, cfg, err := buildConfig(settings, grants, v)
+	configYAML, cfg, offFor, err := buildConfig(settings, grants, v)
 	if err != nil {
 		return err
 	}
-	cfg, reg, done, err := checkAdapters(context.Background(), cfg)
-	defer done()
+	procs := &servers{ads: ads, dir: bin}
+	defer procs.Close()
+	cfg, reg, err := check.Connections(ctx, cfg, procs.Client)
 	if err != nil {
 		return err
 	}
-	set, err := agentfile.LoadDir(o.agents, reg)
+	set, err := check.LoadAgents(o.agents, reg)
 	if err != nil {
 		return fmt.Errorf("%s: %w", o.agents, err)
 	}
-	if err := checkAgents(set, cfg, log); err != nil {
+	if err := checkAgents(set, cfg, offFor, log); err != nil {
 		return err
 	}
 	if o.tokens == "" {
@@ -123,7 +149,7 @@ func readGrants(dir string) (map[string][]byte, error) {
 
 // checkAgents fails on what would disable an agent on the cluster, and notes the
 // agents that will not run for want of a grant.
-func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
+func checkAgents(set *check.AgentSet, cfg *check.Config, offFor map[string][]string, log io.Writer) error {
 	var errs []error
 	for _, p := range set.Problems {
 		errs = append(errs, p)
@@ -149,8 +175,8 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 		}
 		if cfg.Agents[name] == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
-			if name == digestAgent && cfg.Connections[digestConn] == nil {
-				fmt.Fprintln(log, "configure: set SLACK_DIGEST_WEBHOOK_URL in jingles.env to turn daily-digest on")
+			if keys := offFor[name]; len(keys) > 0 {
+				fmt.Fprintf(log, "configure: set %s in jingles.env to turn %s on\n", joinNames(keys), name)
 			}
 			continue
 		}

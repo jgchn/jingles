@@ -31,13 +31,13 @@ fmt: venv
 
 # Every Go module: adapterkit/, what the engine and adapters share; each adapter in
 # adapters/, with its tests behind the engine (adapters/<name>/enginetest, on
-# engine/harness); the engine in engine/, with its tests that run adapters (engine/adaptertests)
-# and the renderer, which checks config.yaml with every adapter (engine/deploy/configure);
-# and the adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
+# engine/harness); the engine in engine/, with its tests that run adapters (engine/adaptertests);
+# the renderer, which checks config.yaml with every adapter (deploy/configure); and the
+# adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
 # (GOWORK=off), as its image builds it; the root go.work is for editors.
 GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
 	adapters/github/enginetest adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
-	engine engine/adaptertests engine/deploy/configure runtime
+	engine engine/adaptertests deploy/configure runtime
 
 # go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an
 # adapter imports only adapterkit, and the engine's binaries link no adapter.
@@ -70,10 +70,11 @@ go-fmt-check:
 
 # Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
 # applies nothing). engine/deploy/README.md says what to apply when. The renderer is its
-# own module, which links every adapter to check config.yaml, so the engine links none.
+# own module; it builds every adapter in adapters/ and checks config.yaml with each over
+# the RPC.
 engine-deploy-config:
-	cd engine/deploy/configure && GOWORK=off go build -o ../../configure .
-	cd engine && ./configure
+	cd deploy/configure && GOWORK=off go build -o configure .
+	./deploy/configure/configure
 
 # Build the Go engine's image for this machine, and check it as the cluster runs pods.
 # DOCKER=podman to use podman. CI builds and checks it for linux/amd64 (image.yml).

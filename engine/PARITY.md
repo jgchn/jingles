@@ -399,26 +399,26 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_renders_overlay_without_printing_secrets` | covered | `engine/deploy/configure/configure_test.go:TestRender` |
+| `test_renders_overlay_without_printing_secrets` | covered | `deploy/configure/configure_test.go:TestRender` |
 | `test_app_mode_renders_tokens_and_dm_user` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
-| `test_slack_keys_required_per_mode` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (github sink)` (each sink's keys; the app mode is gone) |
-| `test_bad_webhook_url_fails_without_printing_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (bad webhook)` |
+| `test_slack_keys_required_per_mode` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (github sink)` (each sink's keys; the app mode is gone) |
+| `test_bad_webhook_url_fails_without_printing_it` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (bad webhook)` |
 | `test_unknown_slack_mode_fails` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
-| `test_missing_and_placeholder_values_fail_clearly` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (placeholder)` |
-| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (old keys are ignored with a note; the control issue is gone (Decisions)) |
+| `test_missing_and_placeholder_values_fail_clearly` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (placeholder)` |
+| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `deploy/configure/configure_test.go:TestRenderValues` (old keys are ignored with a note; the control issue is gone (Decisions)) |
 | `test_bad_control_issue_fails` | dropped | the control issue goes at cutover (Decisions) |
-| `test_unknown_key_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (unknown key)` |
-| `test_storage_class_is_required` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (no storage class) |
-| `test_bad_deps_cidr_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (bad deps cidr)` |
-| `test_image_must_be_a_sha_tag_or_digest` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (moving tag)` |
-| `test_image_digest_renders` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` |
-| `test_fixer_is_off_by_default_and_on_enables_it_for_me` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
-| `test_assigner_is_off_by_default_and_on_enables_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
-| `test_bad_assigner_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
-| `test_ci_approver_is_off_by_default_and_on_enables_it` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE; the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
-| `test_ci_approver_auto_enables_it_in_auto_mode` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE=auto) |
-| `test_bad_ci_approver_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderValues` (bad approver mode) |
-| `test_bad_fixer_value_fails` | covered | `engine/deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_unknown_key_fails` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (unknown key)` |
+| `test_storage_class_is_required` | covered | `deploy/configure/configure_test.go:TestRenderValues` (no storage class) |
+| `test_bad_deps_cidr_fails` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (bad deps cidr)` |
+| `test_image_must_be_a_sha_tag_or_digest` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (moving tag)` |
+| `test_image_digest_renders` | covered | `deploy/configure/configure_test.go:TestRenderValues` |
+| `test_fixer_is_off_by_default_and_on_enables_it_for_me` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_assigner_is_off_by_default_and_on_enables_it` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_bad_assigner_value_fails` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_ci_approver_is_off_by_default_and_on_enables_it` | covered | `deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE; the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
+| `test_ci_approver_auto_enables_it_in_auto_mode` | covered | `deploy/configure/configure_test.go:TestRenderValues` (CI_APPROVER_MODE=auto) |
+| `test_bad_ci_approver_value_fails` | covered | `deploy/configure/configure_test.go:TestRenderValues` (bad approver mode) |
+| `test_bad_fixer_value_fails` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (python switch)` (the Python switches FIXER, ASSIGNER, and CI_APPROVER are refused with a pointer to DISABLE_AGENTS: an agent runs when a grant names it) |
 
 ## test_deploy_transcript.py
 

@@ -1,8 +1,7 @@
 // Package loopback runs adapters in this process as the controller reaches
 // them: each connection's adapter on its own loopback listener through serve,
 // reached over the RPC with a remote.Client. Tests run adapters over fakes
-// with it, and configure checks config.yaml with the adapters it links. The
-// controller never uses it: it reaches only adapter pods.
+// with it. The controller never uses it: it reaches only adapter pods.
 package loopback
 
 import (

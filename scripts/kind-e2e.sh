@@ -72,7 +72,7 @@ render() {
   rm -rf "$work/agents"
   cp -R "$repo/config/agents" "$work/agents"
   cp -R "$kind_dir/agents/." "$work/agents/"
-  (cd "$repo/engine/deploy/configure" && GOWORK=off go build -o "$work/configure" .)
+  (cd "$repo/deploy/configure" && GOWORK=off go build -o "$work/configure" .)
   "$work/configure" -env "$work/jingles.env" -deploy "$repo/engine/deploy" -agents "$work/agents" \
     -out "$kind_dir/generated" -repo "$src" -tokens-key "$work/adapter-tokens.key"
 }

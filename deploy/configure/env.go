@@ -5,30 +5,27 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jgchn/jingles/adapterkit/adapter"
 )
 
-// The keys of jingles.env (jingles.env.example says what each is).
+// The keys of jingles.env the deploy itself reads (jingles.env.example says
+// what each is); each adapter's deploy.yaml declares its own.
 var (
-	requiredKeys = []string{"NAMESPACE", "IMAGE", "RUNTIME_IMAGE", "STORAGE_CLASS", "GITHUB_USER", "REPOS", "GITHUB_TOKEN",
-		"GITHUB_READ_TOKEN", "LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT",
-		"DEPS_EGRESS_CIDRS", "TIMEZONE"}
-	optionalKeys = []string{"GITHUB_PUBLIC_TOKEN", "LITELLM_MODEL_ALIAS", "POSTING", "CI_APPROVER_MODE",
-		"DISABLE_AGENTS", "ISSUES_BACKFILL", "ALERT_SINK", "SLACK_WEBHOOK_URL", "ALERT_ISSUE", "GITHUB_ALERTS_TOKEN",
-		"SLACK_DIGEST_WEBHOOK_URL", "DNS_NAMESPACE", "ADAPTER_MEMORY", "ADAPTER_EGRESS_CIDRS"}
+	requiredKeys = []string{"NAMESPACE", "IMAGE", "RUNTIME_IMAGE", "STORAGE_CLASS",
+		"LITELLM_KEY", "LITELLM_BASE_URL", "LITELLM_IP", "LITELLM_PORT", "DEPS_EGRESS_CIDRS", "TIMEZONE"}
+	optionalKeys = []string{"LITELLM_MODEL_ALIAS", "CI_APPROVER_MODE", "DISABLE_AGENTS", "ISSUES_BACKFILL",
+		"ALERT_SINK", "DNS_NAMESPACE", "ADAPTER_MEMORY", "ADAPTER_EGRESS_CIDRS"}
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
-		"SLACK_MODE":                "alerts go to a Slack workflow webhook (SLACK_WEBHOOK_URL) or a GitHub issue",
-		"SLACK_BOT_TOKEN":           "the Slack app is gone until the Slack bot agent",
-		"SLACK_APP_TOKEN":           "the Slack app is gone until the Slack bot agent",
-		"SLACK_DM_USER":             "the Slack app is gone until the Slack bot agent",
-		"SLACK_TEAM_CHANNEL":        "the Slack app is gone until the Slack bot agent",
 		"CONTROL_ISSUE":             "the control issue is dropped",
 		"CLAUDE_CONFIG_REPO":        "agent files deploy as ConfigMaps from config/agents/",
 		"CLAUDE_CONFIG_REF":         "agent files deploy as ConfigMaps from config/agents/",
@@ -47,6 +44,9 @@ var (
 	}
 )
 
+// noSink is ALERT_SINK's value for no alerts.
+const noSink = "none"
+
 // values are jingles.env after checking.
 type values struct {
 	env                         map[string]string
@@ -54,26 +54,30 @@ type values struct {
 	dnsNamespace                string // of the cluster DNS pods, for the DNS egress rules
 	imageName, imageTag, digest string // one of tag and digest
 	runtimeImage                imageRef
-	adapterMemory               map[string]quantity // by adapter
+	adapterMemory               map[string]adapter.Resource // by adapter
 	adapterCIDRs                []string
-	repos                       []string
 	litellmCIDR                 string
 	litellmPort                 int
 	depsCIDRs                   []string
-	posting, ciApproverMode     string
+	ciApproverMode              string
 	issuesBackfill              bool
-	alertSink                   string
-	slackDigest                 bool // SLACK_DIGEST_WEBHOOK_URL is set: daily-digest is on
+	alertSink                   string        // an adapter, or noSink
+	adapters                    []*adapterDir // what adapters/ holds, with each one's deploy.yaml
 	disabled                    []string
 }
 
 func (v *values) get(k string) string { return v.env[k] }
 
 // parseEnv reads KEY=value lines without evaluating anything in them.
-func parseEnv(text string) (map[string]string, []string, error) {
+func parseEnv(text string, ads []*adapterDir) (map[string]string, []string, error) {
 	env := map[string]string{}
 	var notes []string
 	known := slices.Concat(requiredKeys, optionalKeys)
+	retired := maps.Clone(retiredKeys)
+	for _, a := range ads {
+		known = slices.AppendSeq(known, maps.Keys(a.deploy.Keys))
+		maps.Copy(retired, a.deploy.Retired)
+	}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -84,7 +88,7 @@ func parseEnv(text string) (map[string]string, []string, error) {
 		if !ok {
 			return nil, nil, fmt.Errorf("line %d: expected KEY=value", n)
 		}
-		if why, ok := retiredKeys[k]; ok {
+		if why, ok := retired[k]; ok {
 			notes = append(notes, fmt.Sprintf("ignoring %s: %s; delete it", k, why))
 			continue
 		}
@@ -109,19 +113,25 @@ var (
 	shaTagRE       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	digestRE       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	agentNameRE    = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	loginRE        = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 )
 
 const imageHint = "pin registry/repo:<full 40-character commit sha> or registry/repo@sha256:<digest>"
 
-// check validates env. Errors never include a secret value.
-func check(env map[string]string) (*values, error) {
+// checkEnv validates env. Errors never include a secret value.
+func checkEnv(env map[string]string, ads []*adapterDir) (*values, error) {
 	var errs []error
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	var missing []string
 	for _, k := range requiredKeys {
 		if env[k] == "" {
 			missing = append(missing, k)
+		}
+	}
+	for _, a := range ads {
+		for k, kd := range a.deploy.Keys {
+			if kd.Required && env[k] == "" {
+				missing = append(missing, k)
+			}
 		}
 	}
 	for k, val := range env {
@@ -133,16 +143,13 @@ func check(env map[string]string) (*values, error) {
 		slices.Sort(missing)
 		return nil, fmt.Errorf("fill in these values:\n  %s", strings.Join(slices.Compact(missing), "\n  "))
 	}
-	v := &values{env: env, namespace: env["NAMESPACE"], storageClass: env["STORAGE_CLASS"]}
+	v := &values{env: env, namespace: env["NAMESPACE"], storageClass: env["STORAGE_CLASS"], adapters: ads}
 	if !dnsLabelRE.MatchString(v.namespace) {
 		bad("NAMESPACE %q is not a namespace name", v.namespace)
 	}
 	v.dnsNamespace = cmp.Or(env["DNS_NAMESPACE"], baseDNSNamespace)
 	if !dnsLabelRE.MatchString(v.dnsNamespace) {
 		bad("DNS_NAMESPACE %q is not a namespace name", v.dnsNamespace)
-	}
-	if !loginRE.MatchString(env["GITHUB_USER"]) {
-		bad("GITHUB_USER %q is not a GitHub login", env["GITHUB_USER"])
 	}
 	if !dnsSubdomainRE.MatchString(v.storageClass) {
 		bad("STORAGE_CLASS %q is not a StorageClass name", v.storageClass)
@@ -156,11 +163,6 @@ func check(env map[string]string) (*values, error) {
 	v.imageName, v.imageTag, v.digest = img.name, img.tag, img.digest
 	if v.runtimeImage, err = parseImage("RUNTIME_IMAGE", env["RUNTIME_IMAGE"]); err != nil {
 		errs = append(errs, err)
-	}
-	for _, r := range strings.Split(env["REPOS"], ",") {
-		if r = strings.TrimSpace(r); r != "" {
-			v.repos = append(v.repos, r)
-		}
 	}
 	if u, err := url.Parse(env["LITELLM_BASE_URL"]); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		bad("LITELLM_BASE_URL must be an http(s) URL")
@@ -198,25 +200,28 @@ func check(env map[string]string) (*values, error) {
 		errs = append(errs, err)
 	}
 
-	v.posting = oneOf(env, "POSTING", "auto", []string{"manual", "auto"}, &errs)
 	v.ciApproverMode = oneOf(env, "CI_APPROVER_MODE", "auto", []string{"suggest", "auto"}, &errs)
 	v.issuesBackfill = oneOf(env, "ISSUES_BACKFILL", "true", []string{"true", "false"}, &errs) == "true"
-	v.alertSink = oneOf(env, "ALERT_SINK", "slack", []string{"slack", "github", "none"}, &errs)
-	switch v.alertSink {
-	case "slack":
-		// Never echo the URL: it is a credential.
-		if !strings.HasPrefix(env["SLACK_WEBHOOK_URL"], "https://hooks.slack.com/") {
-			bad("ALERT_SINK=slack needs SLACK_WEBHOOK_URL, starting with https://hooks.slack.com/")
-		}
-	case "github":
-		if env["ALERT_ISSUE"] == "" || env["GITHUB_ALERTS_TOKEN"] == "" {
-			bad("ALERT_SINK=github needs ALERT_ISSUE and GITHUB_ALERTS_TOKEN")
+	sinks, def := []string{noSink}, noSink
+	for _, a := range ads {
+		errs = append(errs, a.checkKeys(env))
+		if al := a.deploy.Alerts; al != nil {
+			sinks = append(sinks, a.name)
+			if al.Default {
+				def = a.name
+			}
 		}
 	}
-	if u := env["SLACK_DIGEST_WEBHOOK_URL"]; u != "" {
-		v.slackDigest = true
-		if !strings.HasPrefix(u, "https://hooks.slack.com/") {
-			bad("SLACK_DIGEST_WEBHOOK_URL must start with https://hooks.slack.com/")
+	v.alertSink = oneOf(env, "ALERT_SINK", def, sinks, &errs)
+	if a := v.sink(); a != nil {
+		var unset []string
+		for _, k := range a.deploy.Alerts.Needs {
+			if env[k] == "" {
+				unset = append(unset, k)
+			}
+		}
+		if len(unset) > 0 {
+			bad("ALERT_SINK=%s needs %s", a.name, joinNames(a.deploy.Alerts.Needs))
 		}
 	}
 	for _, a := range strings.Split(env["DISABLE_AGENTS"], ",") {
@@ -229,6 +234,38 @@ func check(env map[string]string) (*values, error) {
 		v.disabled = append(v.disabled, a)
 	}
 	return v, errors.Join(errs...)
+}
+
+// sink is the adapter ALERT_SINK names; nil for none.
+func (v *values) sink() *adapterDir {
+	for _, a := range v.adapters {
+		if a.name == v.alertSink && a.deploy.Alerts != nil {
+			return a
+		}
+	}
+	return nil
+}
+
+// checkKeys checks env's values of a's keys and fills in their defaults.
+// Errors never include a value.
+func (a *adapterDir) checkKeys(env map[string]string) error {
+	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(a.deploy.Keys)) {
+		kd := a.deploy.Keys[k]
+		if env[k] == "" {
+			if kd.Default != "" {
+				env[k] = kd.Default
+			}
+			continue
+		}
+		if len(kd.OneOf) > 0 && !slices.Contains(kd.OneOf, env[k]) {
+			errs = append(errs, fmt.Errorf("%s must be one of %s", k, strings.Join(kd.OneOf, ", ")))
+		}
+		if kd.re != nil && !kd.re.MatchString(env[k]) {
+			errs = append(errs, fmt.Errorf("%s must %s", k, cmp.Or(kd.Must, "match "+kd.Match)))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // imageRef is an image pinned by a commit sha tag or a digest.
@@ -274,8 +311,8 @@ var quantityRE = regexp.MustCompile(`^[1-9][0-9]*(Mi|Gi)$`)
 
 // adapterMemory reads ADAPTER_MEMORY: adapter=request/limit pairs, such as
 // github=768Mi/1536Mi, comma-separated.
-func adapterMemory(s string) (map[string]quantity, error) {
-	out := map[string]quantity{}
+func adapterMemory(s string) (map[string]adapter.Resource, error) {
+	out := map[string]adapter.Resource{}
 	for _, pair := range strings.Split(s, ",") {
 		if pair = strings.TrimSpace(pair); pair == "" {
 			continue
@@ -285,7 +322,7 @@ func adapterMemory(s string) (map[string]quantity, error) {
 		if !agentNameRE.MatchString(name) || !quantityRE.MatchString(req) || !quantityRE.MatchString(lim) {
 			return nil, fmt.Errorf("ADAPTER_MEMORY: want adapter=request/limit, such as github=768Mi/1536Mi, got %q", pair)
 		}
-		out[name] = quantity{req, lim}
+		out[name] = adapter.Resource{Request: req, Limit: lim}
 	}
 	return out, nil
 }

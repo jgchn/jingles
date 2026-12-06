@@ -60,7 +60,7 @@ func secretsOf(spec any) []string {
 // else; the built-ins mount only their tokens.
 func TestAdapterPodSecrets(t *testing.T) {
 	e := env(t, map[string]string{"SLACK_DIGEST_WEBHOOK_URL": "https://hooks.slack.com/services/digest-secret", "ADAPTER_MEMORY": "slack=300Mi/600Mi"})
-	out, log, err := run(t, e, "../../../config/agents")
+	out, log, err := run(t, e, "../../config/agents")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, log)
 	}
@@ -258,16 +258,16 @@ func untar(t *testing.T, b []byte) map[string]string {
 // The GitHub adapter's source is what its build reaches, at the repo's paths,
 // and the same bytes every time.
 func TestSourceTarball(t *testing.T) {
-	tools := toolPackages("github")
+	tools := toolPackages(testAdapters(t), "github")
 	if len(tools) == 0 {
 		t.Fatal("the GitHub adapter lists no tools")
 	}
-	b, err := sourceTarball("../../..", "github", tools...)
+	b, err := sourceTarball(repoRoot, "github", tools...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("%d bytes of %d", len(b), maxSourceBytes)
-	again, err := sourceTarball("../../..", "github", tools...)
+	again, err := sourceTarball(repoRoot, "github", tools...)
 	if err != nil || !bytes.Equal(b, again) {
 		t.Fatalf("not deterministic: %v", err)
 	}

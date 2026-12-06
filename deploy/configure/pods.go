@@ -16,7 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
+	"github.com/jgchn/jingles/engine/check"
 )
 
 // Where an adapter pod finds what it is given, and what it serves on. Its
@@ -34,32 +37,22 @@ const (
 	adapterSA      = "jingles-adapter"
 	maxServiceName = 63 // a Service name is a DNS label
 	// The key of a connection's token Secret, the file the controller reads
-	// (engine/internal/host.TokenFile).
+	// (the engine's host.TokenFile).
 	tokenKeyName = "token"
 )
 
-// connDataDir is connection conn's DataDir, as engine/internal/host.DataDir
+// connDataDir is connection conn's DataDir, as the engine's host.DataDir
 // gives it to the adapter.
 func connDataDir(dataDir, conn string) string { return filepath.Join(dataDir, "adapters", conn) }
 
-// quantity is a resource's request and limit.
-type quantity struct{ request, limit string }
-
-// pod is what an adapter's pods get. The memory limit covers a cold build of
-// the adapter (runtime/supervisor sets GOMEMLIMIT from it), whose largest
-// package sets the peak; ADAPTER_MEMORY overrides the memory.
-type pod struct {
-	mem, cpu quantity
-	readRuns bool // the runs' dirs, read-only
+// defaultPod is an adapter pod's resources when its Info.Pod leaves them
+// zero. The memory limit covers a cold build of the adapter (runtime/supervisor
+// sets GOMEMLIMIT from it), whose largest package sets the peak;
+// ADAPTER_MEMORY overrides the memory.
+var defaultPod = adapter.Pod{
+	Memory: adapter.Resource{Request: "256Mi", Limit: "512Mi"},
+	CPU:    adapter.Resource{Request: "100m", Limit: "1"},
 }
-
-var (
-	pods = map[string]pod{
-		// The push built-in reads the bundle a run leaves in its run dir.
-		"github": {quantity{"512Mi", "1Gi"}, quantity{"500m", "2"}, true},
-	}
-	otherPod = pod{mem: quantity{"256Mi", "512Mi"}, cpu: quantity{"100m", "1"}}
-)
 
 // tokenKey reads the key adapter tokens are derived from, creating it on the
 // first render. Kept beside jingles.env, never in generated/ (which every render
@@ -97,7 +90,7 @@ func adapterToken(key []byte, conn string) string {
 }
 
 // tokenMounts mounts every connection's adapter token into the controller, at
-// config.AdapterTokensDir/<connection>/token.
+// check.AdapterTokensDir/<connection>/token.
 func tokenMounts(origins []string) patch {
 	var ops []op
 	for _, conn := range origins {
@@ -107,7 +100,7 @@ func tokenMounts(origins []string) patch {
 				"name": vol, "secret": map[string]any{"secretName": adapterPrefix + conn},
 			}},
 			op{"add", "/spec/template/spec/containers/0/volumeMounts/-", map[string]any{
-				"name": vol, "mountPath": config.AdapterTokensDir + "/" + conn, "readOnly": true,
+				"name": vol, "mountPath": check.AdapterTokensDir + "/" + conn, "readOnly": true,
 			}})
 	}
 	return jsonPatch("Deployment", "jingles-controller", ops...)
@@ -116,7 +109,7 @@ func tokenMounts(origins []string) patch {
 // adapterPods writes the adapters overlay into dir: per adapter in use, its
 // source ConfigMap; per connection (a built-in's too), its Deployment and
 // Service.
-func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization, error) {
+func adapterPods(dir, repo string, v *values, cfg *check.Config) (kustomization, error) {
 	k := kustomization{
 		APIVersion: "kustomize.config.k8s.io/v1beta1", Kind: "Kustomization",
 		Namespace: v.namespace, Labels: partOf(),
@@ -131,7 +124,7 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 		if sources[name] != "" {
 			continue
 		}
-		tarball, err := sourceTarball(repo, name, toolPackages(name)...)
+		tarball, err := sourceTarball(repo, name, toolPackages(v.adapters, name)...)
 		if err != nil {
 			return k, err
 		}
@@ -157,8 +150,9 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 			secrets = cn.Secrets
 		}
 		file := conn + ".yaml"
+		inf, _ := info(v.adapters, adapters[conn])
 		objs := []any{
-			adapterDeployment(conn, adapters[conn], sources[adapters[conn]], secrets, cfg.Cluster.DataDir, toolsRetain(cfg), v),
+			adapterDeployment(conn, inf, sources[adapters[conn]], secrets, cfg.Cluster.DataDir, toolsRetain(cfg), v),
 			adapterService(conn),
 		}
 		if err := writeObjects(filepath.Join(dir, file), objs...); err != nil {
@@ -173,7 +167,7 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 // being current: past the longest a run lasts, limits.agent_timeout plus the
 // engine's grace, with room for a pod that waited to start, since a run
 // mounts the tools it pinned at launch.
-func toolsRetain(cfg *config.Config) time.Duration {
+func toolsRetain(cfg *check.Config) time.Duration {
 	return time.Duration(cfg.Limits.AgentTimeout) + time.Hour
 }
 
@@ -181,18 +175,21 @@ func toolsRetain(cfg *config.Config) time.Duration {
 // with only conn's Secrets and token. A new source is a new pod spec: the new
 // pod turns ready only once its build and self-check pass, and until then the
 // old one keeps serving (maxUnavailable 0).
-func adapterDeployment(conn, adp, source string, secrets map[string]string, dataDir string, retain time.Duration, v *values) map[string]any {
-	d, ok := pods[adp]
-	if !ok {
-		d = otherPod
+func adapterDeployment(conn string, inf rpc.Info, source string, secrets map[string]string, dataDir string, retain time.Duration, v *values) map[string]any {
+	adp, d := inf.Name, inf.Pod
+	if d.Memory == (adapter.Resource{}) {
+		d.Memory = defaultPod.Memory
+	}
+	if d.CPU == (adapter.Resource{}) {
+		d.CPU = defaultPod.CPU
 	}
 	if m, ok := v.adapterMemory[adp]; ok {
-		d.mem = m
+		d.Memory = m
 	}
 	labels := map[string]string{"app.kubernetes.io/name": "jingles", "jingles.io/role": "adapter", connLabel: conn}
 	data := connDataDir(dataDir, conn)
-	cache := filepath.Join(dataDir, "cache", "adapters", conn)
-	tokenDir := config.AdapterTokensDir + "/" + conn
+	cache := core.AdapterCacheDir(dataDir, conn)
+	tokenDir := check.AdapterTokensDir + "/" + conn
 	env := []any{
 		envVar("JINGLES_RUNTIME_ADAPTER", adp),
 		envVar("JINGLES_RUNTIME_CACHE", cache),
@@ -211,7 +208,7 @@ func adapterDeployment(conn, adp, source string, secrets map[string]string, data
 		mount("home", "/home/jingles", false),
 	}
 	dirs := []string{data, cache}
-	if d.readRuns {
+	if d.ReadRuns {
 		runs := filepath.Join(dataDir, "runs")
 		mounts = append(mounts, subPath("data", runs, rel(dataDir, runs), true))
 		dirs = append(dirs, runs)
@@ -229,15 +226,20 @@ func adapterDeployment(conn, adp, source string, secrets map[string]string, data
 	// The connection's Secrets, one directory per role, as serve.ReadSecrets reads
 	// them; no other connection's.
 	for _, role := range slices.Sorted(maps.Keys(secrets)) {
-		vol := config.SecretVolume(conn, role)
+		vol := check.SecretVolume(conn, role)
 		volumes = append(volumes, map[string]any{"name": vol, "secret": map[string]any{"secretName": secrets[role]}})
 		mounts = append(mounts, mount(vol, secretsDir+"/"+conn+"/"+role, true))
 	}
-	if conn == "github" {
-		// The GitHub adapter takes the optional public token of the connection
-		// named github from the environment (adapters/github/wire).
-		env = append(env, map[string]any{"name": "GITHUB_PUBLIC_TOKEN", "valueFrom": map[string]any{
-			"secretKeyRef": map[string]any{"name": "jingles-github-public", "key": "GITHUB_PUBLIC_TOKEN", "optional": true}}})
+	// What the adapter takes from Secrets in its environment (Info.Pod.Env).
+	for _, e := range d.Env {
+		if e.Connection != "" && e.Connection != conn {
+			continue
+		}
+		ref := map[string]any{"name": e.Secret, "key": e.Key}
+		if e.Optional {
+			ref["optional"] = true
+		}
+		env = append(env, map[string]any{"name": e.Name, "valueFrom": map[string]any{"secretKeyRef": ref}})
 	}
 	restricted := map[string]any{
 		"allowPrivilegeEscalation": false,
@@ -251,7 +253,7 @@ func adapterDeployment(conn, adp, source string, secrets map[string]string, data
 		"name": "dirs", "image": runtimeImage, "imagePullPolicy": "IfNotPresent",
 		"command":         []any{"sh", "-ec", `umask 002; mkdir -p "$@"`, "dirs"},
 		"args":            toAny(dirs),
-		"resources":       resources(quantity{"32Mi", "64Mi"}, quantity{"10m", "100m"}),
+		"resources":       resources(adapter.Resource{Request: "32Mi", Limit: "64Mi"}, adapter.Resource{Request: "10m", Limit: "100m"}),
 		"securityContext": restricted,
 		"volumeMounts":    []any{mount("data", dataDir, false)},
 	}
@@ -285,7 +287,7 @@ func adapterDeployment(conn, adp, source string, secrets map[string]string, data
 						"livenessProbe": map[string]any{
 							"httpGet": map[string]any{"path": "/healthz", "port": "health"}, "periodSeconds": 20, "timeoutSeconds": 5, "failureThreshold": 3,
 						},
-						"resources":       resources(d.mem, d.cpu),
+						"resources":       resources(d.Memory, d.CPU),
 						"securityContext": restricted,
 						"volumeMounts":    mounts,
 					}},
@@ -330,10 +332,10 @@ func rel(base, p string) string {
 	return filepath.ToSlash(r)
 }
 
-func resources(mem, cpu quantity) map[string]any {
+func resources(mem, cpu adapter.Resource) map[string]any {
 	return map[string]any{
-		"requests": map[string]any{"cpu": cpu.request, "memory": mem.request},
-		"limits":   map[string]any{"cpu": cpu.limit, "memory": mem.limit},
+		"requests": map[string]any{"cpu": cpu.Request, "memory": mem.Request},
+		"limits":   map[string]any{"cpu": cpu.Limit, "memory": mem.Limit},
 	}
 }
 

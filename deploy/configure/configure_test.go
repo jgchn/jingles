@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -14,7 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/internal/config"
+	"github.com/jgchn/jingles/engine/check"
 )
 
 const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -22,7 +21,7 @@ const sha = "0123456789abcdef0123456789abcdef01234567"
 // env is jingles.env.example with every REPLACE_ME filled in and the overrides.
 func env(t *testing.T, overrides map[string]string) string {
 	t.Helper()
-	b, err := os.ReadFile("../jingles.env.example")
+	b, err := os.ReadFile("../../engine/deploy/jingles.env.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +66,7 @@ func runIn(t *testing.T, dir, envText, agents string) (string, string, error) {
 	}
 	out := filepath.Join(dir, "generated")
 	var log bytes.Buffer
-	err := configure(options{env: envFile, deploy: "..", agents: agents, out: out, repo: "../../.."}, &log)
+	err := configure(options{env: envFile, deploy: "../../engine/deploy", agents: agents, out: out, repo: repoRoot, built: testAdapters(t)}, &log)
 	return out, log.String(), err
 }
 
@@ -88,12 +87,11 @@ func TestRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse(b)
+	cfg, err := check.ParseConfig(b)
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
-	cfg, _, done, err := checkAdapters(context.Background(), cfg)
-	defer done()
+	cfg, err = checkConfig(t, cfg)
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
@@ -134,7 +132,7 @@ func TestRenderGitHubAlerts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse(b)
+	cfg, err := check.ParseConfig(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,11 +179,11 @@ func TestRenderRefuses(t *testing.T) {
 
 // Every grants file is merged, and a key two of them set fails loudly.
 func TestDuplicateGrantKeys(t *testing.T) {
-	v, err := check(mustParseEnv(t, env(t, nil)))
+	v, err := checkEnv(mustParseEnv(t, env(t, nil)), testAdapters(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := os.ReadFile("../settings.yaml")
+	settings, err := os.ReadFile("../../engine/deploy/settings.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +200,7 @@ func TestDuplicateGrantKeys(t *testing.T) {
 		"image from grant": {map[string][]byte{"a.yaml": []byte("images:\n  agent: x\n")}, "images.agent is set in both jingles.env"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := buildConfig(settings, c.grants, v)
+			_, _, _, err := buildConfig(settings, c.grants, v)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}
@@ -212,7 +210,7 @@ func TestDuplicateGrantKeys(t *testing.T) {
 
 func mustParseEnv(t *testing.T, text string) map[string]string {
 	t.Helper()
-	m, _, err := parseEnv(text)
+	m, _, err := parseEnv(text, testAdapters(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +399,7 @@ func TestKustomize(t *testing.T) {
 		}
 	}
 	for _, conn := range []string{"github", alertsSlackConn, "jingles", "schedule"} {
-		if !slices.Contains(mounts, config.AdapterTokensDir+"/"+conn) {
+		if !slices.Contains(mounts, check.AdapterTokensDir+"/"+conn) {
 			t.Errorf("the controller does not mount %s's adapter token: %v", conn, mounts)
 		}
 		find(t, objs, "Secret", adapterPrefix+conn)
@@ -429,7 +427,7 @@ func TestKustomize(t *testing.T) {
 
 // The repo's own agent files and grants render, once their grants have landed.
 func TestRenderRepoAgents(t *testing.T) {
-	agents := "../../../config/agents"
+	agents := "../../config/agents"
 	if _, err := os.Stat(filepath.Join(agents, "grants", "core.yaml")); err != nil {
 		t.Skip("config/agents/grants/core.yaml, with the shared actions, has not landed")
 	}
@@ -457,7 +455,7 @@ func TestRenderValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse(b)
+	cfg, err := check.ParseConfig(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +489,7 @@ func TestRenderValues(t *testing.T) {
 // daily-digest is on only with SLACK_DIGEST_WEBHOOK_URL: configure adds its
 // connection and Secret, and without them drops its grant.
 func TestDigestConnection(t *testing.T) {
-	agents := "../../../config/agents"
+	agents := "../../config/agents"
 	for _, url := range []string{"", "https://hooks.slack.com/services/digest-secret"} {
 		out, log, err := run(t, env(t, map[string]string{"SLACK_DIGEST_WEBHOOK_URL": url}), agents)
 		if err != nil {
@@ -501,7 +499,7 @@ func TestDigestConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := config.Parse(b)
+		cfg, err := check.ParseConfig(b)
 		if err != nil {
 			t.Fatal(err)
 		}
