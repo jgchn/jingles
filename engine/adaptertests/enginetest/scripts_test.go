@@ -32,8 +32,8 @@ func TestShippedScriptAgents(t *testing.T) {
 	})
 
 	// tests/test_handoff.py: a READY self-review of the implementer's draft, with
-	// green CI and no conflict, hands it to people, in place of the ready ping, and
-	// the undraft that follows is no new review.
+	// green CI and no conflict, hands it to people, in place of the ready ping. The
+	// undraft runs CI again, so the reviewer looks again once that CI passes.
 	t.Run("a READY of the implementer's draft hands it off", func(t *testing.T) {
 		h := newHarness(t)
 		draft := func(opts ...prOpt) *ghclient.PR {
@@ -47,12 +47,21 @@ func TestShippedScriptAgents(t *testing.T) {
 		h.step() // the ready ping of a draft goes; pr-handoff starts
 		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/running/a")
 		h.finish(5, "READY_FOR_REVIEW", "Marked the draft PR ready for review and requested @erin.")
-		h.gh.set(draft(func(p *ghclient.PR) { p.Draft = false }))
+		ready := func(p *ghclient.PR) { p.Draft = false }
+		h.gh.set(draft(ready, checks(pending)))
 		h.step()
-		h.step()
+		h.step() // held for the CI the undraft started
 		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/succeeded/a")
 		if got := h.pings.kinds(); !slices.Equal(got, []string{"handed_off"}) || !strings.Contains(h.pings.sent[0].Text, "requested @erin") {
 			t.Errorf("pings = %+v", h.pings.sent)
+		}
+		h.gh.quietly(draft(ready, checks(green)))
+		h.step()
+		h.wantRuns(5, "reviewer/first_sight/succeeded/a", "handoff/ready/succeeded/a", "reviewer/new_code/running/a")
+		h.finish(5, "READY", "")
+		h.step() // now the ready ping
+		if got := h.pings.kinds(); !slices.Equal(got, []string{"handed_off", "ready"}) {
+			t.Errorf("pings = %q", got)
 		}
 
 		// Not my other PRs, drafts included: a READY of one pings as ever.
@@ -61,7 +70,7 @@ func TestShippedScriptAgents(t *testing.T) {
 		h.finish(6, "READY", "")
 		h.step()
 		h.wantRuns(6, "reviewer/first_sight/succeeded/a")
-		if got := h.pings.kinds(); !slices.Equal(got, []string{"handed_off", "ready"}) {
+		if got := h.pings.kinds(); !slices.Equal(got, []string{"handed_off", "ready", "ready"}) {
 			t.Errorf("pings = %q", got)
 		}
 	})
