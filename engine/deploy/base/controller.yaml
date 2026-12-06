@@ -1,5 +1,5 @@
 # The Go controller: one process running the engine loop, api-proxy (8082, agent pods'
-# only way to GitHub), the sandbox API (8081), the host API (8083, adapter pods' calls
+# only way to outside systems), the sandbox API (8081), the host API (8083, adapter pods' calls
 # back), and /healthz (8080, no data) for the kubelet. It holds no connection's Secret:
 # each adapter pod mounts its own (../configure renders them). configure mounts each
 # connection's adapter token at /var/run/jingles/adapters/<connection>/token.
@@ -67,7 +67,7 @@ spec:
             httpGet: { path: /healthz, port: health }
             periodSeconds: 10
             timeoutSeconds: 5
-          # Sized when the mirrors were fetched here; the GitHub adapter's pods fetch them now.
+          # Sized when checkouts were fetched here; adapter pods fetch them now.
           resources:
             requests: { cpu: 250m, memory: 1Gi }
             limits: { cpu: "1", memory: 2Gi }

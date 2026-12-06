@@ -64,7 +64,7 @@ func TestBaseChecks(t *testing.T) {
 	if v.Actions["public.read"].Reach == "" || v.Actions["pr.read"].Reach != "" {
 		t.Errorf("a public read's reach: %+v", v.Actions)
 	}
-	if v.Scopes["filed"].Target != adapter.TargetRepo || v.Scopes["own"].Target != "" {
+	if v.Scopes["filed"].Target != TargetRepo || v.Scopes["own"].Target != "" {
 		t.Errorf("scope targets: %+v", v.Scopes)
 	}
 	voc, err := Parse(adapter.Connection{Actions: definitions(t, base).Actions, Scopes: definitions(t, base).Scopes, Values: definitions(t, base).Values})

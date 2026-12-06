@@ -48,7 +48,7 @@ const (
 type Connections struct {
 	Registry *Registry
 	// Adapters are the connections to reach and the adapter each must be:
-	// config.yaml's connections and the built-ins.
+	// config.yaml's connections.
 	Adapters func() map[string]string
 	// Connection is what connection name is opened with. An error wrapping
 	// ErrUnavailable means it may not be opened now (it failed its check).

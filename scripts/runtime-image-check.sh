@@ -82,7 +82,7 @@ code=$("$docker" inspect -f '{{.State.ExitCode}}' "$name")
 "$docker" logs "$name" 2>&1 | tail -5
 [ "$code" = 0 ] || { echo "exit $code after SIGTERM, want 0"; exit 1; }
 
-# The GitHub adapter pod's limits.memory (engine/deploy/configure, pods.go).
+# The GitHub adapter pod's limits.memory (its Info.Pod, adapters/github).
 echo "== image-only adapter tests as UID $uid"
 (cd "$repo" && git ls-files adapterkit adapters/github \
   | while read -r f; do mkdir -p "$work/test/$(dirname "$f")" && cp "$f" "$work/test/$f"; done)

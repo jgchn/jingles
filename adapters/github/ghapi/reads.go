@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 const (
@@ -36,7 +36,7 @@ func acceptHeader(c *call) http.Header {
 // followRedirect follows a read's redirects, only over https to hosts the action
 // declares, and without any token: the target is a signed URL. It keeps the
 // tail of what it reads, or with redirect_body: whole all of it, up to MaxRead.
-func (p *API) followRedirect(ctx context.Context, resp *core.Response, a *ghconf.Action) (*core.Response, *refusal, error) {
+func (p *API) followRedirect(ctx context.Context, resp *ghcore.Response, a *ghconf.Action) (*ghcore.Response, *refusal, error) {
 	hosts := a.RedirectHosts
 	client := *p.d.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -74,7 +74,7 @@ func (p *API) followRedirect(ctx context.Context, resp *core.Response, a *ghconf
 		if err != nil {
 			return nil, nil, err
 		}
-		resp = &core.Response{Status: hr.StatusCode, Header: hr.Header, Body: body}
+		resp = &ghcore.Response{Status: hr.StatusCode, Header: hr.Header, Body: body}
 	}
 	return resp, nil, nil
 }
@@ -99,7 +99,7 @@ func tail(r io.Reader, n int) ([]byte, error) {
 }
 
 // capBody keeps a log read's tail, and refuses any other read over MaxRead.
-func capBody(resp *core.Response, keepTail bool) *refusal {
+func capBody(resp *ghcore.Response, keepTail bool) *refusal {
 	switch {
 	case keepTail && len(resp.Body) > LogTail:
 		resp.Body = resp.Body[len(resp.Body)-LogTail:]

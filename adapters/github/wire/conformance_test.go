@@ -20,6 +20,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/yamlutil"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/githubtest"
 	"github.com/jgchn/jingles/adapters/github/markers"
@@ -85,7 +86,7 @@ func TestConformance(t *testing.T) {
 	old := "0123456789abcdef0123456789abcdef01234567"
 	stale := fake.AddReview(pr, "APPROVED", old, markers.WithMarker("Looks good.", markers.Marker{Agent: "pr-reviewer", Run: 9, Call: 1, SHA: old}))
 
-	settings, err := ghadapter.CheckSettings(map[string]any{"repos": []any{repo}, "posting": map[string]any{"default": "auto"}})
+	settings, err := ghadapter.CheckSettings(map[string]any{"posting": map[string]any{"default": "auto"}}, []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func TestConformance(t *testing.T) {
 
 	actions, scopes := shipped(t)
 	key := func(kind core.SubjectKind, n int) core.SubjectKey { return ghclient.Key(conn, kind, repo, n) }
-	prKey := key(core.KindPR, pr)
+	prKey := key(ghcore.KindPR, pr)
 	h := adaptertest.NewHost()
 	run := func(id int64, agent string) *core.Run {
 		r := &core.Run{ID: id, Agent: agent, Subject: prKey, Version: head, Status: core.RunRunning}
@@ -132,19 +133,19 @@ func TestConformance(t *testing.T) {
 	conformance.Run(t, conformance.Config{
 		Info: wire.Info,
 		Connection: adapter.Connection{
-			Name: conn, Owner: owner, Repos: []string{repo}, Settings: settings, Values: values,
+			Name: conn, Owner: owner, Scope: []string{repo}, Settings: settings, Values: values,
 			Secrets: map[string][]byte{"write": []byte("write-token"), "read": []byte("read-token")},
 			Actions: actions, Scopes: scopes,
 			DataDir: filepath.Join(root, "data"), RunsDir: filepath.Join(root, "runs"),
 		},
 		Host: h,
 		Polls: []conformance.Poll{
-			{Name: "pr", Watch: watch(core.KindPR), Check: func(t *testing.T, first, _ []adapter.Change) {
+			{Name: "pr", Watch: watch(ghcore.KindPR), Check: func(t *testing.T, first, _ []adapter.Change) {
 				if s := has(first, prKey); s == nil || s.Version() != head {
 					t.Errorf("the PR at %s is not listed: %+v", head, first)
 				}
 			}},
-			{Name: "pr pushed", Watch: watch(core.KindPR),
+			{Name: "pr pushed", Watch: watch(ghcore.KindPR),
 				Between: func(*testing.T) {
 					githubtest.Branch(bare, "fix", map[string]string{"route.go": "package sim // fixed\n"})
 				},
@@ -153,14 +154,14 @@ func TestConformance(t *testing.T) {
 						t.Errorf("the push is not a new version: %+v", second)
 					}
 				}},
-			{Name: "issue refreshed", Watch: watch(core.KindIssue), Refresh: true, Check: func(t *testing.T, first, _ []adapter.Change) {
-				if s := has(first, key(core.KindIssue, issue)); s == nil || !s.Open() {
+			{Name: "issue refreshed", Watch: watch(ghcore.KindIssue), Refresh: true, Check: func(t *testing.T, first, _ []adapter.Change) {
+				if s := has(first, key(ghcore.KindIssue, issue)); s == nil || !s.Open() {
 					t.Errorf("the open issue is not listed: %+v", first)
 				}
 			}},
-			{Name: "issue closed within", Watch: func() adapter.Watch { w := watch(core.KindIssue); w.ClosedWithin = 24 * time.Hour; return w }(),
+			{Name: "issue closed within", Watch: func() adapter.Watch { w := watch(ghcore.KindIssue); w.ClosedWithin = 24 * time.Hour; return w }(),
 				Check: func(t *testing.T, first, _ []adapter.Change) {
-					if s := has(first, key(core.KindIssue, closed)); s == nil || s.Open() {
+					if s := has(first, key(ghcore.KindIssue, closed)); s == nil || s.Open() {
 						t.Errorf("the closed issue is not listed closed: %+v", first)
 					}
 				}},

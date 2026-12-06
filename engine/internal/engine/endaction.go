@@ -15,7 +15,7 @@ import (
 // endAction carries out the do: of the state a run ended in, through the adapter
 // of the subject's connection. Its grant entry is checked again here, since the
 // grant can change after the agent file loaded. It acts only on an open subject
-// of its kind; the adapter decides whether it waits for me (GitHub's manual mode).
+// of its kind; the adapter decides whether it waits for me (a manual mode).
 // One whose adapter cannot be reached waits for it (Store.SetEndActionDue), and
 // applyWaitingEnds carries it out once the connection is back. It reports
 // whether the action waits.
@@ -31,7 +31,7 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 			e.alert(ctx, "config", fmt.Sprintf("%s: ends.%s.do: %s needs %s in its grant; skipped on %s", a.Name, state, end.Do, act.Grant, key), &key)
 			return nil
 		}
-		if key.Kind != act.Kind || !isOpen(snap.CEL()) {
+		if key.Kind != act.Kind || !snap.Open() {
 			return nil
 		}
 		h, err := e.d.Sources.Handle(ctx, key.Origin)

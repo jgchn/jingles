@@ -5,8 +5,8 @@
 # say which PRs reached READY.
 #
 # configure renders Secret jingles-slack-digest from SLACK_DIGEST_WEBHOOK_URL in
-# jingles.env; when that is empty it drops both the grant and the connection, so a
-# deploy without the webhook still starts, with the digest off.
+# jingles.env (adapters/slack/deploy.yaml); when that is empty it drops both the grant
+# and the connection, so a deploy without the webhook still starts, with the digest off.
 
 agents:
   daily-digest:

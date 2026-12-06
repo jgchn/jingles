@@ -3,7 +3,9 @@
 // (adapters/<name>/ and adapterkit/, laid out as in the repo), builds
 // adapters/<name> into a cache on the PVC keyed by the source hash (a restart
 // with the same source does not build again), runs the binary with -self-check
-// to check its interface version and schemas, and then runs it as a child,
+// to check its interface version and schemas, builds the run-pod tools its
+// Info lists into CacheDir/tools/<key> and points CacheDir/tools/current there
+// (what the controller pins a run's tools to), and then runs it as a child,
 // forwarding SIGTERM and exiting with its status.
 //
 // Readiness is the supervisor's own health port, since the adapter's /v1/info
@@ -44,7 +46,8 @@ const (
 	EnvAdapter = "JINGLES_RUNTIME_ADAPTER"
 	// EnvSource is the mounted source tarball; DefaultSource when unset.
 	EnvSource = "JINGLES_RUNTIME_SOURCE"
-	// EnvCache is the PVC directory for built binaries (bin/) and, unless
+	// EnvCache is the PVC directory for built binaries (bin/), built tools
+	// (tools/, core.ToolsDir), and, unless
 	// GOCACHE or GOMODCACHE say otherwise, the Go build and module caches
 	// (gocache/, gomod/).
 	EnvCache = "JINGLES_RUNTIME_CACHE"
@@ -53,11 +56,17 @@ const (
 	EnvWork = "JINGLES_RUNTIME_WORK"
 	// EnvHealthAddr is the health port's address; DefaultHealthAddr when unset.
 	EnvHealthAddr = "JINGLES_RUNTIME_HEALTH_ADDR"
+	// EnvToolsRetain is how long a tools directory stays after it stops being
+	// current, a Go duration; DefaultToolsRetain when unset. It must be past
+	// the longest a run may last, since a run mounts the key it pinned at launch.
+	EnvToolsRetain = "JINGLES_RUNTIME_TOOLS_RETAIN"
 )
 
 const (
 	DefaultSource     = "/etc/jingles/adapter/source.tar.gz"
 	DefaultHealthAddr = ":8091"
+	// DefaultToolsRetain is well past any run's timeout.
+	DefaultToolsRetain = 24 * time.Hour
 	// AlertKind is the kind of the alert a failed build or self-check sends.
 	AlertKind = "adapter"
 	// alertLines is how much of a build's output the alert carries.
@@ -69,7 +78,7 @@ type Config struct {
 	Adapter     string // adapters/<Adapter> in the source
 	Source      string // the source tarball
 	WorkDir     string // emptied, then the source is unpacked in WorkDir/src
-	CacheDir    string // built binaries, in CacheDir/bin
+	CacheDir    string // built binaries, in CacheDir/bin, and tools, in CacheDir/tools
 	GoCache     string
 	GoModCache  string
 	HealthAddr  string
@@ -80,6 +89,9 @@ type Config struct {
 	Log         *slog.Logger
 	// AlertRetry is how long to wait before sending a failed alert again.
 	AlertRetry time.Duration
+	// ToolsRetain is how long a tools directory stays after it stops being
+	// current (EnvToolsRetain).
+	ToolsRetain time.Duration
 
 	cgroupMemoryMax string
 }
@@ -98,10 +110,18 @@ func FromEnv() (Config, error) {
 		HostURL:         os.Getenv(serve.EnvHostURL),
 		Log:             slog.Default(),
 		AlertRetry:      30 * time.Second,
+		ToolsRetain:     DefaultToolsRetain,
 		cgroupMemoryMax: "/sys/fs/cgroup/memory.max",
 	}
 	if c.Adapter == "" || c.CacheDir == "" {
 		return c, fmt.Errorf("%s and %s must be set", EnvAdapter, EnvCache)
+	}
+	if v := os.Getenv(EnvToolsRetain); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, fmt.Errorf("%s: want a positive duration, got %q", EnvToolsRetain, v)
+		}
+		c.ToolsRetain = d
 	}
 	c.GoCache = envOr("GOCACHE", filepath.Join(c.CacheDir, "gocache"))
 	c.GoModCache = envOr("GOMODCACHE", filepath.Join(c.CacheDir, "gomod"))
@@ -158,7 +178,8 @@ func (c *Config) Run(ctx context.Context) int {
 	return c.runChild(ctx, bin, &child)
 }
 
-// prepare unpacks, builds, and self-checks the source, returning the binary.
+// prepare unpacks, builds, and self-checks the source, and builds its tools,
+// returning the binary.
 func (c *Config) prepare(ctx context.Context) (string, error) {
 	f, err := os.Open(c.Source)
 	if err != nil {
@@ -185,8 +206,17 @@ func (c *Config) prepare(ctx context.Context) (string, error) {
 		return "", err
 	}
 	c.Log.Info("adapter runtime: built", "adapter", c.Adapter, "source", hash[:12], "cached", cached, "took", time.Since(start).Round(time.Millisecond))
-	if _, err := c.selfCheck(ctx, bin); err != nil {
+	info, err := c.selfCheck(ctx, bin)
+	if err != nil {
 		return "", err
+	}
+	start = time.Now()
+	cached, err = c.buildTools(ctx, key, info.Tools)
+	if err != nil {
+		return "", err
+	}
+	if len(info.Tools) > 0 {
+		c.Log.Info("adapter runtime: built tools", "adapter", c.Adapter, "tools", len(info.Tools), "cached", cached, "took", time.Since(start).Round(time.Millisecond))
 	}
 	return bin, nil
 }

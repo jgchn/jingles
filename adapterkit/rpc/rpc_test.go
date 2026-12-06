@@ -44,13 +44,13 @@ func TestSnapshotCELRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := th.CEL()
-	// dyn is read as core.DecodeJSON reads JSON: whole numbers as int64.
+	// dyn is read as rpc.DecodeJSON reads JSON: whole numbers as int64.
 	want["extra"] = map[string]any{"n": int64(7), "list": []any{"a", true}}
 	if got := snap.CEL(); !reflect.DeepEqual(got, want) {
 		t.Errorf("CEL is\n%#v\nwant\n%#v", got, want)
 	}
 	if snap.Key() != th.Key() || snap.Type() != th.Type() || snap.Version() != "3" || !snap.ActivityAt().Equal(th.At) ||
-		!snap.Open() || snap.Label() != th.Label() || snap.URL() != th.URL() || snap.Scope() != "all" {
+		!snap.Open() || snap.Label() != th.Label() || snap.URL() != th.URL() || snap.Scope() != "all" || snap.Author() != "jo" {
 		t.Errorf("generic fields differ: %+v", snap.Wire())
 	}
 	// A caller may change what CEL returns.
@@ -154,6 +154,81 @@ func TestInfoValidate(t *testing.T) {
 	}
 }
 
+// facts is FullInfo with every fact an adapter may report beyond its kinds.
+func facts() adapter.Info {
+	info := adaptertest.FullInfo(adaptertest.NewThings())
+	info.Tools = []adapter.Tool{{Name: "thing-get", Package: "./cmd/thing-get", Allow: []string{"Bash(thing-get *)", "Bash(thing-get)"},
+		RunFiles: []string{"thing.out"}, When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead}, Subject: true}}}
+	info.Reactions = []string{"+1", "eyes"}
+	info.Shorthand = &adapter.Shorthand{Option: "thing", Kind: adaptertest.KindThing, FirstSight: true, NoTriggers: true}
+	info.HostReads = []string{adapter.HostReadStore}
+	info.Pod = adapter.Pod{Memory: adapter.Resource{Request: "1Gi", Limit: "2Gi"}, ReadRuns: true,
+		Env: []adapter.PodEnv{{Name: "THING_TOKEN", Secret: "things", Key: "token", Optional: true, Connection: "full"}}}
+	info.SecretEnv = []string{"THING_PASSWORD"}
+	info.ScopeLabel = "Shelves"
+	return info
+}
+
+// Every fact crosses the wire and comes back as the adapter reported it.
+func TestInfoFactsRoundTrip(t *testing.T) {
+	info := facts()
+	ri := rpc.InfoOf(info)
+	if err := ri.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var back rpc.Info
+	if err := json.Unmarshal([]byte(mustJSON(t, ri)), &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, ri) || !back.ChecksAlertTo {
+		t.Errorf("decoded\n%#v\nwant\n%#v", back, ri)
+	}
+	a := back.Adapter()
+	if !reflect.DeepEqual(a.Tools, info.Tools) || !reflect.DeepEqual(a.Reactions, info.Reactions) || *a.Shorthand != *info.Shorthand ||
+		!reflect.DeepEqual(a.HostReads, info.HostReads) || !reflect.DeepEqual(a.Pod, info.Pod) ||
+		!reflect.DeepEqual(a.SecretEnv, info.SecretEnv) || a.ScopeLabel != info.ScopeLabel {
+		t.Errorf("Adapter is %#v", a)
+	}
+	// An adapter that reports none of them sends none of their keys.
+	plain := mustJSON(t, rpc.InfoOf(adapter.Info{Name: "plain", Capabilities: []adapter.Capability{adapter.CapAPI}}))
+	for _, k := range []string{"tools", "reactions", "shorthand", "host_reads", "pod", "secret_env", "scope_label", "checks_alert_to"} {
+		if strings.Contains(plain, `"`+k+`"`) {
+			t.Errorf("%s is on the wire: %s", k, plain)
+		}
+	}
+}
+
+func TestInfoFactsValidate(t *testing.T) {
+	for name, change := range map[string]func(*adapter.Info){
+		"tool name":      func(i *adapter.Info) { i.Tools[0].Name = "Thing" },
+		"tool twice":     func(i *adapter.Info) { i.Tools = append(i.Tools, i.Tools[0]) },
+		"engine tool":    func(i *adapter.Info) { i.Tools[0].Name = "jingles-save" },
+		"denied tool":    func(i *adapter.Info) { i.Tools[0].Name = "curl" },
+		"package":        func(i *adapter.Info) { i.Tools[0].Package = "cmd/thing-get" },
+		"package up":     func(i *adapter.Info) { i.Tools[0].Package = "./../other" },
+		"package dirty":  func(i *adapter.Info) { i.Tools[0].Package = "./cmd//thing-get" },
+		"allow other":    func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(gh *)"} },
+		"allow prefix":   func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-getter *)"} },
+		"allow unclosed": func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-get *"} },
+		"checkout":       func(i *adapter.Info) { i.Tools[0].When.Checkout = []core.Checkout{"full"} },
+		"run file path":  func(i *adapter.Info) { i.Tools[0].RunFiles = []string{"../thing.out"} },
+		"run file empty": func(i *adapter.Info) { i.Tools[0].RunFiles = []string{""} },
+		"reaction":       func(i *adapter.Info) { i.Reactions = []string{"eyes", "eyes"} },
+		"shorthand":      func(i *adapter.Info) { i.Shorthand.Kind = "nope" },
+		"host read":      func(i *adapter.Info) { i.HostReads = []string{"secrets"} },
+		"resource":       func(i *adapter.Info) { i.Pod.CPU = adapter.Resource{Request: "1"} },
+		"pod env name":   func(i *adapter.Info) { i.Pod.Env[0].Name = "thing-token" },
+		"pod env key":    func(i *adapter.Info) { i.Pod.Env[0].Key = "" },
+		"secret env":     func(i *adapter.Info) { i.SecretEnv = []string{"lower"} },
+	} {
+		info := facts()
+		change(&info)
+		if rpc.InfoOf(info).Validate() == nil {
+			t.Errorf("%s: valid", name)
+		}
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -168,13 +243,13 @@ func mustJSON(t *testing.T, v any) string {
 func TestConnectionRoundTrip(t *testing.T) {
 	at := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	c := adapter.Connection{
-		Name: "github", Owner: "jo", Repos: []string{"o/r"}, Settings: map[string]any{"posting": map[string]any{"default": "manual"}},
+		Name: "github", Owner: "jo", Scope: []string{"o/r"}, Settings: map[string]any{"posting": map[string]any{"default": "manual"}},
 		Values: map[string]any{
 			"stale": 36 * time.Hour, "max": int64(3), "ratio": 0.5, "at": at, "list": []any{"a", time.Second},
 			"odd": map[string]any{"$duration": "not a tag", "n": int64(1)}, "none": nil,
 		},
 		Secrets: map[string][]byte{"write": []byte("token")},
-		Grants:  map[string]adapter.Grant{"bot": {Agent: "bot", Repos: []string{"o/r"}}},
+		Grants:  map[string]adapter.Grant{"bot": {Agent: "bot", Scope: []string{"o/r"}}},
 		Actions: map[string]json.RawMessage{"pr.read": json.RawMessage(`{"rest":[{"method":"GET"}]}`)},
 		DataDir: "/data/adapters/github", RunsDir: "/data/runs",
 	}
@@ -193,5 +268,19 @@ func TestConnectionRoundTrip(t *testing.T) {
 	want.Secrets = nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("decoded\n%#v\nwant\n%#v", got, want)
+	}
+}
+
+func TestDecodeJSON(t *testing.T) {
+	v, err := rpc.DecodeJSON([]byte(`{"id": 12345678901, "ratio": 0.5, "nodes": [{"n": 1}], "x": null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := v.(map[string]any)
+	if m["id"] != int64(12345678901) || m["ratio"] != 0.5 || m["nodes"].([]any)[0].(map[string]any)["n"] != int64(1) || m["x"] != nil {
+		t.Errorf("DecodeJSON = %#v", m)
+	}
+	if _, err := rpc.DecodeJSON([]byte(`{`)); err == nil {
+		t.Error("bad JSON accepted")
 	}
 }

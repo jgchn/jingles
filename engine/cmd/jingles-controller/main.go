@@ -1,6 +1,6 @@
 // Command jingles-controller is the Go controller: one process that watches
 // config.yaml and the agents ConfigMaps, runs the engine loop, and serves
-// api-proxy (agent pods' only way to GitHub), the sandbox API, the host API
+// api-proxy (agent pods' only way to outside systems), the sandbox API, the host API
 // (adapters' calls back, by their connection's token), and /healthz for the
 // kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
 // gracefully; if any loop or server dies, it exits nonzero so Kubernetes
@@ -130,7 +130,7 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 	ns := first.Namespace
-	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
+	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(core.EnvLiteLLMKey)}
 	// Each connection is opened once, with its Host: what its adapter may ask of
 	// the controller. sets is made below; nothing opens a connection before.
 	// The host API serves the same Hosts to adapter pods; an adapter reaches the
@@ -142,6 +142,7 @@ func serve(ctx context.Context, o options) error {
 		Verifier:  &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
 		AgentSets: func(cm string) (*agentfile.Set, error) { return pinnedSet(sets)(cm) },
 		Alerts:    alerts.Send, Ledgers: calls.Ledger, DataDir: first.Cluster.DataDir,
+		Reads: host.RegistryReads(reg, cfg),
 	})
 	tokens := host.Tokens{Dir: o.tokensDir, Connections: func() []string { return cfg().Origins() }}
 	if tokens.Dir == "" {
@@ -163,10 +164,6 @@ func serve(ctx context.Context, o options) error {
 			c := cfg()
 			if err := c.Off(name); err != nil {
 				return adapter.Connection{}, err
-			}
-			// Built-ins have no config.yaml connection; they open with their name.
-			if engadapter.Builtin(name) {
-				return adapter.Connection{Name: name}, nil
 			}
 			_, conn, ok := c.AdapterConnection(name)
 			if !ok {

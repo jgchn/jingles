@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -26,7 +27,7 @@ func (p *API) findMarker(ctx context.Context, run *core.Run, owner, marker strin
 	}
 	k := run.Subject
 	lists := []string{fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number)}
-	if run.Subject.Kind == core.KindPR {
+	if run.Subject.Kind == ghcore.KindPR {
 		lists = append(lists,
 			fmt.Sprintf("/repos/%s/pulls/%d/comments?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number),
 			fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", ghclient.RefOf(k).Repo, ghclient.RefOf(k).Number))

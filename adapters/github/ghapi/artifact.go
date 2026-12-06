@@ -15,6 +15,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // ArtifactFilePath, under a GitHub connection, reads one file out of an Actions
@@ -66,7 +67,7 @@ func (p *API) serveArtifactFile(ctx context.Context, w http.ResponseWriter, r *h
 		p.refuse(ctx, w, c, ref)
 		return
 	}
-	if !c.own || c.run.Subject.Kind != core.KindPR {
+	if !c.own || c.run.Subject.Kind != ghcore.KindPR {
 		p.refuse(ctx, w, c, deny("an artifact file is read for the run's own PR, and this run's subject is %s", c.run.Subject))
 		return
 	}
@@ -115,7 +116,7 @@ func (p *API) serveArtifactFile(ctx context.Context, w http.ResponseWriter, r *h
 		return
 	}
 
-	resp, err := p.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: meta})
+	resp, err := p.d.GitHub.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenRead, Method: http.MethodGet, Path: meta})
 	if err != nil || resp.Status/100 != 2 {
 		p.answer(w, c, resp, err)
 		return
@@ -129,7 +130,7 @@ func (p *API) serveArtifactFile(ctx context.Context, w http.ResponseWriter, r *h
 		p.refuse(ctx, w, c, ref)
 		return
 	}
-	resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: req.Path, Header: acceptHeader(c)})
+	resp, err = p.d.GitHub.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenRead, Method: http.MethodGet, Path: req.Path, Header: acceptHeader(c)})
 	if err == nil {
 		if resp, ref, err = p.followRedirect(ctx, resp, a); ref == nil && err == nil {
 			ref = capBody(resp, false)
@@ -156,7 +157,7 @@ func (p *API) serveArtifactFile(ctx context.Context, w http.ResponseWriter, r *h
 }
 
 // answer records GitHub's answer (or its absence) and passes it on.
-func (p *API) answer(w http.ResponseWriter, c *call, resp *core.Response, err error) {
+func (p *API) answer(w http.ResponseWriter, c *call, resp *ghcore.Response, err error) {
 	c.entry.Outcome, c.entry.Reason = outcome(resp, err, false)
 	if resp == nil {
 		writeJSON(w, http.StatusBadGateway, core.Refusal{Refused: c.entry.Reason, Action: c.entry.Action})

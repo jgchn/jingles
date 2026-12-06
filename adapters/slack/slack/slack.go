@@ -64,6 +64,11 @@ var Info = adapter.Info{
 	Capabilities: []adapter.Capability{adapter.CapAPI},
 	Settings:     checkSettings,
 	Actions:      checkActions,
+	AlertTo:      checkAlertTo,
+	Pod: adapter.Pod{
+		Memory: adapter.Resource{Request: "256Mi", Limit: "512Mi"},
+		CPU:    adapter.Resource{Request: "100m", Limit: "1"},
+	},
 	Open: func(_ context.Context, c adapter.Connection) (any, error) {
 		conn, err := Open(c, nil)
 		if conn != nil {
@@ -73,12 +78,12 @@ var Info = adapter.Info{
 	},
 }
 
-// checkSettings is Info.Settings: a Slack connection has no settings or repos.
-func checkSettings(raw map[string]any) (map[string]any, error) {
-	for k, v := range raw {
-		if l, _ := v.([]any); k == "repos" && len(l) == 0 {
-			continue
-		}
+// checkSettings is Info.Settings: a Slack connection has no settings or scope.
+func checkSettings(raw map[string]any, scope []string) (map[string]any, error) {
+	if len(scope) > 0 {
+		return nil, errors.New("a slack connection takes no scope")
+	}
+	for k := range raw {
 		return nil, fmt.Errorf("a slack connection takes no %s", k)
 	}
 	return map[string]any{}, nil
@@ -96,6 +101,15 @@ func checkActions(d adapter.Definitions) (adapter.Vocabulary, error) {
 		err = errors.Join(err, fmt.Errorf("scopes.%s: a slack connection has no scopes", name))
 	}
 	return v, err
+}
+
+// checkAlertTo is Info.AlertTo: alerts go to one of the connection's webhooks,
+// by its secret role.
+func checkAlertTo(to string, d adapter.Definitions) error {
+	if !slices.Contains(d.Secrets, to) {
+		return fmt.Errorf("want one of the connection's webhooks (%s), got %q", strings.Join(d.Secrets, ", "), to)
+	}
+	return nil
 }
 
 // actionWebhooks is the webhooks each action may post to, by action.
@@ -270,14 +284,18 @@ func (c *Conn) Handle(ctx context.Context, call adapter.Call, grant adapter.Gran
 // landed, so an unknown post stays unknown.
 func (c *Conn) Settle(context.Context, []*core.AuditEntry) error { return nil }
 
-// Notify posts text to webhook `to` as {"message": text}, the variable the
-// alerts workflow takes, retrying on 429 and 5xx.
+// MaxMessage is the longest alert Notify posts, in bytes: well under Slack's
+// limits.
+const MaxMessage = 3500
+
+// Notify posts text, cut to MaxMessage, to webhook `to` as {"message": text},
+// the variable the alerts workflow takes, retrying on 429 and 5xx.
 func (c *Conn) Notify(ctx context.Context, to, text string) error {
 	hook := c.webhooks[to]
 	if hook == "" {
 		return fmt.Errorf("connection %s has no webhook %s", c.name, to)
 	}
-	body, _ := json.Marshal(map[string]string{"message": text})
+	body, _ := json.Marshal(map[string]string{"message": adapter.FitMessage(text, MaxMessage)})
 	wait := backoff
 	var problem string
 	for attempt := 1; attempt <= tries; attempt++ {

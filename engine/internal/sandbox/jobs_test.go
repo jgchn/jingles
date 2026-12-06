@@ -38,7 +38,7 @@ owner: jgchn
 connections:
   fake:
     adapter: fake
-    repos: [%s]
+    scope: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: %q }
 cluster: { data_dir: %s }
@@ -95,7 +95,7 @@ func lockedDown(t *testing.T, pod *corev1.PodSpec) {
 		}
 	}
 	b, _ := json.Marshal(pod)
-	for _, bad := range []string{"TOKEN", "LITELLM", "jingles-github"} {
+	for _, bad := range []string{"TOKEN", "LITELLM", "SECRET"} {
 		if strings.Contains(string(b), bad) {
 			t.Errorf("pod mentions %s", bad)
 		}

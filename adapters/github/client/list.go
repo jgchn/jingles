@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // Listing is one cycle's look at a repo's open subjects of one kind (or, from
@@ -30,12 +31,12 @@ type listEntry struct {
 
 // ListPRs lists the repo's open PRs, ETag-cached page by page.
 func (c *Client) ListPRs(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, core.KindPR, repo, "open", "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, ghcore.KindPR, repo, "open", "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100")
 }
 
 // ListIssues lists the repo's open issues (not PRs), ETag-cached page by page.
 func (c *Client) ListIssues(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, core.KindIssue, repo, "open", "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, ghcore.KindIssue, repo, "open", "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100")
 }
 
 // ListClosed lists the repo's closed subjects of kind updated since the day of
@@ -68,7 +69,7 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 		}
 		for _, it := range items {
 			// The issues endpoint lists PRs too; the pulls endpoint only PRs.
-			if fromIssues && (it.PullRequest != nil) != (kind == core.KindPR) {
+			if fromIssues && (it.PullRequest != nil) != (kind == ghcore.KindPR) {
 				continue
 			}
 			if _, dup := now[it.Number]; dup {

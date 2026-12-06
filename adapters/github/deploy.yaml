@@ -1,0 +1,42 @@
+# What jingles.env holds for the GitHub adapter and what deploy/configure renders from
+# it (deploy/jingles.env.example says what each key is). configure applies every
+# adapter's deploy.yaml alike. A string in config is a template of these keys:
+# ${KEY} is its value, ${KEY%#*} its value before the last #.
+keys:
+  GITHUB_USER:
+    required: true
+    match: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$'
+    must: be a GitHub login
+  REPOS: { required: true, list: true }
+  GITHUB_TOKEN: { required: true }
+  GITHUB_READ_TOKEN: { required: true }
+  GITHUB_PUBLIC_TOKEN: {}
+  POSTING: { default: auto, one_of: [manual, auto] }
+  ALERT_ISSUE: {}   # owner/repo#number; the adapter checks it as alerts.to
+  GITHUB_ALERTS_TOKEN: {}
+
+config:
+  owner: ${GITHUB_USER}
+  connections.github.scope: ${REPOS}
+  connections.github.settings.posting.default: ${POSTING}
+
+# The github connection's Secrets (settings.yaml), and the optional public token its
+# pod takes from the environment (Info.Pod.Env).
+secrets:
+  jingles-github: [GITHUB_TOKEN]
+  jingles-github-read: [GITHUB_READ_TOKEN]
+  jingles-github-public: [GITHUB_PUBLIC_TOKEN]
+
+# ALERT_SINK=github: comments on ALERT_ISSUE through connection github-alerts, whose
+# only token comments there.
+alerts:
+  needs: [ALERT_ISSUE, GITHUB_ALERTS_TOKEN]
+  config:
+    connections.github-alerts:
+      adapter: github
+      secrets: { write: jingles-github-alerts }
+      scope: ['${ALERT_ISSUE%#*}']
+    alerts.connection: github-alerts
+    alerts.to: ${ALERT_ISSUE}
+  secrets:
+    jingles-github-alerts: [GITHUB_ALERTS_TOKEN]

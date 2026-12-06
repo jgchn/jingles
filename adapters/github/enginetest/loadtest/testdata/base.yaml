@@ -1,0 +1,85 @@
+# The settings and the rest of the vocabulary the example grants, actions,
+# and scopes (doc-*.yaml) refer to.
+owner: jgchn
+llm:
+  base_url: https://litellm.example.internal
+images:
+  agent: ghcr.io/jgchn/jingles:main
+  sandbox: ghcr.io/jgchn/jingles:main
+limits:
+  stale_after: 48h
+alerts:
+  quiet_hours: "20:00-08:00"
+agent_settings:
+  ci_approver: { mode: suggest, min_account_age: 30d }
+
+agents:
+  issue-reviewer:
+    github:
+      read: [pr.read]
+      act:
+        - issue.comment: { max: 3 }
+        - issue.assign: consented
+
+connections:
+  github:
+    adapter: github
+    secrets: { write: jingles-github, read: jingles-github-read }
+    scope:
+      - inference-sim/inference-sim
+      - inference-sim/accuracy-dashboard
+    settings:
+      posting: { default: manual, auto_authors: [jgchn] }
+      review: { ignore_checks: [codecov/patch], approve: true }
+    actions:
+      pr.read:
+        rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }]
+      pr.files.read:
+        rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}/files" }]
+      pr.comments.read:
+        rest:
+          - { method: GET, path: "/repos/{repo}/pulls/{number}/comments" }
+          - { method: GET, path: "/repos/{repo}/issues/{number}/comments" }
+      pr.reviews.read:
+        rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}/reviews" }]
+        graphql: [{ query: node }]
+      checks.read:
+        rest: [{ method: GET, path: "/repos/{repo}/commits/{ref}/check-runs" }]
+      code.read:
+        rest: [{ method: GET, path: "/repos/{repo}/contents/{path}" }]
+      actions.logs.read:
+        rest: [{ method: GET, path: "/repos/{repo}/actions/jobs/{id}/logs" }]
+        redirect_hosts: [productionresultssa0.blob.core.windows.net]
+      pr.reaction.add:
+        rest:
+          - { method: POST, path: "/repos/{repo}/pulls/comments/{id}/reactions" }
+          - { method: POST, path: "/repos/{repo}/issues/comments/{id}/reactions" }
+      pr.review.dismiss:
+        rest: [{ method: PUT, path: "/repos/{repo}/pulls/{number}/reviews/{id}/dismissals" }]
+        body_fields: [message]
+      pr.push:
+        builtin: push
+      pr.comment.reply:
+        rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/comments/{id}/replies" }]
+        body_fields: [body]
+      pr.comment:
+        rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "pr"' }]
+        body_fields: [body]
+      issue.comment:
+        rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "issue"' }]
+        body_fields: [body]
+      issue.assign:
+        rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/assignees" }]
+      actions.rerun:
+        rest: [{ method: POST, path: "/repos/{repo}/actions/runs/{id}/rerun-failed-jobs" }]
+
+    scopes:
+      reactable:
+        allow: request.body.content in ["+1", "eyes"]
+      own-approval:
+        fetch:
+          review:
+            rest: "GET /repos/{subject.repo}/pulls/{subject.number}/reviews/{request.params.id}"
+        allow: review.state == "APPROVED" && marked(review)
+      once:
+        allow: '!run.pushed'

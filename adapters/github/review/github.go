@@ -8,6 +8,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -29,7 +30,7 @@ type user struct {
 // reviews lists the PR's reviews with the write token, which alone sees my
 // pending one.
 func (d *Delivery) reviews(ctx context.Context, k core.SubjectKey) ([]ghReview, error) {
-	return ghclient.GetAll[ghReview](ctx, d.GitHub, core.TokenWrite, reviewsPath(ghclient.RefOf(k))+"?per_page=100", "")
+	return ghclient.GetAll[ghReview](ctx, d.GitHub, ghcore.TokenWrite, reviewsPath(ghclient.RefOf(k))+"?per_page=100", "")
 }
 
 func (d *Delivery) mine(r *ghReview) bool {
@@ -64,8 +65,8 @@ func (d *Delivery) agents(ctx context.Context, r *ghReview) bool {
 }
 
 func (d *Delivery) deletePending(ctx context.Context, k core.SubjectKey, id int64) error {
-	resp, err := d.GitHub.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(ghclient.RefOf(k)), id),
+	resp, err := d.GitHub.REST(ctx, ghcore.RESTRequest{
+		Token: ghcore.TokenWrite, Method: http.MethodDelete, Path: fmt.Sprintf("%s/%d", reviewsPath(ghclient.RefOf(k)), id),
 	})
 	switch {
 	case err != nil:

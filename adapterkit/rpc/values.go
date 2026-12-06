@@ -7,11 +7,10 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
-	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // Values is a map of CEL values (Connection.Values) whose JSON keeps their Go
-// types without a schema: whole numbers come back int64, as core.DecodeJSON
+// types without a schema: whole numbers come back int64, as DecodeJSON
 // reads them, and durations and timestamps, which JSON has no type for, cross
 // as {"$duration": "1h30m"} and {"$timestamp": "<RFC 3339>"}. A map with a key
 // that starts with $ crosses as {"$map": {...}}, so no value is taken for a tag.
@@ -25,7 +24,7 @@ func (v Values) MarshalJSON() ([]byte, error) {
 }
 
 func (v *Values) UnmarshalJSON(b []byte) error {
-	raw, err := core.DecodeJSON(b)
+	raw, err := DecodeJSON(b)
 	if err != nil {
 		return err
 	}

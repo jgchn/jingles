@@ -7,38 +7,24 @@ import (
 )
 
 func TestSubjectKey(t *testing.T) {
-	want := SubjectKey{Origin: "github", Kind: KindPR, ID: "inference-sim/blis#12"}
-	k, err := ParseSubjectKey("github/pr/inference-sim/blis#12")
-	if err != nil || k != want || k.String() != "github/pr/inference-sim/blis#12" {
+	want := SubjectKey{Origin: "src", Kind: "change", ID: "acme/widget#12"}
+	k, err := ParseSubjectKey("src/change/acme/widget#12")
+	if err != nil || k != want || k.String() != "src/change/acme/widget#12" {
 		t.Errorf("ParseSubjectKey = %+v, %v", k, err)
 	}
-	for _, bad := range []string{"", "github", "github/pr", "github/pr/", "GitHub/pr/x", "github/PR/x", "/pr/x"} {
+	for _, bad := range []string{"", "src", "src/change", "src/change/", "Src/change/x", "src/CHANGE/x", "/change/x"} {
 		if _, err := ParseSubjectKey(bad); err == nil {
 			t.Errorf("ParseSubjectKey(%q) accepted", bad)
 		}
 	}
 	// JSON and the store see the string form, also as a map key.
 	b, err := json.Marshal(map[SubjectKey]SubjectKey{want: want})
-	if err != nil || string(b) != `{"github/pr/inference-sim/blis#12":"github/pr/inference-sim/blis#12"}` {
+	if err != nil || string(b) != `{"src/change/acme/widget#12":"src/change/acme/widget#12"}` {
 		t.Errorf("JSON = %s, %v", b, err)
 	}
 	var back SubjectKey
 	if err := back.Scan("schedule/slot/daily-digest@2026-12-05"); err != nil || back.ID != "daily-digest@2026-12-05" {
 		t.Errorf("Scan = %+v, %v", back, err)
-	}
-}
-
-func TestDecodeJSON(t *testing.T) {
-	v, err := DecodeJSON([]byte(`{"id": 12345678901, "ratio": 0.5, "nodes": [{"n": 1}], "x": null}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := v.(map[string]any)
-	if m["id"] != int64(12345678901) || m["ratio"] != 0.5 || m["nodes"].([]any)[0].(map[string]any)["n"] != int64(1) || m["x"] != nil {
-		t.Errorf("DecodeJSON = %#v", m)
-	}
-	if _, err := DecodeJSON([]byte(`{`)); err == nil {
-		t.Error("bad JSON accepted")
 	}
 }
 

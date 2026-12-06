@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
 )
 
@@ -383,7 +383,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	if len(raw) > 0 {
-		if v, err := core.DecodeJSON(raw); err == nil {
+		if v, err := rpc.DecodeJSON(raw); err == nil {
 			body, _ = v.(map[string]any)
 		}
 	}

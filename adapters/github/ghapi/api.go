@@ -29,6 +29,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
@@ -56,14 +57,14 @@ type Delivery struct {
 // ReviewDelivery is the built-in behind pr.review and pr.approve. Its response goes
 // back to the agent as is; a *RefusalError refuses with its reason.
 type ReviewDelivery interface {
-	Deliver(ctx context.Context, d Delivery) (*core.Response, error)
+	Deliver(ctx context.Context, d Delivery) (*ghcore.Response, error)
 }
 
 // Pusher is the built-in behind pr.push and repo.branch.create: it runs the push
 // checks and pushes the run's bundle with the write token. A *RefusalError refuses
 // with its reason, for example 409 when the head moved.
 type Pusher interface {
-	Push(ctx context.Context, run *core.Run, req core.PushRequest) (*core.PushResult, error)
+	Push(ctx context.Context, run *core.Run, req ghcore.PushRequest) (*ghcore.PushResult, error)
 }
 
 // RefusalError is how a built-in refuses: Status is 403 (not allowed) or 409
@@ -79,7 +80,7 @@ func (e *RefusalError) Error() string { return e.Reason }
 // its Host, through which it reaches the controller (the audit, runs, the judge,
 // and the verifier).
 type Deps struct {
-	GitHub    core.GitHub // must not follow redirects: reads follow them only to declared hosts
+	GitHub    ghcore.GitHub // must not follow redirects: reads follow them only to declared hosts
 	Snapshots Snapshots
 	Reviews   ReviewDelivery
 	Pusher    Pusher
@@ -220,7 +221,7 @@ func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) 
 	switch {
 	case ac.Path == graphQLPath:
 		p.serveGitHub(ctx, w, r, c, true)
-	case ac.Path == core.PushPath:
+	case ac.Path == ghcore.PushPath:
 		p.servePush(ctx, w, r, c)
 	case ac.Path == ArtifactFilePath:
 		p.serveArtifactFile(ctx, w, r, c)
@@ -293,7 +294,7 @@ func entry(es []adapter.Act, action string) *adapter.Act {
 func (c *call) repoWide() bool {
 	for _, es := range [][]adapter.Act{c.grant.Read, c.grant.Act} {
 		for _, e := range es {
-			if e.Target == adapter.TargetRepo {
+			if e.Target == ghconf.TargetRepo {
 				return true
 			}
 		}
@@ -307,9 +308,9 @@ func (c *call) mode(author string) ghadapter.Mode { return c.set.Mode(author) }
 // inRepos reports whether repo is one the grant reaches on this connection: its
 // repos, else the connection's.
 func (c *call) inRepos(repo string) bool {
-	repos := c.grant.Repos
+	repos := c.grant.Scope
 	if len(repos) == 0 {
-		repos = c.cn.Repos
+		repos = c.cn.Scope
 	}
 	return watched(repos, repo)
 }
@@ -406,7 +407,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // writeResponse passes GitHub's answer on unchanged, with the headers an agent's
 // client needs. Link URLs point back at the proxy's /<connection>, since agent
 // pods cannot reach GitHub.
-func writeResponse(w http.ResponseWriter, c *call, resp *core.Response) {
+func writeResponse(w http.ResponseWriter, c *call, resp *ghcore.Response) {
 	for _, h := range []string{"Content-Type", "Link", "Location", "ETag", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
 		v := resp.Header.Get(h)
 		if v == "" {

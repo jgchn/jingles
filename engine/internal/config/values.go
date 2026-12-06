@@ -44,14 +44,14 @@ func (c *Config) valuesOn(cn *Connection) map[string]any {
 	return out
 }
 
-// connSettings is a connection's settings with its repos beside them, as CEL sees
-// them.
+// connSettings is a connection's settings with its scope beside them, as CEL
+// sees them.
 func connSettings(cn *Connection) map[string]any {
 	out := map[string]any{}
 	for k, v := range toCEL(reflect.ValueOf(cn.Settings)).(map[string]any) {
 		out[k] = v
 	}
-	out["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	out["scope"] = toCEL(reflect.ValueOf(cn.Scope))
 	return out
 }
 
@@ -184,12 +184,6 @@ func toCEL(v reflect.Value) any {
 
 // Lookup finds a dotted key such as review.ignore_checks in Values(conn).
 func (c *Config) Lookup(conn, key string) (any, bool) { return policy.Lookup(c.Values(conn), key) }
-
-// StringList is Lookup for a key that must hold a list of strings, such as an
-// agent's ignore_checks, on connection conn.
-func (c *Config) StringList(conn, key string) ([]string, error) {
-	return policy.StringList(c.Values(conn), key)
-}
 
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))

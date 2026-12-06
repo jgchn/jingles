@@ -39,8 +39,10 @@ type Review struct {
 	Approve bool `json:"approve"`
 }
 
-// FileSettings are what config.yaml says of a GitHub connection: its repos and
-// its settings: block, keyed as there.
+// FileSettings are what config.yaml says of a GitHub connection: its repos
+// (its scope:) and its settings: block, keyed as there. Checked, the repos are
+// at "repos" beside the settings, where CEL's config and a run's context read
+// them.
 type FileSettings struct {
 	Repos   []string `json:"repos"`
 	Posting Posting  `json:"posting"`
@@ -71,22 +73,28 @@ func (s FileSettings) Mode(author string) Mode {
 	return s.Posting.Default
 }
 
-// CheckSettings is the adapter's Info.Settings: it reads a connection's repos and
-// settings strictly, checks them, and returns them with defaults filled in.
-func CheckSettings(m map[string]any) (map[string]any, error) {
+// CheckSettings is the adapter's Info.Settings: it reads a connection's
+// settings strictly and its scope as its repos, checks them, and returns the
+// settings with defaults filled in and the repos at "repos".
+func CheckSettings(m map[string]any, scope []string) (map[string]any, error) {
 	f := FileSettings{Posting: Posting{Default: ModeManual}, Review: Review{IncludeTeamRequests: true}}
 	if err := decode(m, &f, true); err != nil {
 		return nil, err
 	}
+	// Settings this returned, checked again, have the repos it added.
+	if _, ok := m["repos"]; ok && !slices.Equal(f.Repos, scope) {
+		return nil, errors.New("settings.repos: a connection's repos are its scope:")
+	}
+	f.Repos = slices.Clone(scope)
 	var errs []error
 	if len(f.Repos) == 0 {
-		errs = append(errs, errors.New("repos: list at least one owner/name"))
+		errs = append(errs, errors.New("scope: list at least one repo, owner/name"))
 	}
 	for i, r := range f.Repos {
 		if !core.ValidRepo(r) {
-			errs = append(errs, fmt.Errorf("repos[%d]: want owner/name, got %q", i, r))
+			errs = append(errs, fmt.Errorf("scope[%d]: want a repo, owner/name, got %q", i, r))
 		} else if slices.Index(f.Repos, r) != i {
-			errs = append(errs, fmt.Errorf("repos[%d]: %s listed twice", i, r))
+			errs = append(errs, fmt.Errorf("scope[%d]: %s listed twice", i, r))
 		}
 	}
 	if m := f.Posting.Default; m != ModeManual && m != ModeAuto {
@@ -112,13 +120,13 @@ func CheckSettings(m map[string]any) (map[string]any, error) {
 }
 
 // SettingsOf reads connection c's settings, as CheckSettings returned them, with
-// its owner and repos.
+// its owner and its scope as its repos.
 func SettingsOf(c adapter.Connection) (Settings, error) {
 	var s Settings
 	if err := decode(c.Settings, &s, false); err != nil {
 		return s, err
 	}
-	s.Owner, s.Repos = c.Owner, c.Repos
+	s.Owner, s.Repos = c.Owner, c.Scope
 	if s.Owner == "" {
 		return s, errors.New("github settings: owner is required")
 	}

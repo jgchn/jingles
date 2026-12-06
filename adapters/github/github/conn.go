@@ -15,6 +15,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -22,7 +23,7 @@ import (
 // *github.Client is one.
 type API interface {
 	Client
-	REST(ctx context.Context, r core.RESTRequest) (*core.Response, error)
+	REST(ctx context.Context, r ghcore.RESTRequest) (*ghcore.Response, error)
 	// MarkedReviews are the reviews Jingles posted on a PR, oldest first.
 	MarkedReviews(ctx context.Context, ref ghclient.Ref) ([]ghclient.Posted, error)
 }
@@ -86,9 +87,9 @@ func Open(_ context.Context, c adapter.Connection, d Deps) (*Conn, error) {
 	}
 	tokens := ghclient.Tokens{Write: secret(c, "write"), Read: secret(c, "read"), Public: secret(c, "public")}
 	// A connection with only a write token reads with it too.
-	snapToken := core.TokenRead
+	snapToken := ghcore.TokenRead
 	if tokens.Read == "" {
-		snapToken = core.TokenWrite
+		snapToken = ghcore.TokenWrite
 	}
 	// The client reports team lookup failures through the Source, which exists
 	// only once the client does.
@@ -96,7 +97,7 @@ func Open(_ context.Context, c adapter.Connection, d Deps) (*Conn, error) {
 	client, err := ghclient.New(ghclient.Options{
 		Owner: set.Owner, Origin: c.Name, Tokens: tokens, BaseURL: set.APIURL, SnapshotToken: snapToken,
 		// Team lookups need Organization members read, which only the write token has.
-		TeamsToken:   core.TokenWrite,
+		TeamsToken:   ghcore.TokenWrite,
 		OnTeamsError: func(err error) { conn.teamsFailed(err) },
 	})
 	if err != nil {
@@ -121,7 +122,7 @@ func (c *Conn) Client() *ghclient.Client {
 // sight (a restart with an empty database, or the cutover) it stands in for
 // last_version, so a head the agent already reviewed is not reviewed again.
 func (c *Conn) LastActed(ctx context.Context, agent string, key core.SubjectKey) (string, error) {
-	if key.Kind != core.KindPR {
+	if key.Kind != ghcore.KindPR {
 		return "", nil
 	}
 	reviews, err := c.api.MarkedReviews(ctx, ghclient.RefOf(key))
@@ -156,7 +157,7 @@ func (c *Conn) Acknowledge(ctx context.Context, snap core.Snapshot, since time.T
 	ref := ghclient.RefOf(snap.Key())
 	path := fmt.Sprintf("/repos/%s/issues/%d/comments?per_page=100&since=%s", ref.Repo, ref.Number,
 		url.QueryEscape(since.UTC().Format(time.RFC3339)))
-	resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenRead, Method: http.MethodGet, Path: path})
+	resp, err := c.api.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenRead, Method: http.MethodGet, Path: path})
 	if err == nil && resp.Status != http.StatusOK {
 		err = fmt.Errorf("GitHub answered %d", resp.Status)
 	}
@@ -177,7 +178,7 @@ func (c *Conn) Acknowledge(ctx context.Context, snap core.Snapshot, since time.T
 			continue
 		}
 		body, _ := json.Marshal(map[string]string{"content": reaction})
-		resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPost, Body: body,
+		resp, err := c.api.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenWrite, Method: http.MethodPost, Body: body,
 			Path: fmt.Sprintf("/repos/%s/issues/comments/%d/reactions", ref.Repo, cm.ID)})
 		if err == nil && resp.Status/100 != 2 {
 			err = fmt.Errorf("GitHub answered %d", resp.Status)
@@ -248,7 +249,7 @@ func (c *Conn) dismissStale(ctx context.Context, r adapter.Run) error {
 		m := markers.Marker{Agent: r.Agent, Run: r.ID, Call: entry.Seq, SHA: r.Version}
 		msg := markers.WithMarker(fmt.Sprintf("A newer commit (%s) isn't ready to merge yet%s", short(r.Version), link), m)
 		body, _ := json.Marshal(map[string]string{"message": msg, "event": "DISMISS"})
-		resp, err := c.api.REST(ctx, core.RESTRequest{Token: core.TokenWrite, Method: http.MethodPut, Path: path, Body: body})
+		resp, err := c.api.REST(ctx, ghcore.RESTRequest{Token: ghcore.TokenWrite, Method: http.MethodPut, Path: path, Body: body})
 		entry.Body, entry.Marker, entry.Outcome = msg, m.String(), core.AuditOK
 		switch {
 		case err != nil:
@@ -298,19 +299,13 @@ func short(sha string) string {
 	return sha
 }
 
-// Env the Workspace sets for jingles-agent-run.
-const (
-	EnvMirror      = "JINGLES_MIRROR"       // the subject repo's read-only mirror
-	EnvCheckoutRef = "JINGLES_CHECKOUT_REF" // the mirror ref the worktree checks out
-)
-
 // mirrorFresh is how long a fetched mirror serves further runs, so the runs one
 // engine pass starts on a repo share one fetch.
 const mirrorFresh = 10 * time.Second
 
 // Prepare fetches the subject repo's mirror and mounts it read-only, with the
 // worktree read/write when the run gets one; jingles-agent-run clones the
-// mirror's ref for the subject into it.
+// mirror's ref for the subject into it. The run commits as the owner.
 func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, error) {
 	if c.deps.Mirrors == nil {
 		return adapter.PodPatch{}, errors.New("no mirrors to check out from")
@@ -321,18 +316,24 @@ func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, 
 	}
 	dir := c.deps.Mirrors.Dir(ref.Repo)
 	checkout := "HEAD" // an issue starts from the default branch's tip
-	if run.Subject.Kind == core.KindPR {
+	if run.Subject.Kind == ghcore.KindPR {
 		checkout = fmt.Sprintf("refs/pull/%d/head", ref.Number)
 	}
 	p := adapter.PodPatch{
-		Env:    map[string]string{EnvMirror: dir, EnvCheckoutRef: checkout},
-		Mounts: []adapter.Mount{{Source: dir, ReadOnly: true}},
+		Env:      map[string]string{core.EnvCheckoutSource: dir, core.EnvCheckoutRef: checkout},
+		Mounts:   []adapter.Mount{{Source: dir, ReadOnly: true}},
+		Identity: Identity(c.set.Owner),
 	}
 	if run.Worktree != "" {
 		p.Env[core.EnvWorktree] = run.Worktree
 		p.Mounts = append(p.Mounts, adapter.Mount{Source: run.Worktree})
 	}
 	return p, nil
+}
+
+// Identity is who owner's runs commit as: owner, at GitHub's noreply address.
+func Identity(owner string) *core.Identity {
+	return &core.Identity{Name: owner, Email: owner + "@users.noreply.github.com"}
 }
 
 func (c *Conn) sync(ctx context.Context, repo string) error {
@@ -384,16 +385,20 @@ func (c *Conn) reviews() adapter.Upkeep {
 	return c.deps.Reviews(c.api)
 }
 
-// Notify comments text on issue `to` (owner/repo#number) with the write token:
-// the alert sink's GitHub destination.
+// MaxComment is the longest alert Notify comments, in bytes: under GitHub's
+// 65536-character comment limit.
+const MaxComment = 65000
+
+// Notify comments text, cut to MaxComment, on issue `to` (owner/repo#number)
+// with the write token: the alert sink's GitHub destination.
 func (c *Conn) Notify(ctx context.Context, to, text string) error {
 	ref, err := ghclient.ParseRef(to)
 	if err != nil {
 		return err
 	}
-	body, _ := json.Marshal(map[string]string{"body": text})
-	resp, err := c.api.REST(ctx, core.RESTRequest{
-		Token: core.TokenWrite, Method: http.MethodPost, Body: body,
+	body, _ := json.Marshal(map[string]string{"body": adapter.FitMessage(text, MaxComment)})
+	resp, err := c.api.REST(ctx, ghcore.RESTRequest{
+		Token: ghcore.TokenWrite, Method: http.MethodPost, Body: body,
 		Path: fmt.Sprintf("/repos/%s/issues/%d/comments", ref.Repo, ref.Number),
 	})
 	if err != nil {

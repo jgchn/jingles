@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 var (
@@ -142,7 +142,7 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
 			if a.Token == ghconf.TokenPublic {
-				if watched(c.cn.Repos, req.Repo) {
+				if watched(c.cn.Scope, req.Repo) {
 					continue
 				}
 			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, ghclient.RefOf(c.run.Subject).Repo) {
@@ -344,9 +344,9 @@ func (p *API) targetSubject(ctx context.Context, c *call, repo string, number in
 		return nil, deny("cannot read %s#%d: %v", repo, number, err)
 	}
 	m, _ := v.(map[string]any)
-	kind := core.KindIssue
+	kind := ghcore.KindIssue
 	if m["pull_request"] != nil {
-		kind = core.KindPR
+		kind = ghcore.KindPR
 	}
 	user, _ := m["user"].(map[string]any)
 	s := map[string]any{
@@ -368,7 +368,7 @@ func (p *API) resolveNodes(ctx context.Context, c *call, decl map[string]string,
 		}
 		n, ok := c.nodes[id]
 		if !ok {
-			data, err := p.graphQLData(ctx, core.TokenRead, NodeQuery, map[string]any{"id": id})
+			data, err := p.graphQLData(ctx, ghcore.TokenRead, NodeQuery, map[string]any{"id": id})
 			if err != nil {
 				// GitHub's message quotes the id, which the agent chose.
 				return nil, false, deny("cannot resolve the node in %s", v)

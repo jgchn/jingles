@@ -1,8 +1,9 @@
 // Package schedule is the built-in schedule source: each due slot of an agent's
-// cron is a subject, schedule/slot/<agent>@<local time>, which runs once. It has
-// no connection in config.yaml, since it reaches nothing outside and needs no
-// secret. An agent file names it by its options, source: { schedule: <cron>,
-// tz: <zone>, catch_up: <duration> }, which Options checks.
+// cron is a subject, schedule/slot/<agent>@<local time>, which runs once. It
+// reaches nothing outside and needs no secret, so configure connects it under
+// its own name. An agent file names it by its options (its Shorthand),
+// source: { schedule: <cron>, tz: <zone>, catch_up: <duration> }, which Options
+// checks.
 package schedule
 
 import (
@@ -61,7 +62,10 @@ var Info = adapter.Info{
 	Kinds:        []adapter.KindSchema{Slot},
 	Builtin:      true,
 	Options:      Options,
-	Open:         func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
+	// source: { schedule: <cron> } names it; a slot is due once, so its first
+	// sight is its run.
+	Shorthand: &adapter.Shorthand{Option: OptSchedule, Kind: KindSlot, FirstSight: true, NoTriggers: true},
+	Open:      func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
 }
 
 func init() {
@@ -248,6 +252,9 @@ func (s *Snapshot) ClosedTime() time.Time { return s.ClosedAt }
 func (s *Snapshot) Label() string         { return s.Agent + " " + s.Wall + " " + s.TZ }
 func (s *Snapshot) URL() string           { return "" }
 func (s *Snapshot) Scope() string         { return s.Agent }
+
+// Author is "": a slot has none.
+func (s *Snapshot) Author() string { return "" }
 
 func (s *Snapshot) CEL() map[string]any {
 	state := "open"

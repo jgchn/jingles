@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
 
@@ -158,9 +159,9 @@ func (c *Client) marker(u *user, body string) (markers.Marker, bool) {
 // Snapshot snapshots the subject of the given kind.
 func (c *Client) Snapshot(ctx context.Context, kind core.SubjectKind, key Ref, opts SnapshotOptions) (core.Snapshot, error) {
 	switch kind {
-	case core.KindPR:
+	case ghcore.KindPR:
 		return c.PRSnapshot(ctx, key, opts)
-	case core.KindIssue:
+	case ghcore.KindIssue:
 		return c.IssueSnapshot(ctx, key)
 	}
 	return nil, fmt.Errorf("github: unknown subject kind %q", kind)
@@ -204,21 +205,21 @@ func (c *Client) PRSnapshot(ctx context.Context, key Ref, opts SnapshotOptions) 
 	}
 
 	pr := &PR{
-		Origin:    c.origin,
-		Repo:      key.Repo,
-		Number:    key.Number,
-		NodeID:    p.NodeID,
-		Title:     p.Title,
-		Author:    p.User.login(),
-		HeadSHA:   p.Head.SHA,
-		HeadRef:   p.Head.Ref,
-		Base:      p.Base.Ref,
-		State:     p.State,
-		Draft:     p.Draft,
-		Mergeable: mergeable(p.Mergeable),
-		CI:        ci,
-		Labels:    labelNames(p.Labels),
-		UpdatedAt: p.UpdatedAt.UTC(),
+		Origin:      c.origin,
+		Repo:        key.Repo,
+		Number:      key.Number,
+		NodeID:      p.NodeID,
+		Title:       p.Title,
+		AuthorLogin: p.User.login(),
+		HeadSHA:     p.Head.SHA,
+		HeadRef:     p.Head.Ref,
+		Base:        p.Base.Ref,
+		State:       p.State,
+		Draft:       p.Draft,
+		Mergeable:   mergeable(p.Mergeable),
+		CI:          ci,
+		Labels:      labelNames(p.Labels),
+		UpdatedAt:   p.UpdatedAt.UTC(),
 	}
 	if p.MergedAt != nil {
 		pr.State = "merged"
@@ -351,7 +352,7 @@ func (c *Client) IssueSnapshot(ctx context.Context, key Ref) (*Issue, error) {
 		Number:      key.Number,
 		NodeID:      is.NodeID,
 		Title:       is.Title,
-		Author:      is.User.login(),
+		AuthorLogin: is.User.login(),
 		State:       is.State,
 		StateReason: is.StateReason,
 		Labels:      labelNames(is.Labels),

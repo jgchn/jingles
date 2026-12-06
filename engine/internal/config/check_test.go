@@ -24,8 +24,8 @@ func checked(t *testing.T, c *Config) *Config {
 	return c.Checked(context.Background(), conns)
 }
 
-// checkErr joins what Checked found wrong: each connection off and each agent
-// dropped.
+// checkErr joins what Checked found wrong: each connection off, each agent
+// dropped, and the alerts.
 func (c *Config) checkErr() error {
 	var errs []error
 	for _, conn := range c.Origins() {
@@ -36,7 +36,7 @@ func (c *Config) checkErr() error {
 	for _, agent := range sortedKeys(c.checks.dropped) {
 		errs = append(errs, c.checks.dropped[agent])
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, c.AlertsErr())...)
 }
 
 // parseChecked is Parse, then Checked: its error is either's, so a test sees
@@ -103,5 +103,35 @@ func TestLiveKeepsAFailedConnectionOff(t *testing.T) {
 	}
 	if _, ok := live.Get().Agents["a"]; !ok || len(alerts) != 1 {
 		t.Errorf("agents = %v, alerts %q", live.Get().Agents, alerts)
+	}
+}
+
+// A built-in adapter's connection is an ordinary one, named after its adapter;
+// its vocabulary is its adapter's, and Builtin says an agent needs no grant
+// entry on it.
+func TestBuiltinConnection(t *testing.T) {
+	const base = `
+owner: jgchn
+connections:
+  fake: { adapter: fake }
+  %s: { adapter: ledger }
+llm: { base_url: "http://litellm" }
+images: { agent: a, sandbox: s }
+agents:
+  reader:
+    %s: { read: [ledger.read] }
+`
+	cfg, err := parseChecked(t, []byte(fmt.Sprintf(base, "ledger", "ledger")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Builtin("ledger") || cfg.Builtin("fake") {
+		t.Errorf("Builtin(ledger) = %v, Builtin(fake) = %v", cfg.Builtin("ledger"), cfg.Builtin("fake"))
+	}
+	if _, ok := cfg.Actions("ledger")["ledger.read"]; !ok {
+		t.Errorf("ledger's actions = %v", cfg.Actions("ledger"))
+	}
+	if _, err := parseChecked(t, []byte(fmt.Sprintf(base, "ledger-b", "ledger-b"))); err == nil || !strings.Contains(err.Error(), "a connection of built-in adapter ledger is named ledger") {
+		t.Errorf("a built-in's connection under another name: err = %v", err)
 	}
 }

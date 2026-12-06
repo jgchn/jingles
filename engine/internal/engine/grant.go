@@ -21,16 +21,18 @@ func RenderGrant(cfg *config.Config, agent, conn string) string {
 	if !g.Subjects.IsZero() {
 		fmt.Fprintf(&b, "- Subjects: %s\n", strings.TrimSpace(g.Subjects.Source))
 	}
-	repos := cfg.GrantRepos(agent, conn)
-	fmt.Fprintf(&b, "- Repos: %s\n", strings.Join(repos, ", "))
+	if scope := cfg.GrantScope(agent, conn); len(scope) > 0 {
+		fmt.Fprintf(&b, "- %s: %s\n", cfg.ScopeLabel(conn), strings.Join(scope, ", "))
+	}
+	actions, scopes := cfg.Actions(conn), cfg.Scopes(conn)
 	if len(g.Read) > 0 {
 		var reads []string
 		for _, en := range g.Read {
 			var notes []string
-			if reach := cfg.Actions(conn)[en.Action].Reach; reach != "" {
+			if reach := actions[en.Action].Reach; reach != "" {
 				notes = append(notes, reach)
-			} else if en.Target == config.TargetRepo {
-				notes = append(notes, "any number in the subject's repo")
+			} else if reach := actions[en.Action].Targets[en.Target]; reach != "" {
+				notes = append(notes, reach)
 			}
 			if en.Max > 0 {
 				notes = append(notes, fmt.Sprintf("at most %d per run", en.Max))
@@ -51,11 +53,15 @@ func RenderGrant(cfg *config.Config, agent, conn string) string {
 	for _, en := range g.Act {
 		var notes []string
 		if en.Scope != "" {
-			notes = append(notes, "scope "+en.Scope)
+			note := "scope " + en.Scope
+			if d := scopes[en.Scope].Describe; d != "" {
+				note += ": " + d
+			}
+			notes = append(notes, note)
 		}
 		notes = append(notes, fmt.Sprintf("at most %d per run", cfg.CallLimit(en)))
-		if en.Target == config.TargetRepo {
-			notes = append(notes, "anywhere in the subject's repo")
+		if reach := actions[en.Action].Targets[en.Target]; reach != "" {
+			notes = append(notes, reach)
 		}
 		fmt.Fprintf(&b, "  - %s (%s)\n", en.Action, strings.Join(notes, ", "))
 	}

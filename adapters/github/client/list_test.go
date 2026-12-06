@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 func listed(n int, updated int, head string) map[string]any {
@@ -63,8 +63,8 @@ func TestListPRsReportsChanges(t *testing.T) {
 	}
 
 	// A snapshot that failed is reported again, open or gone.
-	c.Recheck(core.KindPR, Ref{Repo: repo, Number: 3})
-	c.Recheck(core.KindPR, Ref{Repo: repo, Number: 1})
+	c.Recheck(ghcore.KindPR, Ref{Repo: repo, Number: 3})
+	c.Recheck(ghcore.KindPR, Ref{Repo: repo, Number: 1})
 	if again := list(); !slices.Equal(numbers(again.Changed), []int{3, 1}) || !again.NotModified {
 		t.Errorf("rechecked listing = %+v", again)
 	}
@@ -138,7 +138,7 @@ func TestListClosed(t *testing.T) {
 	})
 	c := newClient(t, f)
 	since := t0.Add(-14*24*time.Hour + 5*time.Hour)
-	issues, err := c.ListClosed(context.Background(), core.KindIssue, repo, since)
+	issues, err := c.ListClosed(context.Background(), ghcore.KindIssue, repo, since)
 	if err != nil || !slices.Equal(numbers(issues.Open), []int{5}) || !slices.Equal(numbers(issues.Changed), []int{5}) {
 		t.Fatalf("closed issues = %+v, %v", issues, err)
 	}
@@ -146,12 +146,12 @@ func TestListClosed(t *testing.T) {
 	if r := f.requests()[0]; r.URI != "/repos/"+repo+"/issues?state=closed&sort=updated&direction=desc&per_page=100&since="+day {
 		t.Errorf("closed listing request = %s", r.URI)
 	}
-	prs, err := c.ListClosed(context.Background(), core.KindPR, repo, since)
+	prs, err := c.ListClosed(context.Background(), ghcore.KindPR, repo, since)
 	if err != nil || !slices.Equal(numbers(prs.Changed), []int{6}) {
 		t.Errorf("closed PRs = %+v, %v", prs, err)
 	}
 	// Each kind keeps its own record of what it listed.
-	if again, _ := c.ListClosed(context.Background(), core.KindIssue, repo, since); len(again.Changed) != 0 {
+	if again, _ := c.ListClosed(context.Background(), ghcore.KindIssue, repo, since); len(again.Changed) != 0 {
 		t.Errorf("unchanged closed listing = %+v", again)
 	}
 }

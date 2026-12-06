@@ -31,7 +31,7 @@ var t0 = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 const testConfigYAML = `
 owner: jgchn
 connections:
-  fake: { adapter: fake, repos: [fake/all] }
+  fake: { adapter: fake }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
 limits: { agent_jobs: 8 }

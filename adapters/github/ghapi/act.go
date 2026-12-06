@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
 )
@@ -38,7 +39,7 @@ func (p *API) serveGitHub(ctx context.Context, w http.ResponseWriter, r *http.Re
 	a := c.voc.Actions[req.Action]
 	switch {
 	case a.Builtin == ghconf.BuiltinPush || a.Builtin == ghconf.BuiltinCreateRef:
-		p.refuse(ctx, w, c, deny("%s is a push; ask for it at /%s%s", req.Action, c.conn, core.PushPath))
+		p.refuse(ctx, w, c, deny("%s is a push; ask for it at /%s%s", req.Action, c.conn, ghcore.PushPath))
 	case a.IsRead():
 		p.read(ctx, w, c, req, a, g)
 	default:
@@ -64,14 +65,14 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *ghconf.Ac
 	// Posting modes are per PR (by author, per connection): Python enqueued the issue
 	// agents' actions as auto in every mode (issues.py), so an issue run acts.
 	author, _ := c.subject["author"].(string)
-	if c.own && c.run.Subject.Kind == core.KindPR && c.mode(author) == ghadapter.ModeManual &&
+	if c.own && c.run.Subject.Kind == ghcore.KindPR && c.mode(author) == ghadapter.ModeManual &&
 		(a.Builtin != ghconf.BuiltinReviewDelivery || req.Event() == "APPROVE") {
 		return deny("%s is in manual posting mode: only a review goes up, as my pending review", c.run.Subject)
 	}
 	// On the subject's connection a write is bound to the subject unless its own
 	// entry says target: repo; a scope's target applies only off it.
 	mode := bindSubject
-	if s := c.voc.Scopes[e.Scope]; e.Target == adapter.TargetRepo || (!c.own && s != nil && s.Target == adapter.TargetRepo) {
+	if s := c.voc.Scopes[e.Scope]; e.Target == ghconf.TargetRepo || (!c.own && s != nil && s.Target == ghconf.TargetRepo) {
 		mode = bindRepo
 	}
 	if ref := p.bind(ctx, c, req, mode); ref != nil {
@@ -155,18 +156,18 @@ func (p *API) act(ctx context.Context, w http.ResponseWriter, c *call, req *Requ
 		p.deliver(ctx, w, c, req, m)
 		return
 	}
-	var resp *core.Response
+	var resp *ghcore.Response
 	if req.GraphQL {
-		resp, err = p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{
-			Token: core.TokenWrite, Query: g.mutationDocument(), Variables: map[string]any{"input": req.Body},
+		resp, err = p.d.GitHub.GraphQL(ctx, ghcore.GraphQLRequest{
+			Token: ghcore.TokenWrite, Query: g.mutationDocument(), Variables: map[string]any{"input": req.Body},
 		})
 	} else {
 		var body []byte
 		if len(req.Body) > 0 {
 			body, _ = json.Marshal(req.Body)
 		}
-		resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{
-			Token: core.TokenWrite, Method: req.Method, Path: req.Path, Body: body, // classification refused a query
+		resp, err = p.d.GitHub.REST(ctx, ghcore.RESTRequest{
+			Token: ghcore.TokenWrite, Method: req.Method, Path: req.Path, Body: body, // classification refused a query
 		})
 	}
 	p.settle(ctx, w, c, resp, err, posts, req.GraphQL)
@@ -190,7 +191,7 @@ func withQuery(req *Request) string {
 }
 
 // outcome sorts GitHub's answer: no answer or a 5xx may have landed.
-func outcome(resp *core.Response, err error, graphql bool) (core.AuditOutcome, string) {
+func outcome(resp *ghcore.Response, err error, graphql bool) (core.AuditOutcome, string) {
 	switch {
 	case err != nil:
 		return core.AuditUnknown, "GitHub did not answer: " + err.Error()
@@ -200,7 +201,7 @@ func outcome(resp *core.Response, err error, graphql bool) (core.AuditOutcome, s
 		return core.AuditFailed, fmt.Sprintf("GitHub answered HTTP %d", resp.Status)
 	}
 	if graphql {
-		doc, _ := core.DecodeJSON(resp.Body)
+		doc, _ := rpc.DecodeJSON(resp.Body)
 		m, _ := doc.(map[string]any)
 		if msg := graphQLError(m); msg != "" {
 			return core.AuditFailed, "GraphQL: " + msg
@@ -212,7 +213,7 @@ func outcome(resp *core.Response, err error, graphql bool) (core.AuditOutcome, s
 // settle records what became of a forwarded write and answers the agent with
 // GitHub's response. A post whose outcome is unknown is looked for by its marker
 // first: found means it landed, and the agent gets what was created.
-func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *core.Response, err error, posts, graphql bool) {
+func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *ghcore.Response, err error, posts, graphql bool) {
 	c.entry.Outcome, c.entry.Reason = outcome(resp, err, graphql)
 	if resp != nil {
 		c.entry.Status = resp.Status
@@ -228,7 +229,7 @@ func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *
 			c.entry.Outcome, c.entry.Reason = core.AuditOK, "landed despite: "+c.entry.Reason
 			c.entry.ResponseID, c.entry.ResponseURL = itemID(found)
 			b, _ := json.Marshal(found)
-			writeResponse(w, c, &core.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
+			writeResponse(w, c, &ghcore.Response{Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}}, Body: b})
 			return
 		case onSubject(c.entry.Path, ghclient.RefOf(c.run.Subject).Number):
 			c.entry.Outcome = core.AuditFailed
@@ -244,7 +245,7 @@ func (p *API) settle(ctx context.Context, w http.ResponseWriter, c *call, resp *
 
 // created reads the id and html_url of what a REST create returned.
 func created(body []byte) (string, string) {
-	v, err := core.DecodeJSON(body)
+	v, err := rpc.DecodeJSON(body)
 	if err != nil {
 		return "", ""
 	}
@@ -300,29 +301,29 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 		p.refuse(ctx, w, c, deny("%s is not granted to %s", req.Action, c.run.Agent))
 		return
 	}
-	token := core.TokenRead
+	token := ghcore.TokenRead
 	var ref *refusal
 	switch {
 	case !c.own:
-		if e.Target != adapter.TargetRepo {
+		if e.Target != ghconf.TargetRepo {
 			ref = deny("%s is off the subject's connection, so its grant entry needs target: repo", req.Action)
 		} else {
 			ref = p.bind(ctx, c, req, bindRepo)
 		}
 	case req.Repo == "":
-		if req.GraphQL || e.Target != adapter.TargetRepo {
+		if req.GraphQL || e.Target != ghconf.TargetRepo {
 			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
 		}
 	case a.Token == ghconf.TokenPublic:
-		token = core.TokenPublic
-		if watched(c.cn.Repos, req.Repo) {
+		token = ghcore.TokenPublic
+		if watched(c.cn.Scope, req.Repo) {
 			ref = deny("%s reads only repos outside the watched ones", req.Action)
 		}
 	case req.GraphQL && req.Field == "repository":
-		if !watched(c.cn.Repos, req.Repo) {
+		if !watched(c.cn.Scope, req.Repo) {
 			ref = deny("%s reads only the watched repos", req.Action)
 		}
-	case e.Target == adapter.TargetRepo:
+	case e.Target == ghconf.TargetRepo:
 		ref = p.bind(ctx, c, req, bindRepo)
 	default:
 		ref = p.bind(ctx, c, req, bindRead)
@@ -338,12 +339,12 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 	if _, ok := p.begin(ctx, w, c); !ok {
 		return
 	}
-	var resp *core.Response
+	var resp *ghcore.Response
 	var err error
 	if req.GraphQL {
-		resp, err = p.d.GitHub.GraphQL(ctx, core.GraphQLRequest{Token: token, Query: g.query, Variables: g.vars})
+		resp, err = p.d.GitHub.GraphQL(ctx, ghcore.GraphQLRequest{Token: token, Query: g.query, Variables: g.vars})
 	} else {
-		resp, err = p.d.GitHub.REST(ctx, core.RESTRequest{
+		resp, err = p.d.GitHub.REST(ctx, ghcore.RESTRequest{
 			Token: token, Method: http.MethodGet, Path: withQuery(req), Header: acceptHeader(c),
 		})
 		if err == nil && len(a.RedirectHosts) > 0 {

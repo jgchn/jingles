@@ -6,14 +6,15 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 func TestIssueBranch(t *testing.T) {
-	issue := &core.Run{Subject: ghclient.Key("github", core.KindIssue, "o/r", 12)}
+	issue := &core.Run{Subject: ghclient.Key("github", ghcore.KindIssue, "o/r", 12)}
 	if re := IssueBranch(issue); re == nil || !re.MatchString("jingles/issue-12") || re.MatchString("jingles/issue-123") {
 		t.Errorf("issue pattern = %v", re)
 	}
-	if re := IssueBranch(&core.Run{Subject: ghclient.Key("github", core.KindPR, "o/r", 12)}); re != nil {
+	if re := IssueBranch(&core.Run{Subject: ghclient.Key("github", ghcore.KindPR, "o/r", 12)}); re != nil {
 		t.Errorf("a PR may create a branch: %v", re)
 	}
 }

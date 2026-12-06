@@ -10,15 +10,15 @@
 //   - its subjects are those whose origin is the connection;
 //   - its audit entries are those at a path under /<connection>, which is how
 //     api-proxy records every call it routes there, and how an adapter records
-//     its own writes (GitHub's end actions);
+//     its own writes (such as end actions);
 //   - its runs are those on its subjects, those whose agent has a grant on it
 //     (a run on another connection's subject may call it), and those with an
 //     audit entry of its own;
 //   - its records are its own, and a verify script mounts only a source under
 //     the connection's DataDir;
-//   - the store reads (adapter.StoreReader) answer only the jingles connection,
-//     which may also read any subject; they carry no token hash or request
-//     body, and no run does.
+//   - the store reads (adapter.StoreReader) answer only a connection whose
+//     adapter reported the store among its Info.HostReads, which may also read
+//     any subject; they carry no token hash or request body, and no run does.
 //
 // What is not the connection's is not found.
 package host
@@ -28,19 +28,19 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
-
-// Jingles is the connection the store reads answer: the jingles adapter's.
-const Jingles = "jingles"
 
 // Judge is one LLM call with no tools: does input meet criteria? llm.Judge is
 // one.
@@ -67,6 +67,19 @@ type Deps struct {
 	Ledgers func(conn, callID string) (adapter.Ledger, error)
 	// DataDir is cluster.data_dir, under which each connection has its DataDir.
 	DataDir string
+	// Reads are the Host reads beyond its own data that connection conn's
+	// adapter reported (Info.HostReads, adapter.HostReadStore); nil grants
+	// none. RegistryReads is the controller's.
+	Reads func(conn string) []string
+}
+
+// RegistryReads are the Reads each connection's adapter reported to reg, the
+// connection's adapter as config says.
+func RegistryReads(reg *engadapter.Registry, cfg func() *config.Config) func(conn string) []string {
+	return func(conn string) []string {
+		info, _ := reg.Info(cfg().Adapters()[conn])
+		return info.HostReads
+	}
 }
 
 // Hosts makes one Host per connection, so a Connection carries the same Host
@@ -87,9 +100,6 @@ func (hs *Hosts) For(conn string) *Host {
 	h := hs.m[conn]
 	if h == nil {
 		h = &Host{d: &hs.d, conn: conn}
-		if conn == Jingles {
-			h.StoreReads = StoreReads{Store: hs.d.Store}
-		}
 		hs.m[conn] = h
 	}
 	return h
@@ -108,13 +118,37 @@ func DataDir(dataDir, conn string) string { return filepath.Join(dataDir, "adapt
 
 // Host is one connection's adapter.Host.
 type Host struct {
-	// StoreReads has the store only for the jingles connection.
-	StoreReads
 	d    *Deps
 	conn string
 }
 
 var _ adapter.Host = (*Host)(nil)
+
+// readsStore reports whether the connection's adapter reads the store, as it
+// reports now.
+func (h *Host) readsStore() bool {
+	return h.d.Reads != nil && slices.Contains(h.d.Reads(h.conn), adapter.HostReadStore)
+}
+
+// storeReads has the store only for a connection that reads it.
+func (h *Host) storeReads() StoreReads {
+	if h.readsStore() {
+		return StoreReads{Store: h.d.Store}
+	}
+	return StoreReads{}
+}
+
+func (h *Host) RunsQueued(ctx context.Context, since, until time.Time, agent string, after int64, limit int) ([]*core.Run, error) {
+	return h.storeReads().RunsQueued(ctx, since, until, agent, after, limit)
+}
+
+func (h *Host) AuditBetween(ctx context.Context, since, until time.Time, agent string, afterRun int64, afterSeq, limit int) ([]*core.AuditEntry, error) {
+	return h.storeReads().AuditBetween(ctx, since, until, agent, afterRun, afterSeq, limit)
+}
+
+func (h *Host) SubjectLabel(ctx context.Context, key core.SubjectKey) (string, string, error) {
+	return h.storeReads().SubjectLabel(ctx, key)
+}
 
 // mapped is a store error that is also the adapter error the Host's contract
 // names, so it survives the wire.
@@ -287,7 +321,7 @@ func (h *Host) SettleAudit(ctx context.Context, e *core.AuditEntry) error {
 }
 
 func (h *Host) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapshot, error) {
-	if key.Origin != h.conn && h.conn != Jingles {
+	if key.Origin != h.conn && !h.readsStore() {
 		return nil, notFound("subject %s", key)
 	}
 	snap, err := h.d.Store.GetSubject(ctx, key)

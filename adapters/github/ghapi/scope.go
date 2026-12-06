@@ -18,8 +18,10 @@ import (
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
+	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
 // checkScope runs a grant entry's scope: its fetches in order, its lets in order,
@@ -158,7 +160,7 @@ func (p *API) fetch(ctx context.Context, c *call, name string, f *ghconf.Fetch, 
 		var v any
 		var err error
 		if f.GraphQL != "" {
-			if data, err = p.graphQLData(ctx, core.TokenRead, f.GraphQL, gv); err == nil {
+			if data, err = p.graphQLData(ctx, ghcore.TokenRead, f.GraphQL, gv); err == nil {
 				v = unwrap(data)
 			}
 		} else {
@@ -376,7 +378,7 @@ func (p *API) pageConnection(ctx context.Context, doc *ast.QueryDocument, vars, 
 			return errors.New("hasNextPage without an endCursor")
 		}
 		field.Arguments = withArgument(saved, "after", &ast.Value{Kind: ast.StringValue, Raw: cursor})
-		next, err := p.graphQLData(ctx, core.TokenRead, formatDocument(doc), vars)
+		next, err := p.graphQLData(ctx, ghcore.TokenRead, formatDocument(doc), vars)
 		if err != nil {
 			return err
 		}
@@ -493,7 +495,7 @@ func auditRecord(e *core.AuditEntry) map[string]any {
 	}
 	var body any = map[string]any{}
 	if e.Body != "" {
-		if v, err := core.DecodeJSON([]byte(e.Body)); err == nil {
+		if v, err := rpc.DecodeJSON([]byte(e.Body)); err == nil {
 			body = v
 		}
 	}

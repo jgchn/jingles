@@ -2,13 +2,13 @@
 # The end-to-end job (.github/workflows/e2e.yml): deploy the controller, the adapter
 # runtime, and every adapter wired to its mock connection (fakegithub, fakeslack) in a
 # kind cluster, then run an agent through real triggers, proxy calls, and end actions.
-# The deploy is engine/deploy/kind/: configure renders kind's jingles.env into
+# The deploy is deploy/kind/: configure renders kind's jingles.env into
 # kind/generated/, with config/agents/ plus kind/agents/ (e2e-commenter, a script agent,
 # so no LLM is needed). Then it checks that an adapter-only change rolls that adapter's
 # pod and leaves the controller alone.
 #
 # Usage: scripts/kind-e2e.sh [render|run]   (default run)
-#   render  only renders engine/deploy/kind/generated/ (no cluster, no images)
+#   render  only renders deploy/kind/generated/ (no cluster, no images)
 #   run     builds the images, creates the cluster, deploys, checks, and deletes it
 # Env: DOCKER (docker, or podman), KIND_CLUSTER (jingles-e2e), KEEP=1 keeps the cluster,
 #   ENGINE_IMAGE and RUNTIME_IMAGE (default localhost/<name>:<HEAD sha>; with SKIP_BUILD=1
@@ -21,7 +21,7 @@ set -euo pipefail
 
 mode=${1:-run}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-kind_dir=$repo/engine/deploy/kind
+kind_dir=$repo/deploy/kind
 work=$(mktemp -d) # the env, agents, token key, and the copies the builds take
 trap 'rm -rf "$work"' EXIT
 docker=${DOCKER:-docker}
@@ -72,8 +72,9 @@ render() {
   rm -rf "$work/agents"
   cp -R "$repo/config/agents" "$work/agents"
   cp -R "$kind_dir/agents/." "$work/agents/"
-  (cd "$repo/engine/deploy/configure" && GOWORK=off go build -o "$work/configure" .)
-  "$work/configure" -env "$work/jingles.env" -deploy "$repo/engine/deploy" -agents "$work/agents" \
+  (cd "$repo/deploy/configure" && GOWORK=off go build -o "$work/configure" .)
+  "$work/configure" -env "$work/jingles.env" -deploy "$repo/engine/deploy" \
+    -settings "$repo/deploy/settings.yaml" -agents "$work/agents" \
     -out "$kind_dir/generated" -repo "$src" -tokens-key "$work/adapter-tokens.key"
 }
 
@@ -183,7 +184,7 @@ if [ "$docker" = podman ]; then save+=(--multi-image-archive); fi
 kind load image-archive --name "$cluster" "$work/images.tar"
 rm -f "$work/images.tar"
 
-log "applying engine/deploy/kind"
+log "applying deploy/kind"
 kubectl create namespace "$ns"
 kubectl config set-context --current --namespace "$ns" >/dev/null
 kubectl apply -k "$kind_dir"

@@ -73,8 +73,8 @@ func TestSubjectKeyMigration(t *testing.T) {
 	}
 	s.Schemas = testSchemas
 	defer s.Close()
-	pr1 := ghKey(core.KindPR, "o/r#1")
-	issue2 := ghKey(core.KindIssue, "o/r#2")
+	pr1 := ghKey(kindPR, "o/r#1")
+	issue2 := ghKey(kindIssue, "o/r#2")
 
 	if r, err := s.GetRun(ctx, 7); err != nil || r.Subject != issue2 || r.Status != core.RunRunning {
 		t.Errorf("run 7 = %+v, %v", r, err)
@@ -102,10 +102,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" || snap.CEL()["author"] != "jgchn" {
+	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Login != "jgchn" || snap.CEL()["author"] != "jgchn" {
 		t.Errorf("PR snapshot = %+v", snap)
 	}
-	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
+	if got, err := s.OpenSnapshots(ctx, "github", kindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
 		t.Errorf("open PRs = %v, %v", got, err)
 	}
 	closedSubjects, err := s.ClosedSubjects(ctx)
@@ -118,7 +118,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 			if !c.ClosedAt.Equal(closedAt) || c.Dropped {
 				t.Errorf("closed issue = %+v", c)
 			}
-		case ghKey(core.KindIssue, "o/r#3"):
+		case ghKey(kindIssue, "o/r#3"):
 			if !c.ClosedAt.Equal(fromTS(99)) || !c.Dropped {
 				t.Errorf("dropped issue = %+v", c)
 			}
@@ -132,10 +132,10 @@ func TestSubjectKeyMigration(t *testing.T) {
 		t.Errorf("agent subject = %+v, %v", a, err)
 	}
 	// Rows no subject or run names: the snapshot's kind, else pr.
-	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", ghKey(core.KindIssue, "o/r#9")); err != nil || a.Snapshot.Key().Kind != core.KindIssue {
+	if a, err := s.GetAgentSubject(ctx, "issue-reviewer", ghKey(kindIssue, "o/r#9")); err != nil || a.Snapshot.Key().Kind != kindIssue {
 		t.Errorf("agent subject without a subject row = %+v, %v", a, err)
 	}
-	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", ghKey(core.KindPR, "o/r#10")); err != nil {
+	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", ghKey(kindPR, "o/r#10")); err != nil {
 		t.Errorf("agent subject without a kind: %v", err)
 	}
 
@@ -186,12 +186,12 @@ type ghRow struct {
 	Number   int
 	HeadSHA  string
 	State    string
-	Author   string
+	Login    string `json:"Author"`
 	ClosedAt time.Time
 }
 
 func init() {
-	for _, kind := range []core.SubjectKind{core.KindPR, core.KindIssue} {
+	for _, kind := range []core.SubjectKind{kindPR, kindIssue} {
 		core.RegisterSnapshot("github."+string(kind), func(b []byte) (core.Snapshot, error) {
 			r := &ghRow{kind: kind}
 			return r, json.Unmarshal(b, r)
@@ -200,6 +200,13 @@ func init() {
 }
 
 // ghKey is the key of a subject on the github connection.
+// kindPR and kindIssue are the GitHub kinds the subject key migration's rows
+// carry; the migration is frozen, so they stay literal here.
+const (
+	kindPR    core.SubjectKind = "pr"
+	kindIssue core.SubjectKind = "issue"
+)
+
 func ghKey(kind core.SubjectKind, id string) core.SubjectKey {
 	return core.SubjectKey{Origin: "github", Kind: kind, ID: id}
 }
@@ -215,6 +222,7 @@ func (r *ghRow) ClosedTime() time.Time { return r.ClosedAt }
 func (r *ghRow) Label() string         { return r.Key().ID }
 func (r *ghRow) URL() string           { return "" }
 func (r *ghRow) Scope() string         { return r.Repo }
+func (r *ghRow) Author() string        { return r.Login }
 func (r *ghRow) CEL() map[string]any {
-	return map[string]any{"state": r.State, "author": r.Author}
+	return map[string]any{"state": r.State, "author": r.Login}
 }

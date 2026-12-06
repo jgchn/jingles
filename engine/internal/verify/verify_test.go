@@ -54,7 +54,7 @@ func TestBuildJobIsLockedDown(t *testing.T) {
 		t.Error("a verify pod gets no service account token and no sidecar")
 	}
 	m := ct.VolumeMounts[0]
-	if m.MountPath != MirrorPath || !m.ReadOnly || m.SubPath != "sources/3" {
+	if m.MountPath != SourcePath || !m.ReadOnly || m.SubPath != "sources/3" {
 		t.Errorf("mirror mount %+v", m)
 	}
 	for _, e := range ct.Env {

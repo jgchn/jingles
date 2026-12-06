@@ -73,11 +73,20 @@ func parse(d adapter.Definitions, images bool) (*Vocabulary, error) {
 	return v, nil
 }
 
+// TargetRepo is the grant entry target of a GitHub action and a scope's target:
+// on the subject's connection the subject's repo, off it the connection's repos.
+const TargetRepo = "repo"
+
 // Specs is the vocabulary as the core sees it.
 func (v *Vocabulary) Specs() adapter.Vocabulary {
 	out := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{}, Scopes: map[string]adapter.ScopeSpec{}}
 	for name, a := range v.Actions {
-		spec := adapter.ActionSpec{Read: a.IsRead()}
+		// Any entry may reach the subject's repo (target: repo).
+		reach := "anywhere in the subject's repo"
+		if a.IsRead() {
+			reach = "any number in the subject's repo"
+		}
+		spec := adapter.ActionSpec{Read: a.IsRead(), Targets: map[string]string{TargetRepo: reach}}
 		if a.Token == TokenPublic {
 			spec.Reach = "public repos outside the watched ones, any number"
 		}

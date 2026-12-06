@@ -14,6 +14,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -88,9 +89,27 @@ type EndActor interface {
 // of its own.
 type Notifier interface {
 	// Notify sends text to `to`, a destination on the connection as alerts:
-	// names it (a Slack connection's webhook, a GitHub issue owner/repo#N). Its
-	// errors never carry a credential.
+	// names it (a Slack connection's webhook, a GitHub issue owner/repo#N),
+	// cut to what the destination takes (FitMessage). Its errors never carry a
+	// credential.
 	Notify(ctx context.Context, to, text string) error
+}
+
+// FitMessage is text cut to at most limit bytes, marked with "...". A link
+// that ends text (where to look, as the engine's alerts end) stays whole when
+// it fits in half the limit, so a long detail never cuts it off.
+func FitMessage(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	var tail string
+	if i := strings.LastIndexByte(text, ' '); i >= 0 {
+		if w := text[i+1:]; (strings.HasPrefix(w, "https://") || strings.HasPrefix(w, "http://")) && len(w) <= limit/2 {
+			tail = " " + w
+		}
+	}
+	keep := max(limit-len(tail)-len("..."), 0)
+	return strings.ToValidUTF8(text[:keep], "") + "..." + tail
 }
 
 // Alert is an error a Source or another capability returns that the core
@@ -248,9 +267,9 @@ func (c Call) Own(conn string) bool { return c.Run.Subject.Origin == conn }
 type Grant struct {
 	Agent    string
 	Subjects string // CEL over subject; empty means any
-	// Repos are the connection's repos the grant reaches (GitHub); empty means
-	// all of them.
-	Repos []string
+	// Scope is the part of the connection's scope the grant reaches; empty
+	// means all of it.
+	Scope []string
 	Read  []Act // no scopes
 	Act   []Act
 }
@@ -260,8 +279,8 @@ type Act struct {
 	Action string
 	Scope  string // empty means none
 	Max    int    // 0 means no cap
-	// Target is the entry's own target: subject (the default) or repo. Off the
-	// subject's own connection a read's is repo, the connection's repos, and a
+	// Target is the entry's own target: subject (the default) or one of its
+	// action's Targets. Off the subject's own connection a read names one, and a
 	// write reaches what its scope's target names; on it a scope's target does
 	// not apply, so the write is bound to the subject.
 	Target string
@@ -295,6 +314,9 @@ type Run struct {
 type PodPatch struct {
 	Env    map[string]string
 	Mounts []Mount
+	// Identity, when set, is who the run's commits are authored as unless
+	// config.yaml's commit: says otherwise (GitHub's noreply address).
+	Identity *core.Identity `json:",omitempty"`
 }
 
 // Mount is a directory the pod sees.

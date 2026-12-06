@@ -14,8 +14,8 @@ import (
 
 // fake is the adapter the engine's own tests run on: a Source of items and
 // nothing else (no Workspace, end actions, or baseline), so they exercise the
-// generic rules without any real adapter. The GitHub scenarios run through the
-// GitHub adapter in engine/adaptertests/enginetest.
+// generic rules without any real adapter. A real adapter's scenarios run in its
+// own enginetest module (adapters/<name>/enginetest).
 const fake = "fake"
 
 // fakeInfo is the fake adapter, which the harness opens with its own source.
@@ -50,6 +50,7 @@ func (it *item) ClosedTime() time.Time { return it.ClosedAt }
 func (it *item) Label() string         { return it.ID }
 func (it *item) URL() string           { return "" }
 func (it *item) Scope() string         { return "all" }
+func (it *item) Author() string        { return "" }
 func (it *item) CEL() map[string]any {
 	state := "open"
 	if !it.Open() {

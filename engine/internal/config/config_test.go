@@ -11,6 +11,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
 )
 
 func mustParse(t *testing.T, b []byte) *Config {
@@ -29,7 +30,7 @@ images: { agent: a, sandbox: s }
 connections:
   fake:
     adapter: fake
-    repos: [o/r]
+    scope: [o/r]
     actions:
       pr.read: { read: true }
       pr.comment: {}
@@ -37,12 +38,12 @@ connections:
       own: {}
 `
 
-// slackConn adds a Slack connection to minimal's connections.
-const slackConn = `  slack-digest:
-    adapter: slack
-    secrets: { digest: jingles-slack-digest }
+// chatConn adds a chat connection to minimal's connections.
+const chatConn = `  chat-digest:
+    adapter: chat
+    secrets: { digest: jingles-chat-digest }
     actions:
-      slack.post: { webhook: digest }
+      chat.post: { webhook: digest }
 `
 
 func TestMinimalLoads(t *testing.T) {
@@ -79,21 +80,47 @@ func TestAgentSettings(t *testing.T) {
 	}
 }
 
-// A Slack post names its own target, the webhook, so an agent may be granted it
+// A chat post names its own target, the webhook, so an agent may be granted it
 // off its source's connection with no scope (the digest's grant).
-func TestSlackGrantOffTheSubjectsConnection(t *testing.T) {
-	cfg := mustParse(t, []byte(minimal+slackConn+"agents: { daily-digest: { slack-digest: { act: [slack.post] } } }\n"+
-		"alerts: { connection: slack-digest, webhook: digest }\n"))
+func TestChatGrantOffTheSubjectsConnection(t *testing.T) {
+	cfg := mustParse(t, []byte(minimal+chatConn+"agents: { daily-digest: { chat-digest: { act: [chat.post] } } }\n"+
+		"alerts: { connection: chat-digest, webhook: digest }\n"))
 	if err := cfg.CheckAgent("daily-digest", "", "", ""); err != nil {
 		t.Error(err)
 	}
-	if a := cfg.Actions("slack-digest")["slack.post"]; a.Target != "webhook" || a.Read {
-		t.Errorf("slack.post's spec = %+v", a)
+	if a := cfg.Actions("chat-digest")["chat.post"]; a.Target != "webhook" || a.Read {
+		t.Errorf("chat.post's spec = %+v", a)
 	}
 	// The adapter parses its actions again when it opens: they go to it as written.
-	_, conn, _ := cfg.AdapterConnection("slack-digest")
-	if got := string(conn.Actions["slack.post"]); got != `{"webhook":"digest"}` {
-		t.Errorf("slack.post as the connection carries it = %s", got)
+	_, conn, _ := cfg.AdapterConnection("chat-digest")
+	if got := string(conn.Actions["chat.post"]); got != `{"webhook":"digest"}` {
+		t.Errorf("chat.post as the connection carries it = %s", got)
+	}
+}
+
+// alerts.webhook and alerts.issue are deprecated spellings of alerts.to.
+func TestAlertsAliases(t *testing.T) {
+	for _, extra := range []string{
+		"alerts: { connection: chat-digest, to: digest }\n",
+		"alerts: { connection: chat-digest, webhook: digest }\n",
+		"alerts: { connection: chat-digest, issue: digest }\n",
+	} {
+		cfg := mustParse(t, []byte(minimal+chatConn+extra))
+		if a := cfg.Alerts; a.To != "digest" || a.Webhook != "" || a.Issue != "" {
+			t.Errorf("%s: alerts = %+v", extra, a)
+		}
+		if err := cfg.Off("chat-digest"); err != nil {
+			t.Errorf("%s: %v", extra, err)
+		}
+	}
+	// A to the adapter refuses is the alerts' problem: the connection stays on.
+	raw, err := Parse([]byte(minimal + chatConn + "alerts: { connection: chat-digest, to: team }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := checked(t, raw)
+	if err := cfg.AlertsErr(); err == nil || !strings.Contains(err.Error(), "alerts.to:") || cfg.Off("chat-digest") != nil {
+		t.Errorf("alerts err %v, off %v", err, cfg.Off("chat-digest"))
 	}
 }
 
@@ -104,18 +131,24 @@ func TestInvalidConfigs(t *testing.T) {
 		name, base, action, scope, extra, want string
 	}{
 		{name: "empty", base: " ", want: "empty"},
-		{name: "unknown top-level key", extra: "slack: { mode: webhook }\n", want: "field slack not found"},
+		{name: "unknown top-level key", extra: "chat: { mode: webhook }\n", want: "field chat not found"},
 		{name: "control issue dropped", extra: "control: { issue: a/b#1 }\n", want: "field control not found"},
 		{name: "unknown nested key", extra: "limits: { trigger: review-requested }\n", want: "field trigger not found"},
 		{name: "an agent setting at the top", extra: "fixer: { handle_ci_failures: true }\n", want: "field fixer not found"},
 		{name: "an agent setting named as the engine's", extra: "agent_settings: { limits: {} }\n", want: "agent_settings.limits: is an engine setting's name"},
-		{name: "an agent setting named repos", extra: "agent_settings: { repos: [] }\n", want: "agent_settings.repos: is an engine setting's name"},
+		{name: "an agent setting named scope", extra: "agent_settings: { scope: [] }\n", want: "agent_settings.scope: is an engine setting's name"},
 		{name: "no owner", base: strings.Replace(minimal, "owner: jgchn", "", 1), want: "owner: required"},
 		{name: "bad timezone", extra: "timezone: Mars/Base\n", want: "timezone"},
 		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},
 		{name: "bad quiet hours", extra: "alerts: { quiet_hours: late }\n", want: "alerts.quiet_hours"},
 		{name: "alerts on no connection", extra: "alerts: { connection: chime }\n", want: "alerts.connection: no connection chime"},
-		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.webhook"},
+		{name: "chat alerts to no webhook", base: minimal + chatConn, extra: "alerts: { connection: chat-digest, to: team }\n", want: `alerts.to: want one of the webhooks (digest), got "team"`},
+		{name: "alerts without to", base: minimal + chatConn, extra: "alerts: { connection: chat-digest }\n", want: "alerts.to: required"},
+		{name: "alerts to without a connection", extra: "alerts: { to: x }\n", want: "alerts.connection: required with to"},
+		{name: "alerts on a connection that takes none", extra: "alerts: { connection: fake, to: x }\n", want: "alerts.connection: a fake connection takes no alerts"},
+		{name: "alerts webhook and issue", base: minimal + chatConn, extra: "alerts: { connection: chat-digest, webhook: digest, issue: a/b#1 }\n", want: "webhook and issue are both deprecated"},
+		{name: "alerts to and webhook", base: minimal + chatConn, extra: "alerts: { connection: chat-digest, to: digest, webhook: digest }\n", want: "to and the deprecated webhook or issue"},
+		{name: "deprecated webhook to no webhook", base: minimal + chatConn, extra: "alerts: { connection: chat-digest, webhook: team }\n", want: "alerts.to: want one of the webhooks"},
 		// An adapter checks its own actions and scopes; config leads each problem
 		// with its path.
 		{name: "an action the adapter refuses", action: "pr.x: { rest: [] }", want: `connections.fake.actions.pr.x: json: unknown field "rest"`},
@@ -134,7 +167,11 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "unknown entry key", extra: "agents: { a: { fake: { act: [pr.comment: { limit: 1 }] } } }\n", want: "field limit not found"},
 		{name: "bad target", extra: "agents: { a: { fake: { act: [pr.comment: { target: org }] } } }\n", want: "target must be"},
 		{name: "granted twice", extra: "agents: { a: { fake: { act: [pr.comment, pr.comment: own] } } }\n", want: "granted twice"},
-		{name: "repo not watched", extra: "agents: { a: { fake: { repos: [x/y] } } }\n", want: "not a repo of connection fake"},
+		{name: "grant scope outside the connection's", extra: "agents: { a: { fake: { scope: [x/y] } } }\n", want: `"x/y" is not in connection fake's scope`},
+		{name: "deprecated grant repos outside the connection's scope", extra: "agents: { a: { fake: { repos: [x/y] } } }\n", want: `"x/y" is not in connection fake's scope`},
+		{name: "grant scope and repos", extra: "agents: { a: { fake: { scope: [o/r], repos: [o/r] } } }\n", want: "agents.a.fake: scope and the deprecated repos"},
+		{name: "scope on an adapter without", base: minimal + strings.Replace(chatConn, "    secrets:", "    scope: [x]\n    secrets:", 1), want: "connections.chat-digest.scope: a chat connection takes none"},
+		{name: "connection scope and repos", base: strings.Replace(minimal, "scope: [o/r]", "scope: [o/r]\n    repos: [o/r]", 1), want: "connections.fake: scope and the deprecated repos"},
 		{name: "subjects syntax", extra: "agents: { a: { fake: { subjects: 'subject.author ==' } } }\n", want: "agents.a.fake.subjects"},
 		{name: "subjects uses request", extra: "agents: { a: { fake: { subjects: 'request.body == null' } } }\n", want: "undeclared reference"},
 		{name: "subjects not bool", extra: "agents: { a: { fake: { subjects: '\"x\"' } } }\n", want: "must be a bool"},
@@ -255,7 +292,7 @@ connections:
       posting: { default: manual, auto_authors: [jgchn] }
       review: { approve: true, ignore_checks: [codecov/patch] }
     actions:
-      pr.read: { read: true }
+      pr.read: { read: true, targets: { wide: anywhere } }
       pr.review: {}
       pr.thread.resolve: {}
     scopes:
@@ -263,12 +300,12 @@ connections:
   fake-jgchn:
     adapter: fake
     secrets: { write: jingles-fake-jgchn }
-    repos: [jgchn/jingles]
+    scope: [jgchn/jingles]
     actions:
-      pr.read: { read: true }
+      pr.read: { read: true, targets: { wide: anywhere } }
       issue.create: {}
     scopes:
-      filed: { target: repo }
+      filed: { target: wide }
 agents:
   pr-reviewer:
     fake:
@@ -278,9 +315,9 @@ agents:
         - pr.review: { max: 1 }
         - pr.thread.resolve: own
   digest:
-    fake: { read: [pr.read], target: repo }
+    fake: { read: [pr.read], target: wide }
     fake-jgchn:
-      read: [pr.read: { target: repo }]
+      read: [pr.read: { target: wide }]
       act: [issue.create: filed]
 `
 
@@ -306,9 +343,11 @@ func TestConnections(t *testing.T) {
 		{name: "connection not an origin", old: "  fake-jgchn:\n", new: "  fake_jgchn:\n", want: "connections.fake_jgchn: connection names"},
 		{name: "connection not named after its adapter", old: "  fake-jgchn:\n", new: "  jgchn:\n", want: "named fake or fake-<suffix>"},
 		{name: "a read off the subject's connection without a target", agent: digest,
-			old: "fake: { read: [pr.read], target: repo }", new: "fake: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs target: repo"},
+			old: "fake: { read: [pr.read], target: wide }", new: "fake: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs a target: wide"},
+		{name: "a target the action does not name", agent: digest,
+			old: "fake: { read: [pr.read], target: wide }", new: "fake: { read: [pr.read], target: repo }", want: `target must be subject or one of pr.read's targets: wide, got "repo"`},
 		{name: "a write off the subject's connection without a scope target", agent: digest,
-			old: "filed: { target: repo }", new: "filed: {}", want: "issue.create is off the subject's connection (none), so it needs a scope"},
+			old: "filed: { target: wide }", new: "filed: {}", want: "issue.create is off the subject's connection (none), so it needs a scope"},
 		{name: "subjects off the source's connection", agent: digest,
 			old: "    fake-jgchn:\n", new: "    fake-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
 		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},
@@ -336,13 +375,41 @@ func TestConnections(t *testing.T) {
 		}
 	}
 	cfg := mustParse(t, []byte(connectionsExample))
-	if v, _ := cfg.StringList("fake", "posting.auto_authors"); len(v) != 1 || v[0] != "jgchn" {
+	if v, _ := policy.StringList(cfg.Values("fake"), "posting.auto_authors"); len(v) != 1 || v[0] != "jgchn" {
 		t.Errorf("config.posting.auto_authors on fake = %v", v)
 	}
 	if v, _ := cfg.Lookup("fake", "review.approve"); v != true {
 		t.Errorf("config.review.approve on fake = %v", v)
 	}
-	if g := cfg.AdapterGrant("digest", "fake"); len(g.Read) != 1 || g.Read[0].Target != TargetRepo {
+	if g := cfg.AdapterGrant("digest", "fake"); len(g.Read) != 1 || g.Read[0].Target != "wide" {
 		t.Errorf("a grant's target is its entries' default: %+v", g)
+	}
+	// The deprecated repos: is the scope.
+	if s := cfg.Scope("fake"); len(s) != 2 || cfg.Connections["fake"].Repos != nil {
+		t.Errorf("fake's scope = %v", s)
+	}
+	if v, _ := policy.StringList(cfg.Values("fake"), "scope"); len(v) != 2 {
+		t.Errorf("config.scope on fake = %v", v)
+	}
+}
+
+// commit: wins field by field, then the identity the subject's connection
+// reports, then the owner at localhost.
+func TestCommitIdentity(t *testing.T) {
+	reported := &core.Identity{Name: "bot", Email: "bot@example.com"}
+	for _, tc := range []struct {
+		commit   Commit
+		reported *core.Identity
+		want     core.Identity
+	}{
+		{Commit{}, nil, core.Identity{Name: "jgchn", Email: "jgchn@localhost"}},
+		{Commit{}, reported, *reported},
+		{Commit{Email: "me@example.com"}, reported, core.Identity{Name: "bot", Email: "me@example.com"}},
+		{Commit{Name: "Me", Email: "me@example.com"}, reported, core.Identity{Name: "Me", Email: "me@example.com"}},
+	} {
+		c := &Config{Owner: "jgchn", Commit: tc.commit}
+		if got := c.CommitIdentity(tc.reported); got != tc.want {
+			t.Errorf("%+v, %+v: got %+v, want %+v", tc.commit, tc.reported, got, tc.want)
+		}
 	}
 }

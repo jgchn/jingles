@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 const llmKey = "real-litellm-key"
@@ -189,8 +191,8 @@ func TestLLMProxyUpstreamFailureIsA502(t *testing.T) {
 }
 
 func TestLLMProxyMainRequiresTheKeyAndUpstream(t *testing.T) {
-	t.Setenv(EnvLiteLLMKey, "")
-	t.Setenv(EnvLLMUpstream, "https://litellm.test")
+	t.Setenv(core.EnvLiteLLMKey, "")
+	t.Setenv(core.EnvLLMUpstream, "https://litellm.test")
 	var stderr bytes.Buffer
 	if code := LLMProxyMain(context.Background(), &stderr); code != 1 || !strings.Contains(stderr.String(), "LITELLM_KEY") {
 		t.Errorf("%d %s", code, stderr.String())
@@ -198,8 +200,8 @@ func TestLLMProxyMainRequiresTheKeyAndUpstream(t *testing.T) {
 }
 
 func TestLLMProxyMainExitsCleanlyWhenStopped(t *testing.T) {
-	t.Setenv(EnvLiteLLMKey, llmKey)
-	t.Setenv(EnvLLMUpstream, "https://litellm.test")
+	t.Setenv(core.EnvLiteLLMKey, llmKey)
+	t.Setenv(core.EnvLLMUpstream, "https://litellm.test")
 	ctx, cancel := context.WithCancel(context.Background())
 	var stderr bytes.Buffer
 	done := make(chan int)
