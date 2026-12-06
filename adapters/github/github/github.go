@@ -9,9 +9,13 @@ package github
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"slices"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	ghclient "github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
 )
 
@@ -29,7 +33,33 @@ func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.I
 		EndActions:   EndActions,
 		Settings:     CheckSettings,
 		Actions:      ghconf.Check,
+		AlertTo:      CheckAlertTo,
+		Reactions:    slices.Clone(ghclient.ReactionContents),
+		Pod:          Pod,
+		ScopeLabel:   "Repos",
 	}
+}
+
+// Pod is what the adapter's pods get: room for a cold build of the adapter,
+// and the runs' dirs, where push reads the bundle a run leaves. The connection
+// named github takes the optional public token from the environment (wire).
+var Pod = adapter.Pod{
+	Memory:   adapter.Resource{Request: "512Mi", Limit: "1Gi"},
+	CPU:      adapter.Resource{Request: "500m", Limit: "2"},
+	ReadRuns: true,
+	Env: []adapter.PodEnv{{Name: "GITHUB_PUBLIC_TOKEN", Secret: "jingles-github-public", Key: "GITHUB_PUBLIC_TOKEN",
+		Optional: true, Connection: Name}},
+}
+
+var issueRefRE = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
+
+// CheckAlertTo is Info.AlertTo: alerts go to an issue, owner/repo#number, as
+// a comment (Notify).
+func CheckAlertTo(to string, _ adapter.Definitions) error {
+	if !issueRefRE.MatchString(to) {
+		return fmt.Errorf("want an issue, owner/repo#number, got %q", to)
+	}
+	return nil
 }
 
 // EndActions are the adapter's end actions.

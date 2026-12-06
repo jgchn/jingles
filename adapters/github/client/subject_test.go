@@ -8,7 +8,7 @@ import (
 )
 
 func TestSnapshotsForCEL(t *testing.T) {
-	p := &PR{Origin: "github", Repo: "o/r", Number: 3, HeadSHA: "abc", Author: "jgchn"}
+	p := &PR{Origin: "github", Repo: "o/r", Number: 3, HeadSHA: "abc", AuthorLogin: "jgchn"}
 	m := p.CEL()
 	if m["version"] != "abc" || m["number"] != int64(3) || m["kind"] != "pr" || p.Version() != "abc" {
 		t.Errorf("PR.CEL = %v", m)

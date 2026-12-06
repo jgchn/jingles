@@ -123,6 +123,9 @@ type Snapshot interface {
 	// Scope is the part of its origin the source lists on its own (a GitHub
 	// repo): watched_since is kept per agent and scope.
 	Scope() string
+	// Author is who opened the subject, as its origin names people (a GitHub
+	// login); "" when it has none (a schedule slot).
+	Author() string
 	CEL() map[string]any
 }
 

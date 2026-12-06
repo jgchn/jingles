@@ -102,7 +102,7 @@ func TestSubjectKeyMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Author != "jgchn" || snap.CEL()["author"] != "jgchn" {
+	if p, ok := asLocal(t, snap).(*ghRow); !ok || p.Key() != pr1 || p.HeadSHA != "abc" || p.Login != "jgchn" || snap.CEL()["author"] != "jgchn" {
 		t.Errorf("PR snapshot = %+v", snap)
 	}
 	if got, err := s.OpenSnapshots(ctx, "github", core.KindPR); err != nil || len(got) != 1 || got[0].Key() != pr1 {
@@ -186,7 +186,7 @@ type ghRow struct {
 	Number   int
 	HeadSHA  string
 	State    string
-	Author   string
+	Login    string `json:"Author"`
 	ClosedAt time.Time
 }
 
@@ -215,6 +215,7 @@ func (r *ghRow) ClosedTime() time.Time { return r.ClosedAt }
 func (r *ghRow) Label() string         { return r.Key().ID }
 func (r *ghRow) URL() string           { return "" }
 func (r *ghRow) Scope() string         { return r.Repo }
+func (r *ghRow) Author() string        { return r.Login }
 func (r *ghRow) CEL() map[string]any {
-	return map[string]any{"state": r.State, "author": r.Author}
+	return map[string]any{"state": r.State, "author": r.Login}
 }

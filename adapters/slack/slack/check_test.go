@@ -37,3 +37,14 @@ func TestCheckActions(t *testing.T) {
 		}
 	}
 }
+
+// Alerts go to one of the connection's webhooks.
+func TestCheckAlertTo(t *testing.T) {
+	d := adapter.Definitions{Secrets: []string{"alerts", "digest"}}
+	if err := Info.CheckAlertTo("alerts", d); err != nil {
+		t.Errorf("the alerts webhook: %v", err)
+	}
+	if err := Info.CheckAlertTo("team", d); err == nil || !strings.Contains(err.Error(), `alerts.to: want one of the connection's webhooks (alerts, digest), got "team"`) {
+		t.Errorf("another webhook: %v", err)
+	}
+}

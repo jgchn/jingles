@@ -95,7 +95,7 @@ func TestInfoAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Name != adaptertest.FullName || info.InterfaceVersion != rpc.InterfaceVersion || !info.ChecksSettings || !info.ChecksActions || !info.ChecksOptions ||
+	if info.Name != adaptertest.FullName || info.InterfaceVersion != rpc.InterfaceVersion || !info.ChecksSettings || !info.ChecksActions || !info.ChecksOptions || !info.ChecksAlertTo ||
 		!reflect.DeepEqual(info.Kinds, []adapter.KindSchema{adaptertest.ThingSchema}) || info.EndActions[adaptertest.EndFinish].Grant != "thing.finish" {
 		t.Errorf("info is %+v", info)
 	}
@@ -113,6 +113,18 @@ func TestInfoAndCheck(t *testing.T) {
 	_, err = r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{"color": 3}, defs))
 	if parts, ok := err.(interface{ Unwrap() []error }); !ok || len(parts.Unwrap()) != 3 || !strings.Contains(err.Error(), "actions.thing.burn:") {
 		t.Errorf("bad settings and actions: %v", err)
+	}
+
+	// alerts.to is checked against the definitions, and only when given.
+	defs = adapter.Definitions{Secrets: []string{"room"}}
+	req := rpc.CheckRequestOf(map[string]any{}, defs)
+	req.AlertTo = "room"
+	if _, err := r.Client.Check(ctx, req); err != nil {
+		t.Errorf("alerts.to room: %v", err)
+	}
+	req.AlertTo = "hall"
+	if _, err := r.Client.Check(ctx, req); err == nil || !strings.Contains(err.Error(), `alerts.to: want one of the connection's secrets, got "hall"`) {
+		t.Errorf("alerts.to hall: %v", err)
 	}
 
 	opts, err := r.Client.Options(ctx, rpc.OptionsRequest{Kind: adaptertest.KindThing, Every: time.Minute, Options: map[string]any{}})
@@ -213,7 +225,7 @@ func TestEndNotifyWorkspaceUpkeep(t *testing.T) {
 	}
 	ws := must[adapter.Workspace](t, r.Handle)
 	p, err := ws.Prepare(ctx, run)
-	if err != nil || p.Env["THING"] != "a" || len(p.Mounts) != 1 || p.Mounts[0].Source != "/wt/7" {
+	if err != nil || p.Env["THING"] != "a" || len(p.Mounts) != 1 || p.Mounts[0].Source != "/wt/7" || p.Identity == nil || p.Identity.Email != "keeper@things.example" {
 		t.Errorf("prepare %+v, %v", p, err)
 	}
 	if err := ws.Cleanup(ctx, run); err != nil {

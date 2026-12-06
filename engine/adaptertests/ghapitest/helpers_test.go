@@ -327,7 +327,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{
 		t: t, cfg: testConfig(t), st: st, gh: newFakeGitHub(),
 		snaps: &fakeSnapshots{snap: &ghclient.PR{
-			Repo: repo, Number: 42, NodeID: "PR_42", Author: "someone", HeadSHA: head, State: "open",
+			Repo: repo, Number: 42, NodeID: "PR_42", AuthorLogin: "someone", HeadSHA: head, State: "open",
 		}, ci: ghclient.CI{State: ghclient.CISuccess}},
 		reviews: &fakeReviews{}, pusher: &fakePusher{}, judge: &fakeJudge{answer: true},
 		verify: &fakeVerifier{answer: true}, clock: core.NewFakeClock(t0),
@@ -390,7 +390,7 @@ func newHarness(t *testing.T) *harness {
 
 // issue makes the subject an issue.
 func (h *harness) issue(number int, author string) {
-	h.snaps.snap = &ghclient.Issue{Origin: "github", Repo: repo, Number: number, NodeID: "I_1", Author: author, State: "open"}
+	h.snaps.snap = &ghclient.Issue{Origin: "github", Repo: repo, Number: number, NodeID: "I_1", AuthorLogin: author, State: "open"}
 }
 
 // newRun creates a running run of agent on the snapshot's subject and returns its

@@ -59,6 +59,7 @@ var Info = adapter.Info{
 	Capabilities: []adapter.Capability{adapter.CapAPI},
 	Builtin:      true,
 	Actions:      Actions,
+	HostReads:    []string{adapter.HostReadStore},
 	Open: func(_ context.Context, c adapter.Connection) (any, error) {
 		if c.Host == nil {
 			return nil, errors.New("the jingles API reads the engine's store through its Host, and has none")

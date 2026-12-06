@@ -85,6 +85,7 @@ func (t *Thing) ClosedTime() time.Time { return t.ClosedAt }
 func (t *Thing) Label() string         { return "thing " + t.ID }
 func (t *Thing) URL() string           { return "https://things.example/" + t.ID }
 func (t *Thing) Scope() string         { return "all" }
+func (t *Thing) Author() string        { return t.Owner }
 
 func (t *Thing) CEL() map[string]any {
 	tags := make([]any, len(t.Tags))
@@ -186,6 +187,13 @@ func FullInfo(things *Things) adapter.Info {
 				return nil, errors.New("color: want a string")
 			}
 			return out, nil
+		},
+		// Alerts go to one of the connection's secret roles, as a Slack webhook.
+		AlertTo: func(to string, d adapter.Definitions) error {
+			if !slices.Contains(d.Secrets, to) {
+				return fmt.Errorf("want one of the connection's secrets, got %q", to)
+			}
+			return nil
 		},
 		Actions: func(d adapter.Definitions) (adapter.Vocabulary, error) {
 			var errs []error
@@ -401,9 +409,10 @@ func (f *Full) Settle(_ context.Context, unknown []*adapter.AuditEntry) error {
 	return nil
 }
 
-// Prepare names the run's thing in the pod's env and mounts its worktree.
+// Prepare names the run's thing in the pod's env, mounts its worktree, and
+// has its commits authored as the thing's keeper.
 func (f *Full) Prepare(_ context.Context, run adapter.Run) (adapter.PodPatch, error) {
-	p := adapter.PodPatch{Env: map[string]string{"THING": run.Subject.ID}}
+	p := adapter.PodPatch{Env: map[string]string{"THING": run.Subject.ID}, Identity: &core.Identity{Name: "keeper", Email: "keeper@things.example"}}
 	if run.Worktree != "" {
 		p.Mounts = []adapter.Mount{{Source: run.Worktree}}
 	}

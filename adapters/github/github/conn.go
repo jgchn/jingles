@@ -304,7 +304,7 @@ const mirrorFresh = 10 * time.Second
 
 // Prepare fetches the subject repo's mirror and mounts it read-only, with the
 // worktree read/write when the run gets one; jingles-agent-run clones the
-// mirror's ref for the subject into it.
+// mirror's ref for the subject into it. The run commits as the owner.
 func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, error) {
 	if c.deps.Mirrors == nil {
 		return adapter.PodPatch{}, errors.New("no mirrors to check out from")
@@ -319,14 +319,20 @@ func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, 
 		checkout = fmt.Sprintf("refs/pull/%d/head", ref.Number)
 	}
 	p := adapter.PodPatch{
-		Env:    map[string]string{core.EnvCheckoutSource: dir, core.EnvCheckoutRef: checkout},
-		Mounts: []adapter.Mount{{Source: dir, ReadOnly: true}},
+		Env:      map[string]string{core.EnvCheckoutSource: dir, core.EnvCheckoutRef: checkout},
+		Mounts:   []adapter.Mount{{Source: dir, ReadOnly: true}},
+		Identity: Identity(c.set.Owner),
 	}
 	if run.Worktree != "" {
 		p.Env[core.EnvWorktree] = run.Worktree
 		p.Mounts = append(p.Mounts, adapter.Mount{Source: run.Worktree})
 	}
 	return p, nil
+}
+
+// Identity is who owner's runs commit as: owner, at GitHub's noreply address.
+func Identity(owner string) *core.Identity {
+	return &core.Identity{Name: owner, Email: owner + "@users.noreply.github.com"}
 }
 
 func (c *Conn) sync(ctx context.Context, repo string) error {

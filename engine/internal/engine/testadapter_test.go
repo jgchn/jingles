@@ -50,6 +50,7 @@ func (it *item) ClosedTime() time.Time { return it.ClosedAt }
 func (it *item) Label() string         { return it.ID }
 func (it *item) URL() string           { return "" }
 func (it *item) Scope() string         { return "all" }
+func (it *item) Author() string        { return "" }
 func (it *item) CEL() map[string]any {
 	state := "open"
 	if !it.Open() {

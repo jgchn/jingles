@@ -61,7 +61,10 @@ var Info = adapter.Info{
 	Kinds:        []adapter.KindSchema{Slot},
 	Builtin:      true,
 	Options:      Options,
-	Open:         func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
+	// source: { schedule: <cron> } names it; a slot is due once, so its first
+	// sight is its run.
+	Shorthand: &adapter.Shorthand{Option: OptSchedule, Kind: KindSlot, FirstSight: true, NoTriggers: true},
+	Open:      func(context.Context, adapter.Connection) (any, error) { return Source{}, nil },
 }
 
 func init() {
@@ -248,6 +251,9 @@ func (s *Snapshot) ClosedTime() time.Time { return s.ClosedAt }
 func (s *Snapshot) Label() string         { return s.Agent + " " + s.Wall + " " + s.TZ }
 func (s *Snapshot) URL() string           { return "" }
 func (s *Snapshot) Scope() string         { return s.Agent }
+
+// Author is "": a slot has none.
+func (s *Snapshot) Author() string { return "" }
 
 func (s *Snapshot) CEL() map[string]any {
 	state := "open"

@@ -16,7 +16,7 @@ type issueOpt func(*ghclient.Issue)
 
 // issue is frank's open issue #n, unowned, with no comments of Jingles'.
 func issue(n int, opts ...issueOpt) *ghclient.Issue {
-	is := &ghclient.Issue{Origin: "github", Repo: repo, Number: n, Title: "Crash on start", Author: "frank", State: "open",
+	is := &ghclient.Issue{Origin: "github", Repo: repo, Number: n, Title: "Crash on start", AuthorLogin: "frank", State: "open",
 		BodyHash: "body-1", CreatedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour)}
 	for _, o := range opts {
 		o(is)

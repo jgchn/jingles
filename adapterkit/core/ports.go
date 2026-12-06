@@ -60,6 +60,12 @@ const (
 	CheckoutWrite Checkout = "write"
 )
 
+// Identity is who a run's commits are authored as.
+type Identity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
 // Runtime is how an agent runs in its pod.
 type Runtime string
 

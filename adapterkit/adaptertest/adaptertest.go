@@ -110,7 +110,7 @@ type Subject struct {
 	Kind     core.SubjectKind
 	ID       string
 	Ver      string
-	Author   string
+	By       string `json:"Author,omitempty"` // Author()
 	Labels   []string
 	ClosedAt time.Time
 }
@@ -130,10 +130,11 @@ func (s *Subject) ClosedTime() time.Time { return s.ClosedAt }
 func (s *Subject) Label() string         { return s.ID }
 func (s *Subject) URL() string           { return "" }
 func (s *Subject) Scope() string         { return "all" }
+func (s *Subject) Author() string        { return s.By }
 func (s *Subject) CEL() map[string]any {
 	state := "open"
 	if !s.Open() {
 		state = "closed"
 	}
-	return map[string]any{"state": state, "version": s.Ver, "author": s.Author}
+	return map[string]any{"state": state, "version": s.Ver, "author": s.By}
 }

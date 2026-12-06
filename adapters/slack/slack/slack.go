@@ -64,6 +64,11 @@ var Info = adapter.Info{
 	Capabilities: []adapter.Capability{adapter.CapAPI},
 	Settings:     checkSettings,
 	Actions:      checkActions,
+	AlertTo:      checkAlertTo,
+	Pod: adapter.Pod{
+		Memory: adapter.Resource{Request: "256Mi", Limit: "512Mi"},
+		CPU:    adapter.Resource{Request: "100m", Limit: "1"},
+	},
 	Open: func(_ context.Context, c adapter.Connection) (any, error) {
 		conn, err := Open(c, nil)
 		if conn != nil {
@@ -96,6 +101,15 @@ func checkActions(d adapter.Definitions) (adapter.Vocabulary, error) {
 		err = errors.Join(err, fmt.Errorf("scopes.%s: a slack connection has no scopes", name))
 	}
 	return v, err
+}
+
+// checkAlertTo is Info.AlertTo: alerts go to one of the connection's webhooks,
+// by its secret role.
+func checkAlertTo(to string, d adapter.Definitions) error {
+	if !slices.Contains(d.Secrets, to) {
+		return fmt.Errorf("want one of the connection's webhooks (%s), got %q", strings.Join(d.Secrets, ", "), to)
+	}
+	return nil
 }
 
 // actionWebhooks is the webhooks each action may post to, by action.

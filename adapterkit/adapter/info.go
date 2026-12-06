@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -86,6 +87,9 @@ type ActionSpec struct {
 	// instead of the subject (GitHub's public reads: any public repo outside
 	// the watched ones).
 	Reach string `json:"reach,omitempty"`
+	// Targets are the targets a grant entry of the action may name besides
+	// TargetSubject (GitHub's TargetRepo); none means only the subject.
+	Targets []string `json:"targets,omitempty"`
 }
 
 // ScopeSpec is one scope of a connection's vocabulary.
@@ -93,6 +97,9 @@ type ScopeSpec struct {
 	// Target is what a write under the scope may reach off the subject's
 	// connection (TargetRepo); "" for nothing, so such a grant is refused at load.
 	Target string `json:"target,omitempty"`
+	// Describe, when set, is how the run's prompt describes what a write under
+	// the scope reaches.
+	Describe string `json:"describe,omitempty"`
 }
 
 // Grant entry targets, as Act.Target and ScopeSpec.Target carry them.
@@ -151,6 +158,112 @@ type Info struct {
 	// <cron> }); its subjects are new by nature, so the agent runs once on each
 	// one's first sight and takes no triggers or first_sight.
 	Builtin bool
+	// AlertTo, when set, means the connection can take the engine's alerts: it
+	// checks alerts.to, a destination on the connection (a Slack webhook's
+	// role, a GitHub issue owner/repo#N), against its Definitions when
+	// config.yaml loads. An error fails the load. Nil means it takes none.
+	AlertTo func(to string, d Definitions) error
+	// Tools are the run-pod commands the adapter ships, built from its source.
+	Tools []Tool
+	// Reactions are what hold.ack.reaction may name on the adapter's subjects;
+	// none means its Acknowledger does not react, or it has none.
+	Reactions []string
+	// Shorthand, when set, lets an agent file name the adapter's source by one
+	// option, source: { <Option>: <value>, ... }, with no connection.
+	Shorthand *Shorthand
+	// HostReads are the Host reads beyond the connection's own data the
+	// adapter's connections are answered on (HostReadStore).
+	HostReads []string
+	// Pod is what the adapter's pods need; the zero Pod takes the defaults.
+	Pod Pod
+	// SecretEnv are environment variable names a run pod must not pass to the
+	// agent, beyond the ones the engine strips by pattern (*_TOKEN, *_KEY).
+	SecretEnv []string
+	// ScopeLabel names the connection's scope: entries in a run's prompt
+	// (GitHub's Repos); "" means Scope.
+	ScopeLabel string
+}
+
+// HostReadStore is the Host's StoreReader: the engine's runs and audit as a
+// whole, not only the connection's own.
+const HostReadStore = "store"
+
+// Tool is one run-pod command an adapter ships.
+type Tool struct {
+	// Name is the command on the run pod's PATH, lowercase words joined by -.
+	Name string `json:"name"`
+	// Package is its main package, relative to the adapter's directory
+	// (./cmd/jingles-gh).
+	Package string `json:"package"`
+	// Allow are the agent's Bash permission rules for it, each Bash(<Name> ...);
+	// none means Bash(<Name> *).
+	Allow []string `json:"allow,omitempty"`
+	When  ToolWhen `json:"when,omitzero"`
+}
+
+// ReservedTools are names no adapter's tool may take: the engine's own run-pod
+// commands, and the ones an agent is denied.
+var ReservedTools = []string{"sandbox-run", "jingles-save", "gh", "git", "curl", "wget"}
+
+// ToolWhen is which runs get a tool.
+type ToolWhen struct {
+	// Checkout lists the checkouts the run must have one of; none means any.
+	Checkout []core.Checkout `json:"checkout,omitempty"`
+	// Subject means only a run whose subject is on the tool's connection.
+	Subject bool `json:"subject,omitempty"`
+}
+
+// Shorthand is how an agent file names an adapter's source by one option.
+type Shorthand struct {
+	// Option is the source option whose key names the source (schedule).
+	Option string `json:"option"`
+	// Kind is the source's kind it means.
+	Kind core.SubjectKind `json:"kind"`
+	// FirstSight means the agent runs on each subject's first sight (its
+	// subjects are new by nature); NoTriggers that it takes no triggers or
+	// first_sight of its own.
+	FirstSight bool `json:"first_sight,omitempty"`
+	NoTriggers bool `json:"no_triggers,omitempty"`
+}
+
+// Pod is what an adapter's pods get beyond the runtime's own.
+type Pod struct {
+	// Memory and CPU are the pod's resources; zero takes the default. Memory's
+	// limit covers a cold build of the adapter.
+	Memory Resource `json:"memory,omitzero"`
+	CPU    Resource `json:"cpu,omitzero"`
+	// ReadRuns mounts the runs' dirs read-only (Connection.RunsDir).
+	ReadRuns bool `json:"read_runs,omitempty"`
+	// Env are environment variables the pod takes from Secrets.
+	Env []PodEnv `json:"env,omitempty"`
+}
+
+// Resource is one resource's request and limit, in Kubernetes quantities.
+type Resource struct {
+	Request string `json:"request"`
+	Limit   string `json:"limit"`
+}
+
+// PodEnv is one environment variable from one key of a Secret.
+type PodEnv struct {
+	Name     string `json:"name"`
+	Secret   string `json:"secret"`
+	Key      string `json:"key"`
+	Optional bool   `json:"optional,omitempty"`
+	// Connection limits it to the connection of this name; "" means every one.
+	Connection string `json:"connection,omitempty"`
+}
+
+// CheckAlertTo runs AlertTo on to, an error led by alerts.to when the adapter
+// takes no alerts or to is not one of its destinations.
+func (info *Info) CheckAlertTo(to string, d Definitions) error {
+	if info.AlertTo == nil {
+		return fmt.Errorf("alerts.to: a %s connection takes no alerts", info.Name)
+	}
+	if err := info.AlertTo(to, d); err != nil {
+		return fmt.Errorf("alerts.to: %w", err)
+	}
+	return nil
 }
 
 // Kind returns the schema of one kind of an adapter's source.

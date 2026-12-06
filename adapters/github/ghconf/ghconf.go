@@ -77,7 +77,8 @@ func parse(d adapter.Definitions, images bool) (*Vocabulary, error) {
 func (v *Vocabulary) Specs() adapter.Vocabulary {
 	out := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{}, Scopes: map[string]adapter.ScopeSpec{}}
 	for name, a := range v.Actions {
-		spec := adapter.ActionSpec{Read: a.IsRead()}
+		// Any entry may reach the subject's repo (target: repo).
+		spec := adapter.ActionSpec{Read: a.IsRead(), Targets: []string{adapter.TargetRepo}}
 		if a.Token == TokenPublic {
 			spec.Reach = "public repos outside the watched ones, any number"
 		}

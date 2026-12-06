@@ -200,7 +200,7 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 	for _, k := range slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) }) {
 		if pr, ok := w.Last[k].(*ghclient.PR); ok && pr.Repo == repo {
 			moving := pr.CI.State == ghclient.CIPending || pr.CI.State == ghclient.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
-			if moving || strings.EqualFold(pr.Author, s.set.Owner) {
+			if moving || strings.EqualFold(pr.AuthorLogin, s.set.Owner) {
 				add(pr.Ref())
 			}
 		}

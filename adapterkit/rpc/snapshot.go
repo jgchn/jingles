@@ -23,6 +23,7 @@ type Wire struct {
 	Label      string          `json:"label,omitempty"`
 	URL        string          `json:"url,omitempty"`
 	Scope      string          `json:"scope,omitempty"`
+	Author     string          `json:"author,omitempty"`
 	CEL        json.RawMessage `json:"cel"`
 	Data       json.RawMessage `json:"data,omitempty"`
 }
@@ -45,6 +46,7 @@ func (s *Snapshot) ClosedTime() time.Time        { return s.w.ClosedAt }
 func (s *Snapshot) Label() string                { return s.w.Label }
 func (s *Snapshot) URL() string                  { return s.w.URL }
 func (s *Snapshot) Scope() string                { return s.w.Scope }
+func (s *Snapshot) Author() string               { return s.w.Author }
 func (s *Snapshot) Wire() Wire                   { return s.w }
 func (s *Snapshot) MarshalJSON() ([]byte, error) { return json.Marshal(s.w) }
 
@@ -68,7 +70,7 @@ func Encode(snap core.Snapshot) (Wire, error) {
 	return Wire{
 		Key: snap.Key(), Type: snap.Type(), Version: snap.Version(), ActivityAt: snap.ActivityAt(),
 		Open: snap.Open(), ClosedAt: snap.ClosedTime(), Label: snap.Label(), URL: snap.URL(), Scope: snap.Scope(),
-		CEL: cel, Data: data,
+		Author: snap.Author(), CEL: cel, Data: data,
 	}, nil
 }
 

@@ -295,6 +295,9 @@ type Run struct {
 type PodPatch struct {
 	Env    map[string]string
 	Mounts []Mount
+	// Identity, when set, is who the run's commits are authored as unless
+	// config.yaml's commit: says otherwise (GitHub's noreply address).
+	Identity *core.Identity `json:",omitempty"`
 }
 
 // Mount is a directory the pod sees.

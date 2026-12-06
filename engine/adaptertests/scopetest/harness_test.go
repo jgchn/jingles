@@ -256,14 +256,14 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 
 // pr makes the subject PR #42 by author at head.
 func (h *harness) pr(author string) *ghclient.PR {
-	p := &ghclient.PR{Origin: "github", Repo: repo, Number: prNum, NodeID: "PR_42", Author: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
+	p := &ghclient.PR{Origin: "github", Repo: repo, Number: prNum, NodeID: "PR_42", AuthorLogin: author, HeadSHA: head, State: "open", Mergeable: "MERGEABLE", RequestedEver: author != owner}
 	h.snaps.snap = p
 	return p
 }
 
 // issue makes the subject issue #7 by author.
 func (h *harness) issue(author string, assignees ...string) *ghclient.Issue {
-	is := &ghclient.Issue{Origin: "github", Repo: repo, Number: isNum, NodeID: "I_7", Author: author, State: "open", Assignees: assignees}
+	is := &ghclient.Issue{Origin: "github", Repo: repo, Number: isNum, NodeID: "I_7", AuthorLogin: author, State: "open", Assignees: assignees}
 	h.snaps.snap = is
 	return is
 }

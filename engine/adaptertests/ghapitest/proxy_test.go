@@ -564,7 +564,7 @@ rest:
 
 func TestPush(t *testing.T) {
 	h := newHarness(t)
-	h.snaps.snap.(*ghclient.PR).Author = "jgchn" // pr-fixer's subjects
+	h.snaps.snap.(*ghclient.PR).AuthorLogin = "jgchn" // pr-fixer's subjects
 	h.gh.on("GET /repos/"+repo+"/actions/runs/77", 200, map[string]any{"id": 77, "head_sha": head})
 	token, run := h.newRun("pr-fixer")
 
@@ -607,7 +607,7 @@ func TestPush(t *testing.T) {
 // same repo, with a grant allowing pr.push, still refuses it.
 func TestPushOffTheSubjectsConnection(t *testing.T) {
 	h := newHarness(t)
-	h.snaps.snap.(*ghclient.PR).Author = "jgchn"
+	h.snaps.snap.(*ghclient.PR).AuthorLogin = "jgchn"
 	b := *h.cfg.Connections["github"]
 	h.cfg.Connections["github-b"] = &b
 	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
@@ -663,7 +663,7 @@ func TestKeyedState(t *testing.T) {
 		t.Fatalf("put: %d %s", res.status, res.body)
 	}
 	// Another subject's run of the same agent reads it: the record spans subjects.
-	h.snaps.snap = &ghclient.PR{Origin: "github", Repo: repo, Number: 43, Author: "someone", HeadSHA: head, State: "open"}
+	h.snaps.snap = &ghclient.PR{Origin: "github", Repo: repo, Number: 43, AuthorLogin: "someone", HeadSHA: head, State: "open"}
 	other, _ := h.newRun("pr-assigner")
 	res = h.do(other, "GET", core.ProxyStatePath+"?key=emails", nil)
 	var rec core.StateRecord

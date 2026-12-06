@@ -94,6 +94,9 @@ func (s *server) check(_ *http.Request, req *rpc.CheckRequest) (rpc.CheckRespons
 		errs = append(errs, parts(err)...)
 		out.Vocabulary = &v
 	}
+	if req.AlertTo != "" {
+		errs = append(errs, s.c.Info.CheckAlertTo(req.AlertTo, req.Definitions()))
+	}
 	return out, errors.Join(errs...)
 }
 

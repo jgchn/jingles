@@ -142,18 +142,18 @@ func (c CI) cel() map[string]any {
 // comparisons like new.last_requested_at > old.last_requested_at need no null checks.
 type PR struct {
 	// Origin is the connection the PR was read from.
-	Origin   string
-	Repo     string
-	Number   int
-	NodeID   string
-	Title    string
-	Author   string
-	HeadSHA  string // head commit sha; CEL sees it as version
-	HeadRef  string // head branch name
-	HeadRepo string // owner/name of the head branch's repo; differs from Repo for forks
-	Base     string // base branch name
-	State    string // open | closed | merged
-	Draft    bool
+	Origin      string
+	Repo        string
+	Number      int
+	NodeID      string
+	Title       string
+	AuthorLogin string `json:"Author"` // stored under its old name
+	HeadSHA     string // head commit sha; CEL sees it as version
+	HeadRef     string // head branch name
+	HeadRepo    string // owner/name of the head branch's repo; differs from Repo for forks
+	Base        string // base branch name
+	State       string // open | closed | merged
+	Draft       bool
 	// MERGEABLE | CONFLICTING | UNKNOWN, as GraphQL reports it.
 	Mergeable string
 	CI        CI
@@ -180,6 +180,7 @@ func (p *PR) ClosedTime() time.Time  { return p.ClosedAt }
 func (p *PR) Label() string          { return subjectLabel(p.Repo, p.Number, p.Title) }
 func (p *PR) URL() string            { return url(core.KindPR, p.Repo, p.Number) }
 func (p *PR) Scope() string          { return p.Repo }
+func (p *PR) Author() string         { return p.AuthorLogin }
 
 // ActivityAt counts a review request as a person's act too, so it resets
 // rounds as a comment does.
@@ -192,7 +193,7 @@ func (p *PR) CEL() map[string]any {
 		"number":            int64(p.Number),
 		"node_id":           p.NodeID,
 		"title":             p.Title,
-		"author":            p.Author,
+		"author":            p.AuthorLogin,
 		"version":           p.HeadSHA,
 		"head_ref":          p.HeadRef,
 		"head_repo":         p.HeadRepo,
@@ -218,7 +219,7 @@ type Issue struct {
 	Number      int
 	NodeID      string
 	Title       string
-	Author      string
+	AuthorLogin string `json:"Author"` // stored under its old name
 	State       string // open | closed
 	StateReason string // completed | not_planned | reopened | ""
 	Labels      []string
@@ -269,6 +270,7 @@ func (i *Issue) ActivityAt() time.Time  { return i.HumanActivityAt }
 func (i *Issue) Label() string          { return subjectLabel(i.Repo, i.Number, i.Title) }
 func (i *Issue) URL() string            { return url(core.KindIssue, i.Repo, i.Number) }
 func (i *Issue) Scope() string          { return i.Repo }
+func (i *Issue) Author() string         { return i.AuthorLogin }
 
 // Version is "" for issues: they have no commit.
 func (i *Issue) Version() string { return "" }
@@ -284,7 +286,7 @@ func (i *Issue) CEL() map[string]any {
 		"number":       int64(i.Number),
 		"node_id":      i.NodeID,
 		"title":        i.Title,
-		"author":       i.Author,
+		"author":       i.AuthorLogin,
 		"state":        i.State,
 		"state_reason": i.StateReason,
 		"labels":       anyList(i.Labels),

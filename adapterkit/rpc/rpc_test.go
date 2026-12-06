@@ -50,7 +50,7 @@ func TestSnapshotCELRoundTrip(t *testing.T) {
 		t.Errorf("CEL is\n%#v\nwant\n%#v", got, want)
 	}
 	if snap.Key() != th.Key() || snap.Type() != th.Type() || snap.Version() != "3" || !snap.ActivityAt().Equal(th.At) ||
-		!snap.Open() || snap.Label() != th.Label() || snap.URL() != th.URL() || snap.Scope() != "all" {
+		!snap.Open() || snap.Label() != th.Label() || snap.URL() != th.URL() || snap.Scope() != "all" || snap.Author() != "jo" {
 		t.Errorf("generic fields differ: %+v", snap.Wire())
 	}
 	// A caller may change what CEL returns.
@@ -149,6 +149,79 @@ func TestInfoValidate(t *testing.T) {
 		info.Kinds = append([]adapter.KindSchema(nil), good.Kinds...)
 		change(&info)
 		if info.Validate() == nil {
+			t.Errorf("%s: valid", name)
+		}
+	}
+}
+
+// facts is FullInfo with every fact an adapter may report beyond its kinds.
+func facts() adapter.Info {
+	info := adaptertest.FullInfo(adaptertest.NewThings())
+	info.Tools = []adapter.Tool{{Name: "thing-get", Package: "./cmd/thing-get", Allow: []string{"Bash(thing-get *)", "Bash(thing-get)"},
+		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead}, Subject: true}}}
+	info.Reactions = []string{"+1", "eyes"}
+	info.Shorthand = &adapter.Shorthand{Option: "thing", Kind: adaptertest.KindThing, FirstSight: true, NoTriggers: true}
+	info.HostReads = []string{adapter.HostReadStore}
+	info.Pod = adapter.Pod{Memory: adapter.Resource{Request: "1Gi", Limit: "2Gi"}, ReadRuns: true,
+		Env: []adapter.PodEnv{{Name: "THING_TOKEN", Secret: "things", Key: "token", Optional: true, Connection: "full"}}}
+	info.SecretEnv = []string{"THING_PASSWORD"}
+	info.ScopeLabel = "Shelves"
+	return info
+}
+
+// Every fact crosses the wire and comes back as the adapter reported it.
+func TestInfoFactsRoundTrip(t *testing.T) {
+	info := facts()
+	ri := rpc.InfoOf(info)
+	if err := ri.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var back rpc.Info
+	if err := json.Unmarshal([]byte(mustJSON(t, ri)), &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back, ri) || !back.ChecksAlertTo {
+		t.Errorf("decoded\n%#v\nwant\n%#v", back, ri)
+	}
+	a := back.Adapter()
+	if !reflect.DeepEqual(a.Tools, info.Tools) || !reflect.DeepEqual(a.Reactions, info.Reactions) || *a.Shorthand != *info.Shorthand ||
+		!reflect.DeepEqual(a.HostReads, info.HostReads) || !reflect.DeepEqual(a.Pod, info.Pod) ||
+		!reflect.DeepEqual(a.SecretEnv, info.SecretEnv) || a.ScopeLabel != info.ScopeLabel {
+		t.Errorf("Adapter is %#v", a)
+	}
+	// An adapter that reports none of them sends none of their keys.
+	plain := mustJSON(t, rpc.InfoOf(adapter.Info{Name: "plain", Capabilities: []adapter.Capability{adapter.CapAPI}}))
+	for _, k := range []string{"tools", "reactions", "shorthand", "host_reads", "pod", "secret_env", "scope_label", "checks_alert_to"} {
+		if strings.Contains(plain, `"`+k+`"`) {
+			t.Errorf("%s is on the wire: %s", k, plain)
+		}
+	}
+}
+
+func TestInfoFactsValidate(t *testing.T) {
+	for name, change := range map[string]func(*adapter.Info){
+		"tool name":      func(i *adapter.Info) { i.Tools[0].Name = "Thing" },
+		"tool twice":     func(i *adapter.Info) { i.Tools = append(i.Tools, i.Tools[0]) },
+		"engine tool":    func(i *adapter.Info) { i.Tools[0].Name = "jingles-save" },
+		"denied tool":    func(i *adapter.Info) { i.Tools[0].Name = "curl" },
+		"package":        func(i *adapter.Info) { i.Tools[0].Package = "cmd/thing-get" },
+		"package up":     func(i *adapter.Info) { i.Tools[0].Package = "./../other" },
+		"package dirty":  func(i *adapter.Info) { i.Tools[0].Package = "./cmd//thing-get" },
+		"allow other":    func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(gh *)"} },
+		"allow prefix":   func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-getter *)"} },
+		"allow unclosed": func(i *adapter.Info) { i.Tools[0].Allow = []string{"Bash(thing-get *"} },
+		"checkout":       func(i *adapter.Info) { i.Tools[0].When.Checkout = []core.Checkout{"full"} },
+		"reaction":       func(i *adapter.Info) { i.Reactions = []string{"eyes", "eyes"} },
+		"shorthand":      func(i *adapter.Info) { i.Shorthand.Kind = "nope" },
+		"host read":      func(i *adapter.Info) { i.HostReads = []string{"secrets"} },
+		"resource":       func(i *adapter.Info) { i.Pod.CPU = adapter.Resource{Request: "1"} },
+		"pod env name":   func(i *adapter.Info) { i.Pod.Env[0].Name = "thing-token" },
+		"pod env key":    func(i *adapter.Info) { i.Pod.Env[0].Key = "" },
+		"secret env":     func(i *adapter.Info) { i.SecretEnv = []string{"lower"} },
+	} {
+		info := facts()
+		change(&info)
+		if rpc.InfoOf(info).Validate() == nil {
 			t.Errorf("%s: valid", name)
 		}
 	}

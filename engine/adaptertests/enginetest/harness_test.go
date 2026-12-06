@@ -320,7 +320,7 @@ type prOpt func(*ghclient.PR)
 // no checks.
 func pr(n int, opts ...prOpt) *ghclient.PR {
 	p := &ghclient.PR{
-		Repo: repo, Number: n, Title: "Fix it", Author: "alice", HeadSHA: shaA, State: "open",
+		Repo: repo, Number: n, Title: "Fix it", AuthorLogin: "alice", HeadSHA: shaA, State: "open",
 		Mergeable: "MERGEABLE", RequestedNow: true, RequestedEver: true,
 		LastRequestedAt: t0.Add(-time.Hour), UpdatedAt: t0.Add(-time.Hour),
 	}
@@ -331,7 +331,7 @@ func pr(n int, opts ...prOpt) *ghclient.PR {
 	return p
 }
 
-func mine(p *ghclient.PR) { p.Author, p.RequestedNow, p.RequestedEver = owner, false, false }
+func mine(p *ghclient.PR) { p.AuthorLogin, p.RequestedNow, p.RequestedEver = owner, false, false }
 func notRequested(p *ghclient.PR) {
 	p.RequestedNow, p.RequestedEver, p.LastRequestedAt = false, false, time.Time{}
 }
