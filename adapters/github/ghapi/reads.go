@@ -9,14 +9,15 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghconf"
 )
 
 const (
 	// LogTail is how much of a redirected read (an Actions log) the agent gets: the
 	// end, where the error is, as github.py's LOG_TAIL_BYTES keeps today.
 	LogTail = 64 << 10
-	// MaxRead caps any other read; a larger answer is refused rather than cut,
-	// since cut JSON would mislead.
+	// MaxRead caps any other read, a whole redirected one (an artifact) too; a
+	// larger answer is refused rather than cut, since a cut one would mislead.
 	MaxRead = 8 << 20
 	// maxRedirects bounds the hops a read follows, each to a declared host.
 	maxRedirects = 3
@@ -33,8 +34,10 @@ func acceptHeader(c *call) http.Header {
 }
 
 // followRedirect follows a read's redirects, only over https to hosts the action
-// declares, and without any token: the target is a signed URL.
-func (p *API) followRedirect(ctx context.Context, resp *core.Response, hosts []string) (*core.Response, *refusal, error) {
+// declares, and without any token: the target is a signed URL. It keeps the
+// tail of what it reads, or with redirect_body: whole all of it, up to MaxRead.
+func (p *API) followRedirect(ctx context.Context, resp *core.Response, a *ghconf.Action) (*core.Response, *refusal, error) {
+	hosts := a.RedirectHosts
 	client := *p.d.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for hop := 0; resp.Status/100 == 3; hop++ {
@@ -61,7 +64,12 @@ func (p *API) followRedirect(ctx context.Context, resp *core.Response, hosts []s
 		if err != nil {
 			return nil, nil, err
 		}
-		body, err := tail(hr.Body, LogTail)
+		var body []byte
+		if a.KeepsTail() {
+			body, err = tail(hr.Body, LogTail)
+		} else {
+			body, err = io.ReadAll(io.LimitReader(hr.Body, MaxRead+1))
+		}
 		hr.Body.Close()
 		if err != nil {
 			return nil, nil, err
@@ -91,11 +99,11 @@ func tail(r io.Reader, n int) ([]byte, error) {
 }
 
 // capBody keeps a log read's tail, and refuses any other read over MaxRead.
-func capBody(resp *core.Response, logs bool) *refusal {
+func capBody(resp *core.Response, keepTail bool) *refusal {
 	switch {
-	case logs && len(resp.Body) > LogTail:
+	case keepTail && len(resp.Body) > LogTail:
 		resp.Body = resp.Body[len(resp.Body)-LogTail:]
-	case !logs && len(resp.Body) > MaxRead:
+	case !keepTail && len(resp.Body) > MaxRead:
 		return deny("the answer is %d bytes, over the %d a read may pass on", len(resp.Body), MaxRead)
 	}
 	return nil

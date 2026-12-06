@@ -83,6 +83,12 @@ func validateAction(path, name string, a *Action, e *errs) {
 		e.add(path+".redirect_hosts", "only read actions follow redirects")
 	}
 	switch {
+	case a.RedirectBody != "" && a.RedirectBody != RedirectTail && a.RedirectBody != RedirectWhole:
+		e.add(path+".redirect_body", "redirect_body is tail or whole, got %q", a.RedirectBody)
+	case a.RedirectBody != "" && len(a.RedirectHosts) == 0:
+		e.add(path+".redirect_body", "redirect_body needs redirect_hosts")
+	}
+	switch {
 	case a.Token == "":
 	case a.Token != TokenPublic:
 		e.add(path+".token", "the only token an action may name is public, got %q", a.Token)

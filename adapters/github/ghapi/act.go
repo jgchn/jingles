@@ -348,14 +348,14 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 		})
 		if err == nil && len(a.RedirectHosts) > 0 {
 			var ref *refusal
-			if resp, ref, err = p.followRedirect(ctx, resp, a.RedirectHosts); ref != nil {
+			if resp, ref, err = p.followRedirect(ctx, resp, a); ref != nil {
 				p.fail(ctx, w, c, core.AuditFailed, ref)
 				return
 			}
 		}
 	}
 	if err == nil {
-		if ref := capBody(resp, len(a.RedirectHosts) > 0); ref != nil {
+		if ref := capBody(resp, a.KeepsTail()); ref != nil {
 			p.fail(ctx, w, c, core.AuditFailed, ref)
 			return
 		}

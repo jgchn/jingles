@@ -422,6 +422,26 @@ func TestGrantsBindAgents(t *testing.T) {
 	wantRefused(t, "the reviewer on a skipped label", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "outside issue-reviewer's grant")
 }
 
+// The fixer lists a run's artifacts and reads one (for /artifact-file), on
+// my PR; the reviewer, which commits nothing, reads none.
+func TestFixerReadsArtifacts(t *testing.T) {
+	h := newHarness(t)
+	h.pr(owner)
+	h.gh.on("GET "+r+"/actions/runs/5/artifacts", map[string]any{"artifacts": []any{}})
+	h.gh.on("GET "+r+"/actions/artifacts/9", map[string]any{"id": 9})
+	token, _ := h.run("pr-fixer")
+	wantOK(t, "the run's artifacts", h.do(token, "GET", r+"/actions/runs/5/artifacts", nil))
+	wantOK(t, "one artifact", h.do(token, "GET", r+"/actions/artifacts/9", nil))
+	if e := h.cfg.Grant("pr-fixer", "github").ReadEntry("actions.artifacts.read"); e == nil {
+		t.Error("pr-fixer has no actions.artifacts.read")
+	}
+
+	h = newHarness(t)
+	h.pr(owner)
+	token, _ = h.run("pr-reviewer")
+	wantRefused(t, "the reviewer reading an artifact", h.do(token, "GET", r+"/actions/artifacts/9", nil), "not granted")
+}
+
 // The issue agents read other issues and PRs of the repo by number, and public
 // repos outside the watched ones within their budget, as today's gh_get.py lets
 // them; the PR agents read neither.

@@ -112,6 +112,10 @@ type Action struct {
 	Builtin    string         `yaml:"builtin"`     // review-delivery, push, or create-ref
 	// RedirectHosts are hosts a read may follow redirects to (Actions logs).
 	RedirectHosts []string `yaml:"redirect_hosts"`
+	// RedirectBody is what a redirected read passes on: tail (the default) keeps
+	// a log's end, where the error is; whole passes a file (an Actions artifact)
+	// as it is, refused when it is over the cap any read has.
+	RedirectBody string `yaml:"redirect_body"`
 	// Token public makes a read go out with the public token (anonymous when none
 	// is configured) to a repo outside the watched ones, any number in it: public
 	// data, which no write and no read of a watched repo ever reaches this way.
@@ -120,6 +124,17 @@ type Action struct {
 
 // TokenPublic is the one value of an action's token:.
 const TokenPublic = "public"
+
+// The values of an action's redirect_body:.
+const (
+	RedirectTail  = "tail"
+	RedirectWhole = "whole"
+)
+
+// KeepsTail reports whether a read of a keeps only the end of what it reads.
+func (a *Action) KeepsTail() bool {
+	return len(a.RedirectHosts) > 0 && a.RedirectBody != RedirectWhole
+}
 
 // Built-ins: the hardened paths behind some actions.
 const (

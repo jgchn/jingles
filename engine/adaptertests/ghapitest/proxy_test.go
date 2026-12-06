@@ -1,6 +1,7 @@
 package ghapitest
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -409,6 +410,98 @@ func TestReads(t *testing.T) {
 	if res.status != 403 {
 		t.Errorf("ungranted read: %d %s", res.status, res.body)
 	}
+}
+
+// An artifact redirects to blob storage like a log, but a zip cut to its tail is
+// useless: with redirect_body: whole it passes as it is, and over MaxRead it is
+// refused, never cut.
+func TestWholeRedirectedReads(t *testing.T) {
+	h := newHarness(t)
+	g := h.cfg.Grant("tester", "github")
+	h.cfg.Connections["github"].Actions["actions.artifacts.read"] = raw(t, `
+rest: [{ method: GET, path: "/repos/{repo}/actions/artifacts/{id}/zip" }]
+redirect_hosts: [productionresultssa8.blob.core.windows.net]
+redirect_body: whole
+`)
+	g.Read = append(g.Read, config.GrantEntry{Action: "actions.artifacts.read"})
+	token, _ := h.newRun("tester")
+	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &core.Response{Status: 302,
+		Header: http.Header{"Location": {"https://productionresultssa8.blob.core.windows.net/a/9.zip?sig=x"}}}
+	blob := bytes.Repeat([]byte("z"), 300<<10)
+	h.http = func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" || r.URL.Host != "productionresultssa8.blob.core.windows.net" {
+			return nil, errors.New("bad fetch")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/zip"}}, Body: io.NopCloser(bytes.NewReader(blob))}, nil
+	}
+	res := h.do(token, "GET", "/github/repos/"+repo+"/actions/artifacts/9/zip", nil)
+	if res.status != 200 || !bytes.Equal(res.body, blob) {
+		t.Errorf("artifact: %d, %d of %d bytes", res.status, len(res.body), len(blob))
+	}
+	blob = make([]byte, ghapi.MaxRead+1)
+	res = h.do(token, "GET", "/github/repos/"+repo+"/actions/artifacts/9/zip", nil)
+	if res.status != 403 || !strings.Contains(res.refused(), "over the") {
+		t.Errorf("an artifact over the cap: %d %s", res.status, res.refused())
+	}
+}
+
+// /artifact-file reads one file out of an artifact of the run's head, through
+// the action that downloads its zip, and refuses another head's or a fork's.
+func TestArtifactFile(t *testing.T) {
+	h := newHarness(t)
+	g := h.cfg.Grant("tester", "github")
+	h.cfg.Connections["github"].Actions["actions.artifacts.read"] = raw(t, `
+rest: [{ method: GET, path: "/repos/{repo}/actions/artifacts/{id}/zip" }]
+redirect_hosts: [productionresultssa8.blob.core.windows.net]
+redirect_body: whole
+`)
+	token, _ := h.newRun("tester")
+	const file = "/github/artifact-file?artifact=9&file=out/golden.json"
+	wantRefused := func(name string, res result, want string) {
+		t.Helper()
+		if res.status != 403 || !strings.Contains(res.refused(), want) {
+			t.Errorf("%s: %d %s, want %q", name, res.status, res.body, want)
+		}
+	}
+	wantRefused("not granted", h.do(token, "GET", file, nil), "not granted")
+	g.Read = append(g.Read, config.GrantEntry{Action: "actions.artifacts.read"})
+	token, run := h.newRun("tester")
+
+	meta := func(head string, headRepo int) {
+		h.gh.on("GET /repos/"+repo+"/actions/artifacts/9", 200, map[string]any{"name": "oracle", "expired": false,
+			"workflow_run": map[string]any{"id": 7, "head_sha": head, "repository_id": 1, "head_repository_id": headRepo}})
+	}
+	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &core.Response{Status: 302,
+		Header: http.Header{"Location": {"https://productionresultssa8.blob.core.windows.net/a/9.zip?sig=x"}}}
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	w, _ := zw.Create("out/golden.json")
+	io.WriteString(w, `{"steps":[1,2,3]}`)
+	zw.Close()
+	h.http = func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" || r.URL.Host != "productionresultssa8.blob.core.windows.net" {
+			return nil, errors.New("bad fetch")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(zipped.Bytes()))}, nil
+	}
+
+	meta(head, 1)
+	res := h.do(token, "GET", file, nil)
+	if res.status != 200 || string(res.body) != `{"steps":[1,2,3]}` {
+		t.Errorf("the file: %d %s", res.status, res.body)
+	}
+	if e := h.last(run.ID); e.Action != "actions.artifacts.read" || e.Outcome != core.AuditOK {
+		t.Errorf("audit: %+v", e)
+	}
+	if res := h.do(token, "GET", "/github/artifact-file?artifact=9&file=nope.json", nil); res.status != 404 || !strings.Contains(res.refused(), "has no nope.json") {
+		t.Errorf("a missing file: %d %s", res.status, res.body)
+	}
+	wantRefused("a path out of the zip", h.do(token, "GET", "/github/artifact-file?artifact=9&file=/etc/passwd", nil), "not a path inside the zip")
+	wantRefused("no artifact id", h.do(token, "GET", "/github/artifact-file?file=a.json", nil), "want ?artifact=ID")
+	meta(strings.Repeat("c", 40), 1)
+	wantRefused("another head", h.do(token, "GET", file, nil), "not this run's head")
+	meta(head, 2)
+	wantRefused("a fork's run", h.do(token, "GET", file, nil), "fork")
 }
 
 func TestReadsByNumberAndPublicReads(t *testing.T) {
