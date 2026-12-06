@@ -225,7 +225,7 @@ The fixer acts on three kinds of input, in this order of priority on each run:
 
 1. **Merge conflicts.** Merge the base branch into the PR branch (a merge commit, never a rebase or force-push, so history and review threads stay intact), resolve the conflicts, run the tests in the sandbox, and push. If a conflict is ambiguous (both sides changed the same logic in incompatible ways), stop and report `BLOCKED` with the conflicting hunks instead of guessing.
 2. **CI failures,** which `pr-ci-rerunner` hands over (below). Read the failing jobs' logs, fix what the PR caused, run the tests, and push. The fixer never reruns CI. A failure that is still there after its reruns gets a harder look for the PR's part (a race, a timing assumption, shared test state); if there is none, or it also fails on the base branch, it reports `BLOCKED` instead of patching around it.
-3. **Review feedback.** Fix Blocking and Should fix findings and cheap Nits, and reply in threads.
+3. **Review feedback.** Fix every finding, Nits included unless one is wrong or would make the code worse, and reply in threads.
 
 It ends with `STATUS: CONTINUE` (it pushed or replied), `STATUS: DONE (ready|rejected|closed|nothing to do)`, or `STATUS: BLOCKED (<reason>)`, so the engine can tell "stuck" from "done".
 
