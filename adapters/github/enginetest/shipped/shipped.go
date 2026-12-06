@@ -1,5 +1,5 @@
 // Package shipped is what ships for GitHub, as deploy assembles it: a test's
-// config.yaml between engine/deploy/settings.yaml's agent settings and every
+// config.yaml between deploy/settings.yaml's agent settings and every
 // config/agents/grants/*.yaml, and the agent files in config/agents, each cut
 // to its GitHub parts. What ships for other adapters, and what combines them,
 // is tested in integration.
@@ -32,7 +32,7 @@ var AgentsDir = filepath.Join(Root, "config", "agents")
 // with the grants on them: an agent with none left is dropped.
 func Config(t testing.TB, cfg string, extra ...string) []byte {
 	t.Helper()
-	settings := doc(t, read(t, filepath.Join(Root, "engine", "deploy", "settings.yaml")))
+	settings := doc(t, read(t, filepath.Join(Root, "deploy", "settings.yaml")))
 	root := &yaml.Node{Kind: yaml.MappingNode}
 	if v := lookup(settings, "agent_settings"); v != nil {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "agent_settings"}, v)

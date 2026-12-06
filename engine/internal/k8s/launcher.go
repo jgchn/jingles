@@ -360,9 +360,9 @@ var scriptNameRE = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 
 // BuildRunJob is a run's Job. Both runtimes get the run dir, the pinned agents
 // ConfigMap and the token Secret mounted read-only, the contract's env vars, and
-// the LLM sidecar; neither gets a GitHub token, a service account token, or any
-// other Secret. Whatever code the run checks out comes from spec.Mounts and
-// spec.Env, the subject's Workspace (for GitHub, its mirror read-only, and for
+// the LLM sidecar; neither gets a connection's token, a service account token,
+// or any other Secret. Whatever code the run checks out comes from spec.Mounts
+// and spec.Env, the subject's Workspace (a checkout source read-only, and for
 // claude the worktree read/write); a run without them sees neither. claude runs
 // jingles-agent-run; script runs the agent's code file on spec.Image.
 func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error) {

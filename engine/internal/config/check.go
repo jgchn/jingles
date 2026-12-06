@@ -110,7 +110,7 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		if err := c.splitAlerts(err); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		// The adapter may add settings of its own (GitHub's repos), which CEL's
+		// The adapter may add settings of its own (derived from scope), which CEL's
 		// config sees in place of an agent setting of the same name.
 		for _, k := range sortedKeys(resp.Settings) {
 			_, written := cn.Settings[k]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Print one agent run's transcript (stream-json, one event per line) from the controller's
-# PVC. Usage: engine/deploy/transcript.sh <run-id>. Read-only: it only runs `cat` in the controller.
-# The namespace is $NAMESPACE, else NAMESPACE from engine/deploy/jingles.env, else jchen.
+# PVC. Usage: deploy/transcript.sh <run-id>. Read-only: it only runs `cat` in the controller.
+# The namespace is $NAMESPACE, else NAMESPACE from deploy/jingles.env, else jchen.
 set -euo pipefail
 
 DEPLOY_DIR=$(cd "$(dirname "$0")" && pwd)

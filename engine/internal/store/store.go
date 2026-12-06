@@ -339,8 +339,8 @@ func (s *Store) AppendAudit(ctx context.Context, e *core.AuditEntry) error {
 		e.ResponseURL, e.Version, e.RunID).Scan(&e.Seq)
 }
 
-// SettleAudit records what became of a call: its outcome, reason, and GitHub's
-// answer. The marker can be set here too, since it carries the seq.
+// SettleAudit records what became of a call: its outcome, reason, and the
+// outside system's answer. The marker can be set here too, since it carries the seq.
 func (s *Store) SettleAudit(ctx context.Context, e *core.AuditEntry) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE audit SET body = ?, outcome = ?, reason = ?, marker = ?,
 		status = ?, response_id = ?, response_url = ?, version = ? WHERE run_id = ? AND seq = ?`,

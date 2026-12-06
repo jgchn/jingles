@@ -1,6 +1,6 @@
 // Command jingles-controller is the Go controller: one process that watches
 // config.yaml and the agents ConfigMaps, runs the engine loop, and serves
-// api-proxy (agent pods' only way to GitHub), the sandbox API, the host API
+// api-proxy (agent pods' only way to outside systems), the sandbox API, the host API
 // (adapters' calls back, by their connection's token), and /healthz for the
 // kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
 // gracefully; if any loop or server dies, it exits nonzero so Kubernetes

@@ -1,5 +1,5 @@
 // Package shipped assembles a test's config.yaml from what ships, in deploy's
-// order: engine/deploy/settings.yaml's agent settings and a connection of each
+// order: deploy/settings.yaml's agent settings and a connection of each
 // built-in adapter, as configure writes them, then the test's own settings
 // (which may override them), then every config/agents/grants/*.yaml.
 package shipped
@@ -29,7 +29,7 @@ var AgentsDir = filepath.Join(Root, "config", "agents")
 // any other value replacing the one before.
 func Config(t testing.TB, cfg string, extra ...string) []byte {
 	t.Helper()
-	settings := doc(t, read(t, filepath.Join(Root, "engine", "deploy", "settings.yaml")))
+	settings := doc(t, read(t, filepath.Join(Root, "deploy", "settings.yaml")))
 	root := &yaml.Node{Kind: yaml.MappingNode}
 	if v := lookup(settings, "agent_settings"); v != nil {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "agent_settings"}, v)

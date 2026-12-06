@@ -369,14 +369,13 @@ func (e *Engine) startReady(ctx context.Context, cfg *config.Config) {
 }
 
 // isBackfill reports whether r is a first-sight run on a kind after its
-// adapter's first (GitHub's issues), which shares half the slots at most.
+// adapter's first, which shares half the slots at most.
 func (e *Engine) isBackfill(r *core.Run) bool {
 	return e.kindRank(r.Subject) > 0 && r.Trigger == agentfile.FirstSight
 }
 
 // startRank orders queued runs: by kind in the order their adapter lists them
-// (GitHub's PRs before issues), and a first-sight run after the other runs of
-// its kind.
+// (Info.Kinds), and a first-sight run after the other runs of its kind.
 func (e *Engine) startRank(r *core.Run) int {
 	rank := 2 * e.kindRank(r.Subject)
 	if r.Trigger == agentfile.FirstSight {
@@ -424,7 +423,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 	r.Version = snap.Version()
 	var patch adapter.PodPatch
 	if a.Checkout != core.CheckoutNone {
-		// A scope (a GitHub repo) whose workspace failed once this pass is not
+		// A scope (such as a repo) whose workspace failed once this pass is not
 		// tried again until the next.
 		scope := key.Origin + "/" + snap.Scope()
 		if failed[scope] {

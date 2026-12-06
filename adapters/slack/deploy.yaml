@@ -1,5 +1,5 @@
 # What jingles.env holds for the Slack adapter and what deploy/configure renders from
-# it (engine/deploy/jingles.env.example says what each key is). configure applies every
+# it (deploy/jingles.env.example says what each key is). configure applies every
 # adapter's deploy.yaml alike. Never echo a webhook URL: it is a credential.
 keys:
   SLACK_WEBHOOK_URL:

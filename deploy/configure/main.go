@@ -1,6 +1,7 @@
-// Command configure renders engine/deploy/jingles.env into the kustomize overlays
-// under engine/deploy/generated/: the deploy, its adapter pods (adapters/, which
-// also applies alone), and its verify Jobs. It finds the adapters in adapters/
+// Command configure renders deploy/jingles.env into the kustomize overlays under
+// deploy/generated/: the deploy (engine/deploy/base, the engine's own manifests,
+// with deploy/settings.yaml), its adapter pods (adapters/, which also applies
+// alone), and its verify Jobs. It finds the adapters in adapters/
 // (each a module whose root package is main), builds each, and checks
 // config.yaml and the agent files with them as the controller will, each run
 // as its own process as its pod runs it. Each adapter's deploy.yaml says what
@@ -33,26 +34,31 @@ const maxAgentsBytes = 900 << 10
 func main() {
 	envDefault := os.Getenv("JINGLES_ENV")
 	if envDefault == "" {
-		envDefault = "engine/deploy/jingles.env"
+		envDefault = "deploy/jingles.env"
 	}
 	o := options{}
-	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else engine/deploy/jingles.env)")
-	flag.StringVar(&o.deploy, "deploy", "engine/deploy", "engine/deploy, with base/, verify/, and settings.yaml")
+	flag.StringVar(&o.env, "env", envDefault, "the deploy values (default $JINGLES_ENV, else deploy/jingles.env)")
+	flag.StringVar(&o.deploy, "deploy", "engine/deploy", "the engine's manifests, with base/ and verify/")
+	flag.StringVar(&o.settings, "settings", "deploy/settings.yaml", "the settings nothing per install changes")
 	flag.StringVar(&o.agents, "agents", "config/agents", "the agent files, with grants/ in it")
-	flag.StringVar(&o.out, "out", "engine/deploy/generated", "where the overlays go; emptied first")
+	flag.StringVar(&o.out, "out", "deploy/generated", "where the overlays go; emptied first")
 	flag.StringVar(&o.repo, "repo", ".", "the repo root, with adapters/ and adapterkit/")
 	flag.StringVar(&o.tokens, "tokens-key", "", "the key adapter tokens come from; made if missing (default adapter-tokens.key beside -env)")
 	flag.Parse()
+	if err := movedFrom("engine/deploy", o.env, envDefault); err != nil {
+		fmt.Fprintln(os.Stderr, "configure:", err)
+		os.Exit(1)
+	}
 	if err := configure(o, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "configure:", err)
 		os.Exit(1)
 	}
 	fmt.Fprintf(os.Stderr, "Rendered %s (secrets under secrets/, gitignored). Review it with:\n"+
-		"  kubectl kustomize %[1]s | less\nthen apply it yourself (engine/deploy/README.md).\n", o.out)
+		"  kubectl kustomize %[1]s | less\nthen apply it yourself (deploy/README.md).\n", o.out)
 }
 
 type options struct {
-	env, deploy, agents, out, repo, tokens string
+	env, deploy, settings, agents, out, repo, tokens string
 	// built are adapters already found and built (tests); nil finds and
 	// builds repo's.
 	built []*adapterDir
@@ -61,7 +67,7 @@ type options struct {
 func configure(o options, log io.Writer) error {
 	text, err := os.ReadFile(o.env)
 	if err != nil {
-		return fmt.Errorf("%w; copy engine/deploy/jingles.env.example to it and fill it in", err)
+		return fmt.Errorf("%w; copy deploy/jingles.env.example to it and fill it in", err)
 	}
 	ads := o.built
 	if ads == nil {
@@ -92,7 +98,7 @@ func configure(o options, log io.Writer) error {
 		}
 	}
 
-	settings, err := os.ReadFile(filepath.Join(o.deploy, "settings.yaml"))
+	settings, err := os.ReadFile(o.settings)
 	if err != nil {
 		return err
 	}
@@ -125,6 +131,22 @@ func configure(o options, log io.Writer) error {
 		return err
 	}
 	return render(o.out, o.deploy, o.repo, v, cfg, configYAML, set.Files, sourceCommit(o.agents, log), key)
+}
+
+// movedFrom refuses to render when the default env is missing but old, where
+// jingles.env and its token key lived before they moved to deploy/, has one:
+// rendering without that key would make every adapter token anew.
+func movedFrom(old, env, envDefault string) error {
+	if env != envDefault || envDefault != "deploy/jingles.env" {
+		return nil
+	}
+	if _, err := os.Stat(env); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(old, "jingles.env")); err != nil {
+		return nil
+	}
+	return fmt.Errorf("jingles.env moved to deploy/: mv %[1]s/jingles.env %[1]s/adapter-tokens.key deploy/ and rm -r %[1]s/generated", old)
 }
 
 // readGrants reads every *.yaml in dir, by file name.

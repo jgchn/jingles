@@ -21,7 +21,7 @@ const sha = "0123456789abcdef0123456789abcdef01234567"
 // env is jingles.env.example with every REPLACE_ME filled in and the overrides.
 func env(t *testing.T, overrides map[string]string) string {
 	t.Helper()
-	b, err := os.ReadFile("../../engine/deploy/jingles.env.example")
+	b, err := os.ReadFile("../jingles.env.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func runIn(t *testing.T, dir, envText, agents string) (string, string, error) {
 	}
 	out := filepath.Join(dir, "generated")
 	var log bytes.Buffer
-	err := configure(options{env: envFile, deploy: "../../engine/deploy", agents: agents, out: out, repo: repoRoot, built: testAdapters(t)}, &log)
+	err := configure(options{env: envFile, deploy: "../../engine/deploy", settings: "../settings.yaml", agents: agents, out: out, repo: repoRoot, built: testAdapters(t)}, &log)
 	return out, log.String(), err
 }
 
@@ -183,7 +183,7 @@ func TestDuplicateGrantKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := os.ReadFile("../../engine/deploy/settings.yaml")
+	settings, err := os.ReadFile("../settings.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

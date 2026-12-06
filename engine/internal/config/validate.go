@@ -232,9 +232,9 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 }
 
 // ownTarget reports whether an action names what it reaches itself, so a grant
-// of it off the subject's connection needs no target: or scope: a Slack post
-// (its webhooks), or a jingles API read (the engine's own data, which has no
-// repo to bind to and is read whole, bounded by the API's window).
+// of it off the subject's connection needs no target: or scope: a post to one
+// of the connection's webhooks, or a read of the engine's own data (which has
+// no scope to bind to and is read whole, bounded by the API's window).
 // An unknown action's zero spec names none.
 func ownTarget(a adapter.ActionSpec) bool { return a.Target != "" }
 

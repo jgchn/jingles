@@ -15,7 +15,7 @@ import (
 // endAction carries out the do: of the state a run ended in, through the adapter
 // of the subject's connection. Its grant entry is checked again here, since the
 // grant can change after the agent file loaded. It acts only on an open subject
-// of its kind; the adapter decides whether it waits for me (GitHub's manual mode).
+// of its kind; the adapter decides whether it waits for me (a manual mode).
 // One whose adapter cannot be reached waits for it (Store.SetEndActionDue), and
 // applyWaitingEnds carries it out once the connection is back. It reports
 // whether the action waits.

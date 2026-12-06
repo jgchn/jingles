@@ -538,7 +538,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_cluster_prompt_is_rendered_from_config` | covered | `engine/internal/runner/result_test.go:TestRenderPrompt` (shipped variables in scopetest/agents_test.go:TestShippedAgents) |
 | `test_parse_transcript` | covered | `engine/internal/runner/result_test.go:TestParseResultLine` (and TestLastResultEvent) |
 | `test_prepare_worktree_clones_from_a_read_only_mirror` | covered | `engine/internal/runner/worktree_test.go:TestPrepareClonesFromAReadOnlyMirror` |
-| `test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with` | covered | `engine/internal/runner/worktree_test.go:TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith` |
+| `test_prepare_worktree_takes_a_requested_head_github_has_not_caught_up_with` | covered | `engine/internal/runner/worktree_test.go:TestPrepareTakesARequestedHeadTheSourceHasNotCaughtUpWith` |
 | `test_worktree_symlinks_are_plain_files` | covered | `engine/internal/runner/worktree_test.go:TestWorktreeSymlinksArePlainFiles` |
 | `test_jingles_git_accepts_a_prepared_worktree` | covered | `adapters/github/runpod/gitro_test.go:TestGitRunsReadOnlySubcommands` |
 | `test_write_token_files` | covered | `engine/internal/k8s/launcher_test.go:TestClaudeJobSpec` (the run token is a 0400 Secret mount; the read token stays in api-proxy) |
@@ -794,7 +794,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_example_config_parses` | covered | `adapters/github/enginetest/loadtest/config_doc_test.go:TestDefaultsAndHelpers` (engine/deploy/settings.yaml renders and loads: deploy/configure/configure_test.go:TestRender) |
+| `test_example_config_parses` | covered | `adapters/github/enginetest/loadtest/config_doc_test.go:TestDefaultsAndHelpers` (deploy/settings.yaml renders and loads: deploy/configure/configure_test.go:TestRender) |
 | `test_model_aliases` | covered | `adapters/github/enginetest/loadtest/config_doc_test.go:TestDefaultsAndHelpers` (ModelFor) |
 | `test_config_rejects_typos` | covered | `engine/internal/config/config_test.go:TestInvalidConfigs` (unknown top-level key) |
 | `test_load_config_from_env` | covered | `engine/internal/runner/proxyclient_test.go:TestMain` (the helpers read $JINGLES_CONFIG; config.Load falls back to it) |

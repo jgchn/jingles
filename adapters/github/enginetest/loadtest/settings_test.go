@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/policy"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/harness"
 )
@@ -53,7 +54,7 @@ func TestGitHubSettings(t *testing.T) {
 	}
 	// CEL's config and a run's context read the scope as the repos too.
 	for _, key := range []string{"scope", "repos"} {
-		if v, _ := cfg.StringList("github-jgchn", key); len(v) != 1 || v[0] != "jgchn/jingles" {
+		if v, _ := policy.StringList(cfg.Values("github-jgchn"), key); len(v) != 1 || v[0] != "jgchn/jingles" {
 			t.Errorf("config.%s on github-jgchn = %v", key, v)
 		}
 	}

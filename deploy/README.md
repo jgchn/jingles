@@ -1,36 +1,38 @@
 # Deploying Jingles
 
-Every value specific to one install, secrets included, goes in one file, `engine/deploy/jingles.env`. `make engine-deploy-config` renders it, with `settings.yaml`, `config/agents/`, `config/agents/grants/`, and the adapters' source in `adapters/`, into kustomize overlays in `engine/deploy/generated/`; you review them and apply them yourself. Nothing here creates cluster-scoped objects, so namespace admin is enough.
+Every value specific to one install, secrets included, goes in one file, `deploy/jingles.env`. `make engine-deploy-config` renders it, with `settings.yaml`, `config/agents/`, `config/agents/grants/`, the engine's manifests in `engine/deploy/`, and the adapters' source in `adapters/`, into kustomize overlays in `deploy/generated/`; you review them and apply them yourself. Nothing here creates cluster-scoped objects, so namespace admin is enough.
 
 | Path | What it is |
 |---|---|
-| `../Dockerfile` | One image for the controller, run pods, their LLM sidecar, and sandbox, deps, and verify Jobs |
-| `../../runtime/Dockerfile` | The adapter runtime image: Go and the supervisor that builds and runs a connection's adapter from its ConfigMap; no adapter code |
-| `../../.github/workflows/image.yml` | Builds and checks the image on every push to `main`, then pushes `ghcr.io/jgchn/jingles:<sha>` and `:main` |
-| `../../.github/workflows/runtime-image.yml` | The same for `runtime/Dockerfile`: `ghcr.io/jgchn/jingles-adapter-runtime:<sha>` and `:main` |
+| `../engine/Dockerfile` | One image for the controller, run pods, their LLM sidecar, and sandbox, deps, and verify Jobs |
+| `../runtime/Dockerfile` | The adapter runtime image: Go and the supervisor that builds and runs a connection's adapter from its ConfigMap; no adapter code |
+| `../.github/workflows/image.yml` | Builds and checks the image on every push to `main`, then pushes `ghcr.io/jgchn/jingles:<sha>` and `:main` |
+| `../.github/workflows/runtime-image.yml` | The same for `runtime/Dockerfile`: `ghcr.io/jgchn/jingles-adapter-runtime:<sha>` and `:main` |
 | `kind/` | The kind end-to-end deploy (`scripts/kind-e2e.sh`, run by `e2e.yml`): its `jingles.env`, the mock connections, a hostPath volume as the RWX PVC, and a script agent |
-| `image/requirements-repos.txt` | Hash-pinned Python test deps of the reviewed repos, for the sandbox |
-| `../../deploy/configure/` | The renderer (`make engine-deploy-config`, run from the repo root), a Go module of its own: it builds every adapter in `adapters/`, checks `config.yaml` and the agent files with each over the RPC, and packs each adapter's source; client-side only, never prints a secret, applies nothing |
-| `../../adapters/<name>/deploy.yaml` | What `jingles.env` holds for that adapter and what configure renders from it: its keys, `config.yaml` values, Secrets, connections that need a key, and its alerts sink |
+| `../engine/deploy/image/requirements-repos.txt` | Hash-pinned Python test deps of the reviewed repos, for the sandbox |
+| `configure/` | The renderer (`make engine-deploy-config`, run from the repo root), a Go module of its own: it finds every adapter in `adapters/` (a module whose root package is main), builds it, reads its Info with `-self-check`, checks `config.yaml` and the agent files with each over the RPC, and packs each adapter's source; client-side only, never prints a secret, applies nothing |
+| `../adapters/<name>/deploy.yaml` | What `jingles.env` holds for that adapter and what configure renders from it: its keys, `config.yaml` values, Secrets, connections that need a key, and its alerts sink |
 | `jingles.env.example` | Every deploy value with its meaning; copy to `jingles.env` (gitignored) |
 | `settings.yaml` | The settings half of `config.yaml`, with nothing per install in it |
-| `base/` | The manifests; the overlay adds the rest, so leave them alone unless the design changes |
-| `base/rbac.yaml` | Role `jingles-controller`: Jobs, pods and their logs, ConfigMaps (agents discovery and retention), Secrets (per-run tokens) |
-| `base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082, host API on 8083 |
-| `base/services.yaml` | `jingles-controller-internal`: 8081, 8082, and 8083, not routed |
-| `base/serviceaccounts.yaml` | `jingles-controller`; `jingles-agent` and `jingles-adapter`, with no token and no RoleBinding |
-| `base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, the controller's 8081 and 8082, LiteLLM; no GitHub. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Adapter: 8090 from the controller only; DNS, the controller's 8083, and 443 to `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`. Controller: 8081 and 8082 from agent pods, 8083 from adapter pods |
-| `base/pvc.yaml` | `jingles-engine-data`, 100Gi RWX |
-| `verify/` | Jobs that prove sandbox pods have no secrets and no network, and agent pods no GitHub |
+| `../engine/deploy/base/` | The engine's manifests; the overlay adds the rest, so leave them alone unless the design changes |
+| `../engine/deploy/base/rbac.yaml` | Role `jingles-controller`: Jobs, pods and their logs, ConfigMaps (agents discovery and retention), Secrets (per-run tokens) |
+| `../engine/deploy/base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082, host API on 8083 |
+| `../engine/deploy/base/services.yaml` | `jingles-controller-internal`: 8081, 8082, and 8083, not routed |
+| `../engine/deploy/base/serviceaccounts.yaml` | `jingles-controller`; `jingles-agent` and `jingles-adapter`, with no token and no RoleBinding |
+| `../engine/deploy/base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, the controller's 8081 and 8082, LiteLLM; no outside system. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Adapter: 8090 from the controller only; DNS, the controller's 8083, and 443 to `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`. Controller: 8081 and 8082 from agent pods, 8083 from adapter pods |
+| `../engine/deploy/base/pvc.yaml` | `jingles-engine-data`, 100Gi RWX |
+| `../engine/deploy/verify/` | Jobs that prove sandbox pods have no secrets and no network, and agent pods no route out but LiteLLM |
 | `transcript.sh <run-id>` | Prints a run's transcript from the controller's PVC (`kubectl exec ... cat`); read-only |
 | `generated/` | Output of configure (gitignored); `secrets/` holds real secrets; `adapters/` is the adapter pods' own overlay, which the main one includes |
 | `adapter-tokens.key` | The key configure derives each connection's adapter token from, made on the first render (gitignored, 0600) |
 
+Before these moved here, `jingles.env`, `adapter-tokens.key`, and `generated/` were under `engine/deploy/`; configure refuses to render until you move the first two here (keep the key, or every adapter token changes).
+
 ## What goes where
 
 - **`config.yaml`** (ConfigMap `jingles-config`, mutable, fixed name): `settings.yaml`, then the values from `jingles.env`, then every `config/agents/grants/*.yaml` in name order. Mappings they share are merged down to whole keys (a setting such as `limits.agent_jobs`, an agent setting such as `agent_settings.ci_rerunner.max_reruns`, one agent's grant on one connection such as `agents.pr-fixer.github`, one connection's action or scope such as `connections.github.actions.pr.read`); a key set in two places fails the render and names both. The result is validated as the controller loads it. The controller and run pods mount it as a directory at `/etc/jingles`, so after an apply the kubelet swaps the file in place (within about a minute) and the controller reloads it without a restart; a config that fails validation keeps the last good one and alerts once.
-- **Connections** (`connections:` in `config.yaml`): each is one use of an adapter, with its Secrets by role, its `scope:` (what it reaches, which its adapter interprets: a GitHub connection's repos; `repos:` is a deprecated spelling), its settings, and (from the grants files) its actions and scopes. Its name is the origin of its subjects and is the adapter's name alone or with a suffix (`github`, `github-jgchn`), so agent files find the adapter without the config. `settings.yaml` defines `github`, whose scope (its repos) comes from `REPOS` and whose `write` and `read` Secrets (`jingles-github`, `jingles-github-read`) configure renders. Grants are grouped by connection (`agents.pr-reviewer.github`); a grant on a connection other than the agent's source must name its reach (`target: repo` for reads, a scope with a `target:` for writes, or an action that names its own, as `slack.post` and the `jingles` API's reads do), or the render fails. `schedule` and `jingles` (read-only access to the engine's runs and audit log) are built in: no connection, and a grant on `jingles` needs none. A connection's Secrets are mounted only into its own adapter pod, at `/var/run/jingles/connections/<connection>/<role>/`; never into the controller. For a second connection, add it to `settings.yaml` and create its Secrets yourself (`kubectl create secret generic jingles-github-jgchn --from-file=GITHUB_TOKEN=...`): its adapter pod does not start until they exist. Each Secret holds one key, the role's token; a connection with only `write` reads with it too. A Slack connection (adapter `slack`) has no scope or settings: each of its secret roles is a webhook, named by the role, whose Secret holds the URL, and its one action `slack.post: { webhook: <role> }` (or a list of roles) lets agents granted `act: [slack.post]` post there with `POST $JINGLES_PROXY/<connection>/post`. Alerts and pings go through the connection `alerts.connection` names, to `alerts.to`, which its adapter checks (a Slack webhook role, a GitHub issue `owner/repo#N`); configure makes it from `ALERT_SINK`.
-- **Adapter pods** (`generated/adapters/`): per adapter a ConfigMap `jingles-adapter-<adapter>-<hash>` (immutable, labeled `jingles.io/adapter-source`), whose `source.tar.gz` is the adapter's Go source and adapterkit's, only the packages its build reaches, with no tests; per connection, and for the built-ins `schedule` and `jingles`, a Deployment and Service `jingles-adapter-<connection>` on 8090 from `RUNTIME_IMAGE`. The pod builds the source into its cache on the PVC (`cache/adapters/<connection>`, skipped when the source is unchanged), self-checks it, and serves; it mounts its source, its own Secrets and token, its data dir (`adapters/<connection>/` on the PVC: the GitHub adapter's mirrors), and for GitHub the run dirs read-only (push reads the bundle a run leaves). A new source is a new pod spec: the Deployment rolls with `maxUnavailable: 0`, and the new pod turns ready only once its build and self-check pass, so on a failure the old pod keeps serving and one alert says why. Builds download modules through `proxy.golang.org`; `ADAPTER_MEMORY` sets the memory (defaults: GitHub 512Mi request and 1Gi limit, which a cold build needs; others 256Mi and 512Mi). The controller reaches each at `cluster.adapter_url`, and each calls the controller's host API (8083) with its connection's token.
+- **Connections** (`connections:` in `config.yaml`): each is one use of an adapter, with its Secrets by role, its `scope:` (what it reaches, which its adapter interprets: a GitHub connection's repos; `repos:` is a deprecated spelling), its settings, and (from the grants files) its actions and scopes. Its name is the origin of its subjects and is the adapter's name alone or with a suffix (`github`, `github-jgchn`), so agent files find the adapter without the config. `settings.yaml` defines `github`, whose scope (its repos) comes from `REPOS` and whose `write` and `read` Secrets (`jingles-github`, `jingles-github-read`) configure renders. Grants are grouped by connection (`agents.pr-reviewer.github`); a grant on a connection other than the agent's source must name its reach (`target: repo` for reads, a scope with a `target:` for writes, or an action that names its own, as `slack.post` and the `jingles` API's reads do), or the render fails. `schedule` and `jingles` (read-only access to the engine's runs and audit log) are built-in adapters (`Builtin` in their Info): configure adds a connection named after each (`connections.schedule: { adapter: schedule }`) unless `settings.yaml` has it, they take no Secrets, and a grant on `jingles` needs no reach. A connection's Secrets are mounted only into its own adapter pod, at `/var/run/jingles/connections/<connection>/<role>/`; never into the controller. For a second connection, add it to `settings.yaml` and create its Secrets yourself (`kubectl create secret generic jingles-github-jgchn --from-file=GITHUB_TOKEN=...`): its adapter pod does not start until they exist. Each Secret holds one key, the role's token; a connection with only `write` reads with it too. A Slack connection (adapter `slack`) has no scope or settings: each of its secret roles is a webhook, named by the role, whose Secret holds the URL, and its one action `slack.post: { webhook: <role> }` (or a list of roles) lets agents granted `act: [slack.post]` post there with `POST $JINGLES_PROXY/<connection>/post`. Alerts and pings go through the connection `alerts.connection` names, to `alerts.to`, which its adapter checks (a Slack webhook role, a GitHub issue `owner/repo#N`); configure makes it from `ALERT_SINK`.
+- **Adapter pods** (`generated/adapters/`): per adapter a ConfigMap `jingles-adapter-<adapter>-<hash>` (immutable, labeled `jingles.io/adapter-source`), whose `source.tar.gz` is the adapter's Go source and adapterkit's, only the packages its build and its run-pod tools reach, with no tests; per connection, and for the built-ins `schedule` and `jingles`, a Deployment and Service `jingles-adapter-<connection>` on 8090 from `RUNTIME_IMAGE`. The pod builds the source into its cache on the PVC (`cache/adapters/<connection>`, skipped when the source is unchanged), self-checks it, builds the run-pod tools its Info lists (`Info.Tools`, such as GitHub's `jingles-gh`) into `tools/<key>/` there and points `tools/current` at them, and serves; the controller mounts a run's tools read-only at `/opt/jingles/tools/<connection>` and keeps a run queued until they exist; it mounts its source, its own Secrets and token, its data dir (`adapters/<connection>/` on the PVC: the GitHub adapter's mirrors), and, when its Info's `Pod.ReadRuns` says so (GitHub's push reads the bundle a run leaves), the run dirs read-only. A new source is a new pod spec: the Deployment rolls with `maxUnavailable: 0`, and the new pod turns ready only once its build and self-check pass, so on a failure the old pod keeps serving and one alert says why. Builds download modules through `proxy.golang.org`; Each adapter's Info (`Pod`) sets its memory, CPU, and the Secret env it takes (GitHub 512Mi request and 1Gi limit, which a cold build needs; others default to 256Mi and 512Mi); `ADAPTER_MEMORY` overrides the memory. The controller reaches each at `cluster.adapter_url`, and each calls the controller's host API (8083) with its connection's token.
 - **Agent files** (ConfigMap `jingles-agents-<hash>`, immutable, labeled `jingles.io/agents: "true"`, annotated with the commit it came from): every file directly in `config/agents/`, the code files included, never `grants/`. Each content change makes a new ConfigMap. The controller runs agents from the newest one that validates, pins one per run, and deletes all but the newest 5 and those a queued or running run pins. **Never apply with `--prune`**: it would delete versions runs still pin. configure fails on an agent file the controller would disable, and notes agents that have no grant (they stay off).
 - **Secrets**: `jingles-github` (write token), `jingles-github-read`, `jingles-github-public` (optional), `jingles-litellm`, `jingles-slack-digest` (only with `SLACK_DIGEST_WEBHOOK_URL`), and the alerts connection's Secret: `jingles-slack-alerts` (the Slack webhook, connection `slack-alerts`) or `jingles-github-alerts` (the alert issue's token, connection `github-alerts`). Only each connection's adapter pod gets its tokens and webhooks (the github connection's also takes `jingles-github-public`); the controller gets none. `LITELLM_KEY` goes to the controller and to the LLM sidecar of run pods, never the agent's container. A run pod gets nothing else but its own token Secret, which the controller creates for the run and deletes after it. Each connection and built-in also has `jingles-adapter-<connection>` (key `token`), which its adapter pod and the controller mount and both directions of the RPC carry; configure derives it from `adapter-tokens.key`, so it stays the same across renders. To rotate the tokens, delete that file, render, apply, and restart the controller and the adapter pods.
 
@@ -58,11 +60,11 @@ All fine-grained PATs, resource owner of the watched repos, only those repos sel
 ## 3. Render, review, apply
 
 ```bash
-cp engine/deploy/jingles.env.example engine/deploy/jingles.env
-chmod 600 engine/deploy/jingles.env
-$EDITOR engine/deploy/jingles.env
+cp deploy/jingles.env.example deploy/jingles.env
+chmod 600 deploy/jingles.env
+$EDITOR deploy/jingles.env
 make engine-deploy-config
-kubectl kustomize engine/deploy/generated | less
+kubectl kustomize deploy/generated | less
 kubectl get networkpolicy
 ```
 
@@ -73,7 +75,7 @@ configure fails with a list of missing or `REPLACE_ME` values, on unknown keys, 
 Apply it, and every later change, the same way:
 
 ```bash
-kubectl apply -k engine/deploy/generated
+kubectl apply -k deploy/generated
 ```
 
 A config change needs no restart. A new image or a manifest change rolls the Deployment; after a Secret change, restart what mounts it (`kubectl rollout restart deployment/jingles-adapter-<connection>`, or `deployment/jingles-controller` for `jingles-litellm`). A new connection adds its token mount, so the controller rolls.
@@ -82,7 +84,7 @@ An adapter change (anything under `adapters/` or the adapterkit packages it buil
 
 ```bash
 make engine-deploy-config
-kubectl apply -k engine/deploy/generated/adapters
+kubectl apply -k deploy/generated/adapters
 kubectl rollout status deployment/jingles-adapter-github
 ```
 
@@ -103,7 +105,7 @@ To turn it off again, clear the value (or add `daily-digest` to `DISABLE_AGENTS`
 1. **Render**, and review the overlay (section 3). `POSTING=auto` and `CI_APPROVER_MODE=auto` are the defaults: reviews, approvals, and reactions post, and the fixer, assigner, CI approver, and hand-off act. To try a new install first, render with `POSTING=manual`. In manual mode every agent write is refused except reviews, which stay your pending reviews on GitHub: the assigner's candidates wait (its `hold:` opens once the PR's posting mode is `auto`: `connections.github.settings.posting`, whose `default` is `POSTING` and whose `auto_authors` are always auto), and so do the CI approver's approvals in `CI_APPROVER_MODE=auto` and the hand-off of my drafts. A request api-proxy refuses for the mode, or one GitHub fails with a 401, 409, or 5xx, records no decision: the run fails and a later one tries again, so nothing is lost by leaving them on. Set `ISSUES_BACKFILL=false` when the open issues were already triaged; with it on, every open issue gets a run on an empty store (at most half of `limits.agent_jobs` at once, behind PR work and issue changes).
 2. **Apply** and wait for the controller:
    ```bash
-   kubectl apply -k engine/deploy/generated
+   kubectl apply -k deploy/generated
    kubectl get pvc jingles-engine-data    # Bound
    kubectl rollout status deployment/jingles-controller --timeout=10m
    kubectl wait --for=condition=available deployment -l jingles.io/role=adapter --timeout=10m
@@ -111,21 +113,21 @@ To turn it off again, clear the value (or add `daily-digest` to `DISABLE_AGENTS`
    ```
    Each adapter pod's first start downloads modules and builds its adapter (about half a minute for GitHub); a later start with the same source reuses the build. On its first cycles the GitHub adapter clones the mirrors and the controller gives every subject a first-sight baseline from markers on GitHub (the `sha=` of each agent's newest marked review stands in for its last head), so only what changed since its last review runs, and an empty store never reviews every open PR again.
 3. **Verify** (section 5), and spot-check that run pods carry no GitHub token.
-4. **If you started with `POSTING=manual`**, once the pending reviews look right: set `POSTING=auto` (or delete the line), then `make engine-deploy-config` and `kubectl apply -k engine/deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
+4. **If you started with `POSTING=manual`**, once the pending reviews look right: set `POSTING=auto` (or delete the line), then `make engine-deploy-config` and `kubectl apply -k deploy/generated`. The controller reloads the config within a minute or so, and the assigner's held candidates run; no restart.
 
-A run's transcript is `engine/deploy/transcript.sh <run-id>` (the id ends the run's Job name and is its `jingles.io/run-id` label, `kubectl get jobs -L jingles.io/run-id`).
+A run's transcript is `deploy/transcript.sh <run-id>` (the id ends the run's Job name and is its `jingles.io/run-id` label, `kubectl get jobs -L jingles.io/run-id`).
 
 ## 5. Verify
 
 ```bash
-kubectl apply -k engine/deploy/generated/verify
+kubectl apply -k deploy/generated/verify
 kubectl wait --for=condition=complete --timeout=5m job -l jingles.io/verify=true
 kubectl logs job/jingles-verify-sandbox     # last line: VERIFY: PASS
 kubectl logs job/jingles-verify-agent       # last line: VERIFY: PASS
-kubectl delete -k engine/deploy/generated/verify
+kubectl delete -k deploy/generated/verify
 ```
 
-`jingles-verify-sandbox` must find no secret env vars, no service account token, no secret mounts, no DNS, and no route to GitHub, the internet, the Kubernetes API, or the controller. `jingles-verify-agent`, labeled like a run pod, must resolve DNS and reach LiteLLM, but reach neither GitHub, the internet, nor the Kubernetes API. If `wait` times out, a Job failed: read its `FAIL` lines.
+`jingles-verify-sandbox` must find no secret env vars, no service account token, no secret mounts, no DNS, and no route to the internet, the Kubernetes API, or the controller. `jingles-verify-agent`, labeled like a run pod, must resolve DNS (`example.com`) and reach LiteLLM, but reach neither the address it resolved, the internet, nor the Kubernetes API, so no outside system such as GitHub. If `wait` times out, a Job failed: read its `FAIL` lines.
 
 Run pods once they start:
 
@@ -147,7 +149,7 @@ kubectl get pods -l jingles.io/role=agent -o jsonpath='{range .items[*]}{.metada
 ## Removing everything
 
 ```bash
-kubectl delete -k engine/deploy/generated   # includes the Secrets and the PVC with all Go state on it
+kubectl delete -k deploy/generated   # includes the Secrets and the PVC with all Go state on it
 kubectl delete configmap -l jingles.io/agents=true
 kubectl delete configmap -l jingles.io/adapter-source
 kubectl delete job -l app.kubernetes.io/name=jingles

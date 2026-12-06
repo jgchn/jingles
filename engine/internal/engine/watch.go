@@ -355,8 +355,8 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 }
 
 // woke reports whether a person woke the subject between old and cur: newer
-// activity as its source counts it (an unmarked comment, review, or review
-// request on GitHub), or a new version that is not Jingles' own push. CI failures
+// activity as its source counts it (such as an unmarked comment or review), or
+// a new version that is not Jingles' own push. CI failures
 // and conflicts alone do not, so a fix that keeps breaking CI stays capped.
 func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur core.Snapshot) (bool, error) {
 	if cur.ActivityAt().After(old.ActivityAt()) {
@@ -433,7 +433,7 @@ func (e *Engine) lastActed(ctx context.Context, agent string, key core.SubjectKe
 // ack acknowledges each person's message that matches hold.ack while the run is
 // held, so its author knows it was seen. Not to messages from before the agent
 // first saw the subject or its last run. The subject's source decides who counts
-// as a person, and whether its writes wait for me (GitHub's manual mode).
+// as a person, and whether its writes wait for me (a manual mode).
 func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent, st *store.AgentSubject, marks *store.Marks, snap core.Snapshot) {
 	if a.Hold.Ack == nil {
 		return

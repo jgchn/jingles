@@ -1,6 +1,6 @@
 // Package verify runs a verify: scope's script in a
-// sandbox-style Job: the source the adapter names (the GitHub adapter's mirror of
-// the run's repo) mounted read-only, no network (the sandbox role's
+// sandbox-style Job: the source the adapter names (such as a mirror of the
+// run's repo) mounted read-only, no network (the sandbox role's
 // NetworkPolicy), no token, and no service account token. The
 // script's exit code is the answer. One Job per call; the warm pool the design
 // describes is left for later.

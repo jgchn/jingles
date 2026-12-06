@@ -92,8 +92,8 @@ type Connection struct {
 	// which only the connection's adapter pod mounts.
 	Secrets map[string]string `yaml:"secrets"`
 	// Scope is what the connection reaches, strings its adapter interprets
-	// (GitHub's repos). Repos is its deprecated spelling, which load moves to
-	// Scope.
+	// (such as repo names). Repos is its deprecated spelling, which load moves
+	// to Scope.
 	Scope []string `yaml:"scope"`
 	Repos []string `yaml:"repos"`
 	// Settings are the adapter's, which only it reads: as written, and once
@@ -128,8 +128,8 @@ type LLM struct {
 }
 
 // Commit is the author of the commits agents with checkout: write make; an
-// empty field means the one the subject's connection reports (GitHub's noreply
-// address), else the owner and <owner>@localhost.
+// empty field means the identity the subject's connection's adapter reports,
+// else the owner and <owner>@localhost.
 type Commit struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"email"`
@@ -153,8 +153,8 @@ type Alerts struct {
 	// Connection is the connection they go through; "" only logs them.
 	Connection string `yaml:"connection"`
 	// To is their destination on the connection, as its adapter's Notifier
-	// takes it and checks it (a Slack webhook's role, a GitHub issue
-	// owner/repo#N).
+	// takes it and checks it (such as a webhook's secret role or an issue
+	// reference).
 	To string `yaml:"to"`
 	// Webhook and Issue are deprecated spellings of To, which a load moves
 	// there.
@@ -468,9 +468,9 @@ type Grant struct {
 	Repos []string     `yaml:"repos"`
 	Read  []GrantEntry `yaml:"read"` // no scopes; max and target as in act:
 	Act   []GrantEntry `yaml:"act"`
-	// Target is the default target of the entries that name none (GitHub's
-	// target: repo lets a grant off the subject's connection read within its
-	// repos).
+	// Target is the default target of the entries that name none (one of an
+	// action's Targets, such as one that lets a grant off the subject's
+	// connection read within its scope).
 	Target string `yaml:"target"`
 }
 

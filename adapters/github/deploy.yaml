@@ -1,5 +1,5 @@
 # What jingles.env holds for the GitHub adapter and what deploy/configure renders from
-# it (engine/deploy/jingles.env.example says what each key is). configure applies every
+# it (deploy/jingles.env.example says what each key is). configure applies every
 # adapter's deploy.yaml alike. A string in config is a template of these keys:
 # ${KEY} is its value, ${KEY%#*} its value before the last #.
 keys:

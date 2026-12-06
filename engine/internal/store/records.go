@@ -13,11 +13,12 @@ import (
 )
 
 // Records: each connection's small document store (adapter.Records), which
-// holds what an adapter keeps of its own, such as GitHub's review drafts.
+// holds what an adapter keeps of its own, such as review drafts.
 
 // recordsMigration is migration 12: records replace review delivery's tables.
 // Each draft and feedback row becomes a record of the connection its subject
-// is on, in the GitHub adapter's collections and JSON; times keep milliseconds.
+// is on, in the collections and JSON review delivery's adapter reads; times
+// keep milliseconds.
 // subjectkeys.go appends it, since migrations run in the order files' init
 // functions append them.
 const recordsMigration = `

@@ -19,6 +19,7 @@ on:
       - runtime/**
       - adapterkit/**
       - adapters/**
+      - deploy/**
       - .dockerignore
       - scripts/kind-e2e.sh
       - .github/workflows/e2e.yml

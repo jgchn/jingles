@@ -44,7 +44,7 @@ jobs:
               - adapters/**
               - engine/**
               - integration/**
-              - deploy/configure/**
+              - deploy/** # configure, and the settings the shipped-config tests load
               - runtime/**
               - go.work
               - Makefile

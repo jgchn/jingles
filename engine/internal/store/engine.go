@@ -81,7 +81,7 @@ ALTER TABLE pending_pings ADD COLUMN end_state TEXT NOT NULL DEFAULT '';
 }
 
 // WatchedSince is when the agent first watched scope (a part of an origin its
-// source lists on its own, such as github/inference-sim/blis), recording now as
+// source lists on its own, such as forge/inference-sim/blis), recording now as
 // that time when it never has.
 func (s *Store) WatchedSince(ctx context.Context, agent, scope string, now time.Time) (time.Time, error) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_scopes (agent, scope, watched_since) VALUES (?, ?, ?)

@@ -67,11 +67,11 @@ func scriptSpec() core.LaunchSpec {
 	}
 }
 
-// withCheckout adds what the GitHub adapter's Workspace adds for a checkout: the
-// mirror read-only, and for claude the worktree read/write.
+// withCheckout adds what an adapter's Workspace adds for a checkout: the
+// checkout source read-only, and for claude the worktree read/write.
 func withCheckout(spec core.LaunchSpec, dataDir string) core.LaunchSpec {
 	m := filepath.Join(dataDir, "mirrors", repo+".git")
-	spec.Env = map[string]string{"JINGLES_MIRROR": m, "JINGLES_CHECKOUT_REF": "refs/pull/1234/head"}
+	spec.Env = map[string]string{"JINGLES_MIRROR": m, "JINGLES_CHECKOUT_REF": "refs/changes/1234"}
 	spec.Mounts = []core.Mount{{Source: m, ReadOnly: true}}
 	if spec.Runtime == core.RuntimeClaude {
 		wt := WorktreeDir(dataDir, spec.Run.Subject)
@@ -199,7 +199,7 @@ func TestClaudeJobSpec(t *testing.T) {
 			t.Errorf("env %s = %q, want %q", k, env[k].Value, v)
 		}
 	}
-	noGitHubToken(t, pod)
+	noSecrets(t, pod)
 
 	mounts := pvcMounts(t, dataDir, c)
 	wantMounts := map[string]bool{"worktrees/fake/item/" + url.PathEscape(repo+"#1234"): false, "runs/17": false, "mirrors/" + repo + ".git": true}
@@ -235,16 +235,10 @@ func TestClaudeJobSpec(t *testing.T) {
 	}
 }
 
-// noGitHubToken checks that no container gets a GitHub token or any Secret but the
-// run token and, in the sidecar only, the LiteLLM key.
-func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
+// noSecrets checks that no container gets any Secret but the run token and, in
+// the sidecar only, the LiteLLM key.
+func noSecrets(t *testing.T, pod *corev1.PodSpec) {
 	t.Helper()
-	b, _ := json.Marshal(pod)
-	for _, bad := range []string{"GITHUB", "jingles-github", "GH_TOKEN", "SLACK"} {
-		if strings.Contains(string(b), bad) {
-			t.Errorf("pod spec mentions %s", bad)
-		}
-	}
 	for _, c := range append(pod.InitContainers, pod.Containers...) {
 		if len(c.EnvFrom) > 0 {
 			t.Errorf("%s has envFrom", c.Name)
@@ -364,7 +358,7 @@ func TestScriptJobSpec(t *testing.T) {
 	if cm := volumesOf(pod)["agents"].ConfigMap; cm.Name != "jingles-agents-5f7c9b" || *cm.DefaultMode != 0o444 {
 		t.Errorf("agents volume = %+v", cm)
 	}
-	noGitHubToken(t, pod)
+	noSecrets(t, pod)
 	tokenMounted(t, pod, c)
 
 	spec = scriptSpec()

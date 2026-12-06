@@ -156,8 +156,8 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration) error {
 }
 
 // upkeepEvery is how often a connection's Upkeep ticks: as often as its fastest
-// watch, since a tick reads the origin again (GitHub's review delivery, for every
-// draft); a minute without one.
+// watch, since a tick may read the origin again (an adapter's delivery of each
+// draft it holds); a minute without one.
 func (e *Engine) upkeepEvery(cfg *config.Config, set *agentfile.Set, conn string) time.Duration {
 	every := time.Duration(0)
 	if set != nil {

@@ -160,7 +160,7 @@ func (r *Registry) Names() []string {
 }
 
 // ForConnection is the adapter a connection's name implies: a connection is
-// named after its adapter, alone or with a -suffix (github, github-jgchn), so
+// named after its adapter, alone or with a -suffix (forge, forge-team), so
 // agent files and stored snapshots find a connection's adapter without
 // config.yaml. "" when no adapter that reported matches; the longest name wins.
 func (r *Registry) ForConnection(conn string) string {

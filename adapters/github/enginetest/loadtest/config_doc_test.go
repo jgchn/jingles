@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jgchn/jingles/adapterkit/policy"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/harness"
 )
@@ -213,7 +214,7 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if off := parse(t, []byte(docMinimal+"alerts: { quiet_hours: \"\" }\n")); off.InQuietHours(time.Date(2026, 12, 4, 23, 0, 0, 0, ny)) {
 		t.Error("quiet hours with no window")
 	}
-	if l, err := cfg.StringList("github", "review.ignore_checks"); err != nil || len(l) != 1 || l[0] != "codecov/patch" {
+	if l, err := policy.StringList(cfg.Values("github"), "review.ignore_checks"); err != nil || len(l) != 1 || l[0] != "codecov/patch" {
 		t.Errorf("StringList = %v, %v", l, err)
 	}
 	if v, ok := cfg.Lookup("github", "review.approve"); !ok || v != true {

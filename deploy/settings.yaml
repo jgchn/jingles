@@ -6,18 +6,18 @@
 # specific to one install. Never put secrets here: they come from the jingles-* Secrets.
 # Quote every HH:MM value: unquoted, YAML reads 08:00 as the number 480.
 #
-# Set by configure from jingles.env: owner, namespace, timezone, connections.github.repos
+# Set by configure from jingles.env: owner, namespace, timezone, connections.github.scope
 # (REPOS), connections.github.settings.posting.default (POSTING), llm.base_url,
 # llm.litellm_aliases (LITELLM_MODEL_ALIAS), agent_settings.ci_approver.mode
 # (CI_APPROVER_MODE), agent_settings.issues.backfill (ISSUES_BACKFILL), images (IMAGE),
 # and from ALERT_SINK the alerts connection (slack-alerts or github-alerts) with
 # alerts.connection and alerts.to (a webhook role, or ALERT_ISSUE).
 
-# A connection is one use of an adapter: its Secrets, repos, settings, and (from the
+# A connection is one use of an adapter: its Secrets, scope, settings, and (from the
 # grants files) actions and scopes. Its name is its subjects' origin, and is the
 # adapter's name alone or with a -suffix. A second GitHub organization is a second
 # connection, for example github-jgchn with its own write Secret, which you create
-# yourself (engine/deploy/README.md); agents' grants name the connections they use.
+# yourself (deploy/README.md); agents' grants name the connections they use.
 # configure also connects each built-in adapter (jingles, schedule) under its own name.
 connections:
   github:

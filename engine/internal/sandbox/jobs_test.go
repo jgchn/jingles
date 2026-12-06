@@ -95,7 +95,7 @@ func lockedDown(t *testing.T, pod *corev1.PodSpec) {
 		}
 	}
 	b, _ := json.Marshal(pod)
-	for _, bad := range []string{"TOKEN", "LITELLM", "jingles-github"} {
+	for _, bad := range []string{"TOKEN", "LITELLM", "SECRET"} {
 		if strings.Contains(string(b), bad) {
 			t.Errorf("pod mentions %s", bad)
 		}

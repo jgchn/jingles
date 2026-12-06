@@ -185,12 +185,6 @@ func toCEL(v reflect.Value) any {
 // Lookup finds a dotted key such as review.ignore_checks in Values(conn).
 func (c *Config) Lookup(conn, key string) (any, bool) { return policy.Lookup(c.Values(conn), key) }
 
-// StringList is Lookup for a key that must hold a list of strings, such as an
-// agent's ignore_checks, on connection conn.
-func (c *Config) StringList(conn, key string) ([]string, error) {
-	return policy.StringList(c.Values(conn), key)
-}
-
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

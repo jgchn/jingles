@@ -226,7 +226,7 @@ func TestJudgeVerifyAndAlert(t *testing.T) {
 		t.Error("verified over another connection's directory")
 	}
 
-	if err := h.Alert(ctx, "github", "down"); err != nil || len(e.alerts) != 1 || e.alerts[0] != (core.Alert{Kind: "github", Text: "down"}) {
+	if err := h.Alert(ctx, "outage", "down"); err != nil || len(e.alerts) != 1 || e.alerts[0] != (core.Alert{Kind: "outage", Text: "down"}) {
 		t.Errorf("alert = %+v, %v", e.alerts, err)
 	}
 	if _, err := h.Ledger("call-1"); !errors.Is(err, adapter.ErrNotFound) {

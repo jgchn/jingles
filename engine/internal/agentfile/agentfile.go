@@ -54,8 +54,8 @@ const MaxClosedWithin = 90 * 24 * time.Hour
 // its triggers look at them.
 type Source struct {
 	Connection string // a connection of config.yaml, and its subjects' origin
-	// Adapter is the connection's adapter, implied by its name (github-jgchn is a
-	// github connection), so a file loads without config.yaml; config.CheckAgent
+	// Adapter is the connection's adapter, implied by its name (forge-team is a
+	// forge connection), so a file loads without config.yaml; config.CheckAgent
 	// confirms it against connections:. "" when the file loaded without adapters.
 	Adapter string
 	Kind    core.SubjectKind

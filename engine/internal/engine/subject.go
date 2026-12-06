@@ -15,7 +15,7 @@ import (
 )
 
 // forAgent is the shared snapshot as one agent sees it: its source's view with
-// the agent's source options (GitHub leaves its ignore_checks out of CI).
+// the agent's source options (such as checks it leaves out of CI).
 func (e *Engine) forAgent(ctx context.Context, a *agentfile.Agent, snap core.Snapshot) core.Snapshot {
 	if a.Source == nil || len(a.Source.Options) == 0 {
 		return snap

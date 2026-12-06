@@ -24,14 +24,14 @@ func TestSettleOnlyTheCallsConnection(t *testing.T) {
 	if err := st.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	gh := &core.AuditEntry{RunID: run.ID, Agent: run.Agent, Subject: run.Subject, Method: "POST", Path: "/github/repos/o/r/issues/1/comments", Outcome: core.AuditOK}
-	sl := &core.AuditEntry{RunID: run.ID, Agent: run.Agent, Subject: run.Subject, Method: "POST", Path: "/slack/chat.postMessage", Outcome: core.AuditUnknown}
+	gh := &core.AuditEntry{RunID: run.ID, Agent: run.Agent, Subject: run.Subject, Method: "POST", Path: "/forge/repos/o/r/issues/1/comments", Outcome: core.AuditOK}
+	sl := &core.AuditEntry{RunID: run.ID, Agent: run.Agent, Subject: run.Subject, Method: "POST", Path: "/chat/post", Outcome: core.AuditUnknown}
 	for _, e := range []*core.AuditEntry{gh, sl} {
 		if err := st.AppendAudit(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c := &call{p: New(Deps{Store: st}), run: run, conn: "slack"}
+	c := &call{p: New(Deps{Store: st}), run: run, conn: "chat"}
 
 	if err := c.Settle(ctx, &core.AuditEntry{RunID: run.ID, Seq: gh.Seq, Outcome: core.AuditRefused}); !errors.Is(err, adapter.ErrNotFound) {
 		t.Errorf("settling another connection's entry: %v", err)

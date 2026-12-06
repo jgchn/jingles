@@ -10,7 +10,7 @@
 //   - its subjects are those whose origin is the connection;
 //   - its audit entries are those at a path under /<connection>, which is how
 //     api-proxy records every call it routes there, and how an adapter records
-//     its own writes (GitHub's end actions);
+//     its own writes (such as end actions);
 //   - its runs are those on its subjects, those whose agent has a grant on it
 //     (a run on another connection's subject may call it), and those with an
 //     audit entry of its own;

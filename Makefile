@@ -69,10 +69,9 @@ adapter-test:
 go-fmt-check:
 	@out="$$(gofmt -l $(GO_MODULES))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
-# Render engine/deploy/jingles.env into engine/deploy/generated/ (client-side only;
-# applies nothing). engine/deploy/README.md says what to apply when. The renderer is its
-# own module; it builds every adapter in adapters/ and checks config.yaml with each over
-# the RPC.
+# Render deploy/jingles.env into deploy/generated/ (client-side only; applies
+# nothing). deploy/README.md says what to apply when. The renderer is its own module;
+# it builds every adapter in adapters/ and checks config.yaml with each over the RPC.
 engine-deploy-config:
 	cd deploy/configure && GOWORK=off go build -o configure .
 	./deploy/configure/configure
