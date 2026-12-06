@@ -178,7 +178,7 @@ type Info struct {
 	// Pod is what the adapter's pods need; the zero Pod takes the defaults.
 	Pod Pod
 	// SecretEnv are environment variable names a run pod must not pass to the
-	// agent, beyond the ones the engine strips by pattern (*_TOKEN, *_KEY).
+	// agent, beyond the ones the engine strips by pattern (*_TOKEN, *_SECRET, *_KEY).
 	SecretEnv []string
 	// ScopeLabel names the connection's scope: in a run's prompt (GitHub's
 	// Repos); "" means Scope.

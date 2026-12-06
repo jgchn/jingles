@@ -124,7 +124,7 @@ func TestDenyCoversRawToolsAndSensitivePaths(t *testing.T) {
 		"Read(~/.claude.json*)",
 		"Read(~/.config/**)",
 		"Read(//data/*.db*)",
-		"Read(//data/mirrors/**)",
+		"Read(//data/adapters/**)",
 		"Read(//data/claude-config/**)",
 		"Bash(gh *)",
 		"Bash(git *)",

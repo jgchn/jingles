@@ -38,7 +38,7 @@ var alwaysDeny = []string{
 
 // Under the data dir only the run dir and the worktree are allowed, so dontAsk
 // denies the rest; these are denied outright because they matter most.
-var dataDeny = []string{"*.db*", "mirrors/**", "claude-config/**", "weekly/**"}
+var dataDeny = []string{"*.db*", "adapters/**", "claude-config/**"}
 
 // The agent home outside ~/.claude. deny wins over allow, so "all of ~ but
 // ~/.claude" cannot be one rule; these are what claude and common tools write
