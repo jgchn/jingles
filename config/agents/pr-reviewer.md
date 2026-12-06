@@ -11,10 +11,9 @@ source:
   every: 1m
   ignore_checks: review.ignore_checks
 triggers:
-  # pr-handoff's undraft of a head I found READY is not new code.
-  new_code: >
-    old.version != new.version || old.state != new.state ||
-    (old.draft != new.draft && !("pr-handoff" in ends && ends["pr-handoff"].version == new.version))
+  # A draft toggle counts too, pr-handoff's undraft included: CI runs again on
+  # ready_for_review, so a READY of the draft saw only the draft's CI.
+  new_code: old.version != new.version || old.state != new.state || old.draft != new.draft
   # The first request of my review waits for green CI like new code; a re-request
   # is answered now.
   first_request: '!old.requested_ever && new.requested_ever'
@@ -117,7 +116,7 @@ Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's m
 - **Fixed is silent:** never write "X is fixed". Resolve the thread instead.
 - **Posting nothing is valid:** with no new findings and no author reply to answer, post no review (resolving and reacting alone is fine). Never post a review that is only a verdict, unless the verdict changed since your last review: then post a one-line body with the new verdict.
 - **Body** (keep it brief). Write it the way a teammate would, with no labels like "Verdict:" or "Summary:". Open with one sentence that gives the verdict, its bold words exactly as below, and what the author must do:
-  - `This PR is **ready to merge**.` Add a short reason only if it helps.
+  - `This PR is **ready to merge**.` Add a short reason only if it helps. On a draft, write `This draft is **ready for review**.` instead: marking it ready runs CI again, and you look again once that CI passes.
   - `This PR **needs changes**: <what the author must do>.` For example: "This PR **needs changes**: 1 blocking issue, and the 3 nits are optional."
   - `I'd **recommend rejecting** this PR: <one-sentence reason>.`
 
