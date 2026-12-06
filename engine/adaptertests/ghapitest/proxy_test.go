@@ -411,6 +411,39 @@ func TestReads(t *testing.T) {
 	}
 }
 
+// An artifact redirects to blob storage like a log, but a zip cut to its tail is
+// useless: with redirect_body: whole it passes as it is, and over MaxRead it is
+// refused, never cut.
+func TestWholeRedirectedReads(t *testing.T) {
+	h := newHarness(t)
+	g := h.cfg.Grant("tester", "github")
+	h.cfg.Connections["github"].Actions["actions.artifacts.read"] = raw(t, `
+rest: [{ method: GET, path: "/repos/{repo}/actions/artifacts/{id}/zip" }]
+redirect_hosts: [productionresultssa8.blob.core.windows.net]
+redirect_body: whole
+`)
+	g.Read = append(g.Read, config.GrantEntry{Action: "actions.artifacts.read"})
+	token, _ := h.newRun("tester")
+	h.gh.rest["GET /repos/"+repo+"/actions/artifacts/9/zip"] = &core.Response{Status: 302,
+		Header: http.Header{"Location": {"https://productionresultssa8.blob.core.windows.net/a/9.zip?sig=x"}}}
+	blob := bytes.Repeat([]byte("z"), 300<<10)
+	h.http = func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" || r.URL.Host != "productionresultssa8.blob.core.windows.net" {
+			return nil, errors.New("bad fetch")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/zip"}}, Body: io.NopCloser(bytes.NewReader(blob))}, nil
+	}
+	res := h.do(token, "GET", "/github/repos/"+repo+"/actions/artifacts/9/zip", nil)
+	if res.status != 200 || !bytes.Equal(res.body, blob) {
+		t.Errorf("artifact: %d, %d of %d bytes", res.status, len(res.body), len(blob))
+	}
+	blob = make([]byte, ghapi.MaxRead+1)
+	res = h.do(token, "GET", "/github/repos/"+repo+"/actions/artifacts/9/zip", nil)
+	if res.status != 403 || !strings.Contains(res.refused(), "over the") {
+		t.Errorf("an artifact over the cap: %d %s", res.status, res.refused())
+	}
+}
+
 func TestReadsByNumberAndPublicReads(t *testing.T) {
 	h := newHarness(t)
 	g := h.cfg.Grant("tester", "github")

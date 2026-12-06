@@ -23,7 +23,7 @@ agents:
   pr-fixer:
     github:
       subjects: subject.author == me
-      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read]
+      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read, actions.artifacts.read]
       act:
         - pr.push
         - pr.comment.reply
@@ -142,6 +142,27 @@ connections:
            productionresultssa16.blob.core.windows.net, productionresultssa17.blob.core.windows.net,
            productionresultssa18.blob.core.windows.net, productionresultssa19.blob.core.windows.net,
            pipelines.actions.githubusercontent.com, results-receiver.actions.githubusercontent.com]
+      # A run's artifacts, listed, and one downloaded as its zip, which redirects to
+      # the same signed blob URLs as logs; the proxy passes it whole, up to 8 MiB.
+      # jingles-gh-get --artifact checks it is from the run's head before using it.
+      actions.artifacts.read:
+        rest:
+          - { method: GET, path: "/repos/{repo}/actions/runs/{id}/artifacts" }
+          - { method: GET, path: "/repos/{repo}/actions/artifacts/{id}" }
+          - { method: GET, path: "/repos/{repo}/actions/artifacts/{id}/zip" }
+        redirect_hosts:
+          [productionresultssa0.blob.core.windows.net, productionresultssa1.blob.core.windows.net,
+           productionresultssa2.blob.core.windows.net, productionresultssa3.blob.core.windows.net,
+           productionresultssa4.blob.core.windows.net, productionresultssa5.blob.core.windows.net,
+           productionresultssa6.blob.core.windows.net, productionresultssa7.blob.core.windows.net,
+           productionresultssa8.blob.core.windows.net, productionresultssa9.blob.core.windows.net,
+           productionresultssa10.blob.core.windows.net, productionresultssa11.blob.core.windows.net,
+           productionresultssa12.blob.core.windows.net, productionresultssa13.blob.core.windows.net,
+           productionresultssa14.blob.core.windows.net, productionresultssa15.blob.core.windows.net,
+           productionresultssa16.blob.core.windows.net, productionresultssa17.blob.core.windows.net,
+           productionresultssa18.blob.core.windows.net, productionresultssa19.blob.core.windows.net,
+           pipelines.actions.githubusercontent.com, results-receiver.actions.githubusercontent.com]
+        redirect_body: whole
       issue.read:
         rest: [{ method: GET, path: "/repos/{repo}/issues/{number}" }]
       issue.comments.read:
