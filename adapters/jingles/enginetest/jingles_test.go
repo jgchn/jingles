@@ -1,118 +1,66 @@
-// Package jinglestest runs the jingles adapter behind the controller's api-proxy,
-// reading a real store through its Host.
-package jinglestest
+// Package enginetest runs the jingles adapter behind the controller's api-proxy
+// (engine/harness), reading a real store through its Host.
+package enginetest
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/jingles/jingles"
-	"github.com/jgchn/jingles/engine/adaptertests/all"
-	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
-	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
-	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/host"
-	"github.com/jgchn/jingles/engine/internal/proxy"
-	"github.com/jgchn/jingles/engine/internal/store"
+	"github.com/jgchn/jingles/engine/harness"
 )
 
-// The digest's grant on jingles needs no target off its (schedule) subject's
-// connection.
+// The digest's grant on jingles needs no target off its subject's connection.
 const cfgYAML = `
 owner: jgchn
 connections:
   jingles: { adapter: jingles }
-  schedule: { adapter: schedule }
-  github:
-    adapter: github
-    scope: [o/r]
-    actions:
-      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
 agents:
   daily-digest:
     jingles: { read: [jingles.runs.read] }
-  pr-reviewer:
-    github: { read: [pr.read] }
 `
 
 var t0 = time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
 
 func TestRunsThroughProxy(t *testing.T) {
 	ctx := context.Background()
-	raw, err := config.Parse([]byte(cfgYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	clock := core.NewFakeClock(t0)
-	var ads *localtest.Adapters
-	hosts := host.New(host.Deps{Store: st, Reads: func(conn string) []string {
-		return host.RegistryReads(ads.Registry, func() *config.Config { return raw })(conn)
-	}})
-	ads = localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
-		Infos: all.Infos,
-		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
-	}, nil)
-	if err := ads.Config().CheckAgent("daily-digest", "", "schedule", "slot"); err != nil {
+	h := harness.New(t, harness.Options{Infos: []adapter.Info{jingles.Info}, ConfigYAML: cfgYAML, Now: t0})
+	if err := h.Config().CheckAgent("daily-digest", "", "", ""); err != nil {
 		t.Errorf("CheckAgent: %v", err)
 	}
-	px := proxy.New(proxy.Deps{
-		Store: st, Config: ads.Config, Clock: clock,
-		API: func(ctx context.Context, conn string) (adapter.API, error) {
-			h, err := ads.Conns.Handle(ctx, conn)
-			if err != nil {
-				return nil, err
-			}
-			api, _ := adapter.As[adapter.API](h)
-			return api, nil
-		},
-	})
+	st := h.Store()
 
-	pr := core.SubjectKey{Origin: "github", Kind: ghcore.KindPR, ID: "o/r#7"}
+	// Runs on a subject of a connection this test has none of: the adapter
+	// reads them from the store all the same.
+	change := core.SubjectKey{Origin: "elsewhere", Kind: "change", ID: "o/r#7"}
 	for i, at := range []time.Time{t0.Add(-48 * time.Hour), t0.Add(-2 * time.Hour), t0.Add(-time.Hour)} {
-		r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code", Status: core.RunSucceeded,
+		r := &core.Run{Agent: "pr-reviewer", Subject: change, Trigger: "new_code", Status: core.RunSucceeded,
 			EndState: "READY", AgentsConfigMap: "jingles-agents-secretish", TokenHash: fmt.Sprintf("hash%d", i),
 			CostUSD: 0.5, CreatedAt: at, StartedAt: at, EndedAt: at.Add(90 * time.Second)}
 		if err := st.CreateRun(ctx, r); err != nil {
 			t.Fatal(err)
 		}
-		e := &core.AuditEntry{RunID: r.ID, At: at, Agent: r.Agent, Subject: pr, Action: "pr.review",
+		e := &core.AuditEntry{RunID: r.ID, At: at, Agent: r.Agent, Subject: change, Action: "change.review",
 			Body: "the review body", Outcome: core.AuditOK}
 		if err := st.AppendAudit(ctx, e); err != nil {
 			t.Fatal(err)
 		}
 	}
 	token := func(agent string) string {
-		tok := "tok-" + agent
-		r := &core.Run{Agent: agent, Subject: core.SubjectKey{Origin: "schedule", Kind: "slot", ID: agent + "@2026-12-05T08:00"},
-			Status: core.RunRunning, TokenHash: proxy.HashToken(tok), CreatedAt: t0.Add(-48 * time.Hour)}
-		if err := st.CreateRun(ctx, r); err != nil {
-			t.Fatal(err)
-		}
-		return tok
+		return h.NewRun(&core.Run{Agent: agent, Subject: core.SubjectKey{Origin: "clock", Kind: "slot", ID: agent + "@2026-12-05T08:00"},
+			CreatedAt: t0.Add(-48 * time.Hour)})
 	}
 	digest, reviewer := token("daily-digest"), token("pr-reviewer")
 	get := func(tok, path string) (int, string) {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set(core.RunTokenHeader, "Bearer "+tok)
-		w := httptest.NewRecorder()
-		px.ServeHTTP(w, req)
+		w := h.Do(tok, "GET", path, nil)
 		return w.Code, w.Body.String()
 	}
 

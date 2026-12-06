@@ -1,32 +1,22 @@
-// Package slacktest runs the Slack adapter behind the controller's api-proxy and
-// store, posting to a fake webhook.
-package slacktest
+// Package enginetest runs the Slack adapter behind the controller's api-proxy and
+// store (engine/harness), posting to a fake webhook.
+package enginetest
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/adapters/github/ghcore"
-	"github.com/jgchn/jingles/adapters/github/wire"
 	"github.com/jgchn/jingles/adapters/slack/slack"
-	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
-	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
-	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/host"
-	"github.com/jgchn/jingles/engine/internal/proxy"
-	"github.com/jgchn/jingles/engine/internal/store"
+	"github.com/jgchn/jingles/engine/harness"
 )
 
 const testConfig = `
@@ -34,31 +24,35 @@ owner: jgchn
 llm: { base_url: http://llm }
 images: { agent: a, sandbox: s }
 connections:
-  github:
-    adapter: github
-    scope: [o/r]
-    actions:
-      pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
   slack-digest:
     adapter: slack
     secrets: { digest: jingles-slack-digest, team: jingles-slack-team }
     actions:
       slack.post: { webhook: digest }
+  slack-other:
+    adapter: slack
+    secrets: { team: jingles-slack-team }
+    actions:
+      slack.post: { webhook: team }
 agents:
   daily-digest:
     slack-digest: { act: [slack.post: { max: 1 }] }
   chatty:
     slack-digest: { act: [slack.post] }
-  pr-reviewer:
-    github: { read: [pr.read] }
+  outsider:
+    slack-other: { act: [slack.post] }
 `
 
 // secretPath is the webhook URL's secret part, which must never leave the adapter.
 const secretPath = "services/T0/B0/s3cretpath"
 
+// subject is a run's subject: it is on no connection here, as a slack.post
+// grant needs none.
+var subject = core.SubjectKey{Origin: "elsewhere", Kind: "thing", ID: "1"}
+
 // toHooks sends every webhook post to the test's server, whatever its URL
 // says, so a real hooks.slack.com webhook URL reaches it.
-type toHooks struct{ h *harness }
+type toHooks struct{ h *slackHarness }
 
 func (t toHooks) RoundTrip(r *http.Request) (*http.Response, error) {
 	u, _ := url.Parse(t.h.hooks.URL)
@@ -67,10 +61,8 @@ func (t toHooks) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-type harness struct {
-	t     *testing.T
-	st    *store.Store
-	p     *proxy.Proxy
+type slackHarness struct {
+	*harness.Harness
 	hooks *httptest.Server
 	mu    sync.Mutex
 	got   []string // each webhook request: path and body
@@ -79,9 +71,9 @@ type harness struct {
 	body   string
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *slackHarness {
 	t.Helper()
-	h := &harness{t: t}
+	h := &slackHarness{}
 	h.hooks = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		h.mu.Lock()
@@ -95,78 +87,38 @@ func newHarness(t *testing.T) *harness {
 		io.WriteString(w, body)
 	}))
 	t.Cleanup(h.hooks.Close)
-	raw, err := config.Parse([]byte(testConfig))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	h.st = st
-	hosts := host.New(host.Deps{Store: st, Config: func() *config.Config { return raw }})
-	// The connection runs as its pod would, posting to the test's webhooks.
-	ads := localtest.New(t, func() *config.Config { return raw }, &loopback.Adapters{
-		Infos: []adapter.Info{slack.Info, wire.Info},
-		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
-		Open: func(_ context.Context, adp string, c adapter.Connection) (any, error) {
-			if adp != slack.Name {
-				return nil, fmt.Errorf("no fake of adapter %s", adp)
-			}
+	// Each connection runs as its pod would, posting to the test's webhooks.
+	h.Harness = harness.New(t, harness.Options{
+		Infos: []adapter.Info{slack.Info}, ConfigYAML: testConfig,
+		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
 			c.Secrets = map[string][]byte{
 				"digest": []byte(slack.WebhookPrefix + secretPath),
 				"team":   []byte(slack.WebhookPrefix + "services/T0/B1/other"),
 			}
 			return slack.Open(c, &http.Client{Transport: toHooks{h}})
 		},
-	}, nil)
-	if err := ads.Config().CheckAgent("daily-digest", "", "", ""); err != nil {
+	})
+	if err := h.Config().CheckAgent("daily-digest", "", "", ""); err != nil {
 		t.Fatalf("a slack.post grant off the subject's connection: %v", err)
 	}
-	h.p = proxy.New(proxy.Deps{
-		Store: st, Config: ads.Config, Clock: core.SystemClock{},
-		API: func(ctx context.Context, name string) (adapter.API, error) {
-			if name != "slack-digest" {
-				return nil, fmt.Errorf("no connection %s", name)
-			}
-			hd, err := ads.Conns.Handle(ctx, name)
-			if err != nil {
-				return nil, err
-			}
-			api, _ := adapter.As[adapter.API](hd)
-			return api, nil
-		},
-	})
 	return h
 }
 
-func (h *harness) newRun(agent string) (string, *core.Run) {
-	h.t.Helper()
-	token := fmt.Sprintf("token-%s-%d", agent, time.Now().UnixNano())
-	r := &core.Run{
-		Agent: agent, Subject: core.SubjectKey{Origin: "github", Kind: ghcore.KindPR, ID: "o/r#1"},
-		Version: "v1", Status: core.RunRunning, TokenHash: core.HashToken(token), CreatedAt: time.Now(),
-	}
-	if err := h.st.CreateRun(context.Background(), r); err != nil {
-		h.t.Fatal(err)
-	}
-	return token, r
+func (h *slackHarness) newRun(agent string) (string, *core.Run) {
+	r := &core.Run{Agent: agent, Subject: subject, Version: "v1"}
+	return h.NewRun(r), r
 }
 
-func (h *harness) post(token, body string) (int, string) {
-	req := httptest.NewRequest("POST", "/slack-digest/post", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-	h.p.ServeHTTP(w, req)
+func (h *slackHarness) post(token, body string) (int, string) {
+	w := h.Do(token, "POST", "/slack-digest/post", strings.NewReader(body))
 	return w.Code, w.Body.String()
 }
 
-func (h *harness) audit(run *core.Run) []*core.AuditEntry {
-	h.t.Helper()
-	es, err := h.st.RunAudit(context.Background(), run.ID)
+func (h *slackHarness) audit(run *core.Run) []*core.AuditEntry {
+	h.T.Helper()
+	es, err := h.Store().RunAudit(context.Background(), run.ID)
 	if err != nil {
-		h.t.Fatal(err)
+		h.T.Fatal(err)
 	}
 	return es
 }
@@ -196,8 +148,8 @@ func TestPostIsDeliveredCountedAndRefused(t *testing.T) {
 		t.Errorf("post to team: %d %s", code, resp)
 	}
 	// An agent without a grant on the connection is refused by the core.
-	reviewer, _ := h.newRun("pr-reviewer")
-	if code, resp := h.post(reviewer, `{"text": "hi"}`); code != 403 || !strings.Contains(resp, "no grant on slack-digest") {
+	outsider, _ := h.newRun("outsider")
+	if code, resp := h.post(outsider, `{"text": "hi"}`); code != 403 || !strings.Contains(resp, "no grant on slack-digest") {
 		t.Errorf("ungranted post: %d %s", code, resp)
 	}
 	if len(h.got) != 1 {

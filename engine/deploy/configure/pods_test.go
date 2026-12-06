@@ -303,6 +303,9 @@ func fakeRepo(t *testing.T, imports string, extra map[string]string) string {
 		"adapters/x/gen.go":       "//go:build ignore\n\npackage main\n\nimport _ \"github.com/jgchn/jingles/engine/nothere\"\n",
 		"engine/go.mod":           "module github.com/jgchn/jingles/engine\n",
 		"engine/e/e.go":           "package e\n",
+		// The adapter's engine tests, a module of their own, are no part of its source.
+		"adapters/x/enginetest/go.mod":    "module github.com/jgchn/jingles/adapters/x/enginetest\n\ngo 1.27\n",
+		"adapters/x/enginetest/x_test.go": "package enginetest\n\nimport _ \"github.com/jgchn/jingles/engine/harness\"\n",
 	}
 	maps.Copy(files, extra)
 	for f, c := range files {

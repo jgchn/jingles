@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Check the module boundaries Go itself cannot: each adapter in adapters/ imports only
 # adapterkit, its own packages, the standard library, and third-party modules (never the
-# engine, another adapter, or a test module), tests included; and the engine's binaries,
-# the controller's among them, link no adapter, so an adapter change never rebuilds the
-# engine image.
+# engine, another adapter, or a test module), tests included; each adapter's engine tests
+# (adapters/<name>/enginetest, a module of their own) import no other adapter; and the
+# engine's binaries, the controller's among them, link no adapter, so an adapter change
+# never rebuilds the engine image.
 # Usage: scripts/go-deps-check.sh, from anywhere. Needs only the module cache.
 set -euo pipefail
 
@@ -18,6 +19,18 @@ for dir in "$repo"/adapters/*/; do
     | grep -v -e '^github.com/jgchn/jingles/adapterkit/' -e "^$mod\(/.*\)\{0,1\}\(\.test\)\{0,1\}\$" || true)
   if [ -n "$bad" ]; then
     echo "$mod imports what an adapter may not:"; echo "$bad"; status=1
+  fi
+done
+
+for dir in "$repo"/adapters/*/enginetest/; do
+  [ -f "$dir/go.mod" ] || continue
+  own=$(cd "$dir/.." && go list -m)
+  mod=$(cd "$dir" && go list -m)
+  bad=$(cd "$dir" && { go list -deps -test -f '{{.ImportPath}}' ./... | cut -d' ' -f1; go list -m -f '{{.Path}}' all; } | sort -u \
+    | grep '^github.com/jgchn/jingles/adapters/' \
+    | grep -v "^$own\(/.*\)\{0,1\}\(\.test\)\{0,1\}\$" || true)
+  if [ -n "$bad" ]; then
+    echo "$mod imports another adapter:"; echo "$bad"; status=1
   fi
 done
 

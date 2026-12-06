@@ -30,11 +30,13 @@ fmt: venv
 	$(VENV)/bin/ruff format .
 
 # Every Go module: adapterkit/, what the engine and adapters share; each adapter in
-# adapters/; the engine in engine/, with its tests that run adapters (engine/adaptertests)
+# adapters/, with its tests behind the engine (adapters/<name>/enginetest, on
+# engine/harness); the engine in engine/, with its tests that run adapters (engine/adaptertests)
 # and the renderer, which checks config.yaml with every adapter (engine/deploy/configure);
 # and the adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
 # (GOWORK=off), as its image builds it; the root go.work is for editors.
 GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
+	adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
 	engine engine/adaptertests engine/deploy/configure runtime
 
 # go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an
@@ -50,7 +52,8 @@ go-deps-check:
 
 # One adapter's module, as CI checks it on a change under adapters/<name>: gofmt, vet,
 # and its tests, which are its unit tests and its conformance suite (adapterkit/conformance)
-# against its mock connection; then the module boundaries. make adapter-test ADAPTER=github
+# against its mock connection, then its engine tests (adapters/<name>/enginetest) if it
+# has them; then the module boundaries. make adapter-test ADAPTER=github
 ADAPTERS := $(notdir $(patsubst %/,%,$(wildcard adapters/*/)))
 
 adapter-test:
@@ -58,6 +61,8 @@ adapter-test:
 		echo "usage: make adapter-test ADAPTER=<name>, one of: $(ADAPTERS)"; exit 2; fi
 	@out="$$(gofmt -l adapters/$(ADAPTER))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	cd adapters/$(ADAPTER) && GOWORK=off go vet ./... && GOWORK=off go test ./...
+	@if [ -f adapters/$(ADAPTER)/enginetest/go.mod ]; then \
+		cd adapters/$(ADAPTER)/enginetest && GOWORK=off go vet ./... && GOWORK=off go test ./...; fi
 	scripts/go-deps-check.sh
 
 go-fmt-check:

@@ -84,6 +84,7 @@ jobs:
           cache-dependency-path: |
             adapterkit/go.sum
             adapters/*/go.sum
+            adapters/*/enginetest/go.sum
             engine/go.sum
             engine/adaptertests/go.sum
             engine/deploy/configure/go.sum
@@ -92,7 +93,8 @@ jobs:
       - run: make go-test
 
   # One adapter's module: gofmt, vet, its unit tests and conformance suite against its
-  # mock connection, and the module boundaries (make adapter-test).
+  # mock connection, its engine tests if it has them, and the module boundaries
+  # (make adapter-test).
   adapter:
     needs: changes
     if: needs.changes.outputs.adapters != '[]'
@@ -111,4 +113,6 @@ jobs:
           cache-dependency-path: |
             adapterkit/go.sum
             adapters/${{ matrix.adapter }}/go.*
+            adapters/${{ matrix.adapter }}/enginetest/go.*
+            engine/go.sum
       - run: make adapter-test ADAPTER=${{ matrix.adapter }}
