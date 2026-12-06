@@ -3,6 +3,7 @@ go 1.27
 use (
 	./adapterkit
 	./adapters/github
+	./adapters/github/enginetest
 	./adapters/jingles
 	./adapters/jingles/enginetest
 	./adapters/schedule

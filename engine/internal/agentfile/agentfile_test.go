@@ -13,7 +13,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
-// reviewer is the example reviewer (engine/adaptertests/loadtest checks its
+// reviewer is the example reviewer (adapters/github/enginetest/loadtest checks its
 // testdata/doc-pr-reviewer.md) on the fake adapter.
 const reviewer = `---
 kind: agent

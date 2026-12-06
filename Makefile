@@ -36,7 +36,7 @@ fmt: venv
 # and the adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
 # (GOWORK=off), as its image builds it; the root go.work is for editors.
 GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
-	adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
+	adapters/github/enginetest adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
 	engine engine/adaptertests engine/deploy/configure runtime
 
 # go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an

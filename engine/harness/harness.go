@@ -71,6 +71,11 @@ type Options struct {
 	// data; nil is what each adapter reported (Info.HostReads), as the
 	// controller grants them.
 	Reads func(conn string) []string
+	// Unchecked has api-proxy and the Hosts read config.yaml as it parsed, not
+	// as its adapters checked it: for what api-proxy refuses on its own though
+	// config.yaml would refuse it at load (such a grant drops its agent once
+	// checked).
+	Unchecked bool
 }
 
 // Harness is the engine's pieces around a test's adapters. Its fakes are
@@ -94,6 +99,7 @@ type Harness struct {
 	deps    engine.Deps
 	e       *engine.Engine
 	px      *proxy.Proxy
+	pdeps   proxy.Deps
 	tokens  int
 }
 
@@ -120,12 +126,17 @@ func New(t testing.TB, o Options) *Harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
+	// What api-proxy and the Hosts read.
+	cfg := h.Config
+	if o.Unchecked {
+		cfg = h.Raw
+	}
 	reads := o.Reads
 	if reads == nil {
 		reads = func(conn string) []string { return host.RegistryReads(h.ads.Registry, h.Config)(conn) }
 	}
 	hd := host.Deps{
-		Store: st, Config: h.Config, Verifier: o.Verifier, DataDir: h.dataDir, Reads: reads,
+		Store: st, Config: cfg, Verifier: o.Verifier, DataDir: h.dataDir, Reads: reads,
 		AgentSets: func(name string) (*agentfile.Set, error) {
 			if set, ok := h.Agents.Lookup(name); ok {
 				return set, nil
@@ -161,8 +172,8 @@ func New(t testing.TB, o Options) *Harness {
 	}
 	h.Agents = &AgentSets{Name: name, Sets: map[string]*agentfile.Set{name: set}}
 
-	h.px = proxy.New(proxy.Deps{
-		Store: st, Config: h.Config, Clock: h.Clock, Log: discard,
+	h.pdeps = proxy.Deps{
+		Store: st, Config: cfg, Clock: h.Clock, Log: discard,
 		AgentSets: hd.AgentSets,
 		API: func(ctx context.Context, conn string) (adapter.API, error) {
 			hd, err := h.ads.Conns.Handle(ctx, conn)
@@ -175,7 +186,8 @@ func New(t testing.TB, o Options) *Harness {
 			}
 			return api, nil
 		},
-	})
+	}
+	h.px = proxy.New(h.pdeps)
 	h.deps = engine.Deps{
 		Store: st, Launcher: h.Launcher, Agents: h.Agents,
 		Sources: h.ads.Conns, Registry: h.ads.Registry, Config: h.Config,
@@ -302,6 +314,20 @@ func (h *Harness) Finish(id int64, res core.RunResult) *core.Run {
 
 // Proxy is api-proxy, as a run pod reaches it.
 func (h *Harness) Proxy() http.Handler { return h.px }
+
+// RestartProxy is a new api-proxy process on the same store and fakes: it
+// keeps nothing in memory.
+func (h *Harness) RestartProxy() { h.px = proxy.New(h.pdeps) }
+
+// ReconcileProxy is api-proxy's startup pass: it settles the audit entries a
+// previous process left pending.
+func (h *Harness) ReconcileProxy() error { return h.px.Reconcile(h.Ctx) }
+
+// The audit actions api-proxy records for a script agent's state calls.
+const (
+	ActionStateRead  = proxy.ActionStateRead
+	ActionStateWrite = proxy.ActionStateWrite
+)
 
 // NewRun stores r as a running run and returns its token. Empty fields get
 // defaults: status running, the current agent set, now.

@@ -58,7 +58,7 @@ make test          # go-test and test-agents
 make adapter-test ADAPTER=github   # one adapter: its unit tests and the conformance suite against its mock connection
 ```
 
-The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/adaptertests/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `engine/adaptertests/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
+The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/adaptertests/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `adapters/github/enginetest/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
 
 The controller only runs in-cluster; `make engine-deploy-config` renders the manifests to deploy it, and `make engine-image-check` builds the image and checks it as the cluster runs pods, as described in [engine/deploy/README.md](engine/deploy/README.md).
 

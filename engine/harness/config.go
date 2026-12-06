@@ -58,17 +58,28 @@ func Adapters(t testing.TB, infos ...adapter.Info) *Registry {
 	return reg
 }
 
-// LoadAgents loads agent files as the controller does.
+// LoadAgents loads agent files as the controller does; a nil reg checks no
+// adapter's part, as a run pod loads them.
 func LoadAgents(files map[string]string, reg *Registry) (*AgentSet, error) {
-	return agentfile.Load(files, reg)
+	return agentfile.Load(files, adapters(reg))
 }
 
-// LoadAgentDir loads the agent files in dir as the controller does.
-func LoadAgentDir(dir string, reg *Registry) (*AgentSet, error) { return agentfile.LoadDir(dir, reg) }
+// LoadAgentDir loads the agent files in dir as LoadAgents does.
+func LoadAgentDir(dir string, reg *Registry) (*AgentSet, error) {
+	return agentfile.LoadDir(dir, adapters(reg))
+}
 
-// ParseAgent parses one agent file.
+// ParseAgent parses one agent file as LoadAgents does.
 func ParseAgent(file, text string, reg *Registry) (*Agent, error) {
-	return agentfile.Parse(file, text, reg)
+	return agentfile.Parse(file, text, adapters(reg))
+}
+
+// adapters is reg, or no adapters when it is nil.
+func adapters(reg *Registry) agentfile.Adapters {
+	if reg == nil {
+		return nil
+	}
+	return reg
 }
 
 // RenderGrant is agent's grant on conn as its prompt sees it.
