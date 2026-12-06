@@ -1,6 +1,10 @@
 package config
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/adaptertest"
 	"github.com/jgchn/jingles/engine/internal/adapter/builtintest"
@@ -17,5 +21,11 @@ var slackStandIn = adapter.Info{
 	Capabilities: []adapter.Capability{adapter.CapAPI},
 	Actions: func(adapter.Definitions) (adapter.Vocabulary, error) {
 		return adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{"slack.post": {Target: "webhook"}}}, nil
+	},
+	AlertTo: func(to string, d adapter.Definitions) error {
+		if !slices.Contains(d.Secrets, to) {
+			return fmt.Errorf("want one of the webhooks (%s), got %q", strings.Join(d.Secrets, ", "), to)
+		}
+		return nil
 	},
 }

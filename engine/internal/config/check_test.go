@@ -24,8 +24,8 @@ func checked(t *testing.T, c *Config) *Config {
 	return c.Checked(context.Background(), conns)
 }
 
-// checkErr joins what Checked found wrong: each connection off and each agent
-// dropped.
+// checkErr joins what Checked found wrong: each connection off, each agent
+// dropped, and the alerts.
 func (c *Config) checkErr() error {
 	var errs []error
 	for _, conn := range c.Origins() {
@@ -36,7 +36,7 @@ func (c *Config) checkErr() error {
 	for _, agent := range sortedKeys(c.checks.dropped) {
 		errs = append(errs, c.checks.dropped[agent])
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, c.AlertsErr())...)
 }
 
 // parseChecked is Parse, then Checked: its error is either's, so a test sees

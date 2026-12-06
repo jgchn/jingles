@@ -18,8 +18,6 @@ import (
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
-const maxMessage = 3500 // characters, well under Slack's limits
-
 // Sink delivers alerts to the configured connection. It implements
 // core.AlertSink.
 type Sink struct {
@@ -44,16 +42,13 @@ func (s *Sink) Send(ctx context.Context, a core.Alert) error {
 	if err != nil {
 		return err
 	}
-	return n.Notify(ctx, cfg.Alerts.To(), text)
+	return n.Notify(ctx, cfg.Alerts.To, text)
 }
 
-// Format is the alert as one message: its text, cut to fit, then where to look,
-// which a long detail never cuts off.
+// Format is the alert as one message: its text, then where to look. The
+// connection's Notifier cuts it to fit, keeping where to look.
 func Format(a core.Alert) string {
 	text := a.Text
-	if len(text) > maxMessage {
-		text = strings.ToValidUTF8(text[:maxMessage], "") + "..."
-	}
 	if a.URL != "" && !strings.Contains(text, a.URL) {
 		text += " " + a.URL
 	}

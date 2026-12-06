@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -31,6 +32,7 @@ type checks struct {
 	off      map[string]error              // connections that may not be used, and why
 	dropped  map[string]error              // agents whose grants failed, and why
 	builtins map[string]adapter.Vocabulary // the built-ins' vocabularies
+	alerts   error                         // alerts: on its connection, as AlertsErr
 }
 
 // errNotChecked is a config no adapter has checked yet.
@@ -87,27 +89,44 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 	path := "connections." + name
 	raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
 	raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	// The alerts connection's adapter checks alerts.to with the last check it
+	// gets; its problems are the alerts' (Alerts), not the connection's.
+	var alertTo string
+	if name == c.Alerts.Connection {
+		if !info.ChecksAlertTo {
+			c.checks.alerts = fmt.Errorf("alerts.connection: a %s connection takes no alerts", cn.Adapter)
+		} else {
+			alertTo = c.Alerts.To
+		}
+	}
 	if info.ChecksSettings {
-		resp, err := ch.Check(ctx, name, rpc.CheckRequest{Settings: raw})
-		if err != nil {
+		req := rpc.CheckRequest{Settings: raw}
+		if !info.ChecksActions {
+			req.AlertTo, alertTo = alertTo, ""
+		}
+		resp, err := ch.Check(ctx, name, req)
+		if err := c.splitAlerts(err); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		delete(resp.Settings, "repos") // stays in Repos, which grants check against
 		cn.Settings = resp.Settings
 	}
 	c.connValues[name] = c.valuesOn(cn)
+	defs := adapter.Definitions{
+		Actions: cn.Actions, Scopes: cn.Scopes, Secrets: sortedKeys(cn.Secrets),
+		Values: c.connValues[name], Images: sortedKeys(c.Images),
+	}
 	switch {
 	case info.ChecksActions:
-		resp, err := ch.Check(ctx, name, rpc.CheckRequestOf(raw, adapter.Definitions{
-			Actions: cn.Actions, Scopes: cn.Scopes, Secrets: sortedKeys(cn.Secrets),
-			Values: c.connValues[name], Images: sortedKeys(c.Images),
-		}))
+		req := rpc.CheckRequestOf(raw, defs)
+		req.AlertTo = alertTo
+		resp, err := ch.Check(ctx, name, req)
 		if engadapter.Unavailable(err) {
 			return err
 		}
 		// Each problem's message leads with its path under the connection.
 		var e []error
-		for _, err := range unjoin(err) {
+		for _, err := range unjoin(c.splitAlerts(err)) {
 			e = append(e, fmt.Errorf("%s.%w", path, err))
 		}
 		if len(e) > 0 {
@@ -118,8 +137,45 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		}
 	case len(cn.Actions) > 0 || len(cn.Scopes) > 0:
 		return fmt.Errorf("%s: a %s connection has no actions or scopes", path, cn.Adapter)
+	case alertTo != "":
+		req := rpc.CheckRequestOf(nil, defs)
+		req.AlertTo = alertTo
+		_, err := ch.Check(ctx, name, req)
+		if err := c.splitAlerts(err); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	return nil
+}
+
+// splitAlerts keeps the problems a check found with alerts.to (led by it) as
+// the alerts' and returns the rest.
+func (c *Config) splitAlerts(err error) error {
+	var rest, alerts []error
+	for _, p := range unjoin(err) {
+		if strings.HasPrefix(p.Error(), "alerts.to: ") {
+			alerts = append(alerts, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	if len(alerts) > 0 {
+		c.checks.alerts = errors.Join(alerts...)
+	}
+	if len(rest) == 1 {
+		return rest[0] // as it came, so Unavailable still finds what it wraps
+	}
+	return errors.Join(rest...)
+}
+
+// AlertsErr is why alerts: does not check out on its connection's adapter (the
+// adapter takes no alerts, or refuses alerts.to); nil when it does, or before
+// the config is checked.
+func (c *Config) AlertsErr() error {
+	if c.checks == nil {
+		return nil
+	}
+	return c.checks.alerts
 }
 
 // checkBuiltin checks a built-in, which has no settings and no definitions:
@@ -228,6 +284,9 @@ func (l *Live) check(ctx context.Context) {
 	}
 	for agent, err := range c.checks.dropped {
 		problems["agent "+agent] = fmt.Sprintf("agent %s is off: %v", agent, err)
+	}
+	if err := c.AlertsErr(); err != nil {
+		problems["alerts"] = err.Error()
 	}
 	for _, k := range slices.Sorted(maps.Keys(problems)) {
 		if l.reported[k] != problems[k] && l.Alert != nil {

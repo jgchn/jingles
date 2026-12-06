@@ -263,13 +263,13 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		sets = append(sets,
 			setting{"connections." + alertsSlackConn, map[string]any{
 				"adapter": "slack", "secrets": map[string]string{alertsWebhook: alertsSlackSecret}}},
-			setting{"alerts.connection", alertsSlackConn}, setting{"alerts.webhook", alertsWebhook})
+			setting{"alerts.connection", alertsSlackConn}, setting{"alerts.to", alertsWebhook})
 	case "github":
 		repo, _, _ := strings.Cut(v.get("ALERT_ISSUE"), "#")
 		sets = append(sets,
 			setting{"connections." + alertsGitHubConn, map[string]any{
 				"adapter": "github", "secrets": map[string]string{"write": alertsGitHubSecret}, "repos": []string{repo}}},
-			setting{"alerts.connection", alertsGitHubConn}, setting{"alerts.issue", v.get("ALERT_ISSUE")})
+			setting{"alerts.connection", alertsGitHubConn}, setting{"alerts.to", v.get("ALERT_ISSUE")})
 	}
 	for _, s := range sets {
 		if err := a.set(s.path, s.value); err != nil {

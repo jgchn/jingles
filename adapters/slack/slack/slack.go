@@ -284,14 +284,18 @@ func (c *Conn) Handle(ctx context.Context, call adapter.Call, grant adapter.Gran
 // landed, so an unknown post stays unknown.
 func (c *Conn) Settle(context.Context, []*core.AuditEntry) error { return nil }
 
-// Notify posts text to webhook `to` as {"message": text}, the variable the
-// alerts workflow takes, retrying on 429 and 5xx.
+// MaxMessage is the longest alert Notify posts, in bytes: well under Slack's
+// limits.
+const MaxMessage = 3500
+
+// Notify posts text, cut to MaxMessage, to webhook `to` as {"message": text},
+// the variable the alerts workflow takes, retrying on 429 and 5xx.
 func (c *Conn) Notify(ctx context.Context, to, text string) error {
 	hook := c.webhooks[to]
 	if hook == "" {
 		return fmt.Errorf("connection %s has no webhook %s", c.name, to)
 	}
-	body, _ := json.Marshal(map[string]string{"message": text})
+	body, _ := json.Marshal(map[string]string{"message": adapter.FitMessage(text, MaxMessage)})
 	wait := backoff
 	var problem string
 	for attempt := 1; attempt <= tries; attempt++ {

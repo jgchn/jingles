@@ -16,10 +16,7 @@ import (
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
 
-var (
-	agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	issueRefRE  = regexp.MustCompile(`^[\w.-]+/[\w.-]+#[1-9]\d*$`)
-)
+var agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // errs collects validation errors with their paths, so one load reports all of
 // them.
@@ -235,28 +232,27 @@ func orNone(conn string) string {
 	return conn
 }
 
+// validateAlerts moves the deprecated webhook: or issue: to to:. What to: may
+// be is the connection's adapter's to check (Checked).
 func (c *Config) validateAlerts(e *errs) {
-	a := c.Alerts
-	cn := c.Connections[a.Connection]
-	// The destination's form is the adapter's; these are the two with a Notifier.
+	a := &c.Alerts
+	switch old := a.Webhook + a.Issue; {
+	case a.Webhook != "" && a.Issue != "":
+		e.add("alerts", "webhook and issue are both deprecated spellings of to: write to: alone")
+	case old != "" && a.To != "":
+		e.add("alerts", "to and the deprecated webhook or issue: write to: alone")
+	case old != "":
+		a.To, a.Webhook, a.Issue = old, "", ""
+	}
 	switch {
 	case a.Connection == "":
-		if a.To() != "" {
-			e.add("alerts.connection", "required with webhook or issue")
+		if a.To != "" {
+			e.add("alerts.connection", "required with to")
 		}
-	case cn == nil:
+	case c.Connections[a.Connection] == nil:
 		e.add("alerts.connection", "no connection %s in connections:", a.Connection)
-	case cn.Adapter == "slack":
-		if a.Issue != "" || cn.Secrets[a.Webhook] == "" {
-			e.add("alerts.webhook", "want one of connection %s's webhooks (%s), got %q",
-				a.Connection, strings.Join(sortedKeys(cn.Secrets), ", "), a.Webhook)
-		}
-	case cn.Adapter == "github":
-		if a.Webhook != "" || !issueRefRE.MatchString(a.Issue) {
-			e.add("alerts.issue", "want owner/repo#number on connection %s, got %q", a.Connection, a.Issue)
-		}
-	default:
-		e.add("alerts.connection", "a %s connection cannot take alerts", cn.Adapter)
+	case a.To == "":
+		e.add("alerts.to", "required with connection")
 	}
 	if a.QuietHours != "" {
 		r, err := parseTimeRange(a.QuietHours)

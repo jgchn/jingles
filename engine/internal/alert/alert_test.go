@@ -69,8 +69,8 @@ func TestFormatKeepsTheURL(t *testing.T) {
 	if got := Format(core.Alert{Text: "See " + url, URL: url}); got != "See "+url {
 		t.Errorf("a URL in the text is not repeated: %q", got)
 	}
-	long := Format(core.Alert{Text: strings.Repeat("x", 2*maxMessage), URL: url})
-	if !strings.HasSuffix(long, "... "+url) || len(long) > maxMessage+len(url)+4 {
+	long := adapter.FitMessage(Format(core.Alert{Text: strings.Repeat("x", 7000), URL: url}), 3500)
+	if !strings.HasSuffix(long, "... "+url) || len(long) > 3500 {
 		t.Errorf("a long detail cut the URL off: ...%q", long[len(long)-60:])
 	}
 }

@@ -98,7 +98,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("config.yaml: %v", err)
 	}
 	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
-		cfg.Settings("github")["posting"].(map[string]any)["default"] != "auto" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.Webhook != alertsWebhook ||
+		cfg.Settings("github")["posting"].(map[string]any)["default"] != "auto" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.To != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
@@ -139,7 +139,7 @@ func TestRenderGitHubAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cn := cfg.Connections[alertsGitHubConn]
-	if cfg.Alerts.Connection != alertsGitHubConn || cfg.Alerts.Issue != "jgchn/jingles#7" || cn == nil ||
+	if cfg.Alerts.Connection != alertsGitHubConn || cfg.Alerts.To != "jgchn/jingles#7" || cn == nil ||
 		cn.Secrets["write"] != alertsGitHubSecret || len(cn.Secrets) != 1 || cfg.Connections[alertsSlackConn] != nil {
 		t.Errorf("alerts = %+v, connection %+v", cfg.Alerts, cn)
 	}

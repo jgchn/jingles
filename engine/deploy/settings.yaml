@@ -11,7 +11,7 @@
 # llm.litellm_aliases (LITELLM_MODEL_ALIAS), agent_settings.ci_approver.mode
 # (CI_APPROVER_MODE), agent_settings.issues.backfill (ISSUES_BACKFILL), images (IMAGE),
 # and from ALERT_SINK the alerts connection (slack-alerts or github-alerts) with
-# alerts.connection and alerts.webhook or alerts.issue (ALERT_ISSUE).
+# alerts.connection and alerts.to (a webhook role, or ALERT_ISSUE).
 
 # A connection is one use of an adapter: its Secrets, repos, settings, and (from the
 # grants files) actions and scopes. Its name is its subjects' origin, and is the
@@ -104,9 +104,9 @@ limits:
   calls_per_run: 20                # successful calls of one action per run, when its grant has no max
   stale_after: 48h                 # no human activity this long: the subject goes dormant
 
-# Alerts and pings go through a connection's adapter: a Slack connection's webhook
-# (alerts.webhook, one of its secret roles) or a GitHub connection's issue comment
-# (alerts.issue, owner/repo#number). configure sets the connection from jingles.env.
+# Alerts and pings go through a connection's adapter to alerts.to, which the
+# adapter checks: a Slack connection's webhook (one of its secret roles) or a
+# GitHub connection's issue (owner/repo#number). configure sets them from jingles.env.
 alerts:
   quiet_hours: "20:00-08:00"
 

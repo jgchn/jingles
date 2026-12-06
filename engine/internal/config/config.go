@@ -149,16 +149,16 @@ type Limits struct {
 type Alerts struct {
 	// Connection is the connection they go through; "" only logs them.
 	Connection string `yaml:"connection"`
-	// Webhook is a Slack connection's webhook: one of its secret roles.
-	Webhook string `yaml:"webhook"`
-	// Issue is a GitHub connection's issue, "owner/repo#number", commented on
-	// with that connection's write token.
+	// To is their destination on the connection, as its adapter's Notifier
+	// takes it and checks it (a Slack webhook's role, a GitHub issue
+	// owner/repo#N).
+	To string `yaml:"to"`
+	// Webhook and Issue are deprecated spellings of To, which a load moves
+	// there.
+	Webhook    string `yaml:"webhook"`
 	Issue      string `yaml:"issue"`
 	QuietHours string `yaml:"quiet_hours"` // "HH:MM-HH:MM" local time, may wrap; "" disables
 }
-
-// To is the alerts' destination on their connection, as its Notifier takes it.
-func (a Alerts) To() string { return a.Webhook + a.Issue }
 
 // Retention is how long the engine's daily retention pass keeps what grows
 // without bound; 0 keeps it forever. A closed subject's snapshot goes once it

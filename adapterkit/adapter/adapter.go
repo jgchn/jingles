@@ -14,6 +14,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -88,9 +89,27 @@ type EndActor interface {
 // of its own.
 type Notifier interface {
 	// Notify sends text to `to`, a destination on the connection as alerts:
-	// names it (a Slack connection's webhook, a GitHub issue owner/repo#N). Its
-	// errors never carry a credential.
+	// names it (a Slack connection's webhook, a GitHub issue owner/repo#N),
+	// cut to what the destination takes (FitMessage). Its errors never carry a
+	// credential.
 	Notify(ctx context.Context, to, text string) error
+}
+
+// FitMessage is text cut to at most limit bytes, marked with "...". A link
+// that ends text (where to look, as the engine's alerts end) stays whole when
+// it fits in half the limit, so a long detail never cuts it off.
+func FitMessage(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	var tail string
+	if i := strings.LastIndexByte(text, ' '); i >= 0 {
+		if w := text[i+1:]; (strings.HasPrefix(w, "https://") || strings.HasPrefix(w, "http://")) && len(w) <= limit/2 {
+			tail = " " + w
+		}
+	}
+	keep := max(limit-len(tail)-len("..."), 0)
+	return strings.ToValidUTF8(text[:keep], "") + "..." + tail
 }
 
 // Alert is an error a Source or another capability returns that the core

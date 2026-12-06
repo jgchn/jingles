@@ -34,7 +34,9 @@ func TestGitHubSettings(t *testing.T) {
 		{"a connection without repos", "    repos: [jgchn/jingles]\n", "", "connections.github-jgchn: repos: list at least one owner/name"},
 		{"a bad posting mode", "posting: { default: manual,", "posting: { default: sometimes,", `settings.posting.default: must be manual or auto, got "sometimes"`},
 		{"an unknown setting", "review: { approve: true,", "review: { aprove: true,", `unknown field "aprove"`},
-		{"alerts without an issue", "connections:\n", "alerts: { connection: github }\nconnections:\n", "alerts.issue"},
+		{"alerts without an issue", "connections:\n", "alerts: { connection: github }\nconnections:\n", "alerts.to: required"},
+		{"alerts to no issue", "connections:\n", "alerts: { connection: github, to: jingles }\nconnections:\n", "alerts.to: "},
+		{"alerts to an issue, deprecated", "connections:\n", "alerts: { connection: github, issue: jgchn/jingles }\nconnections:\n", "alerts.to: "},
 	} {
 		y := strings.Replace(twoConnections, tt.old, tt.new, 1)
 		if y == twoConnections {

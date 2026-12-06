@@ -56,5 +56,8 @@ func checkAdapters(ctx context.Context, cfg *config.Config) (_ *config.Config, _
 			errs = append(errs, err)
 		}
 	}
+	if err := checked.AlertsErr(); err != nil {
+		errs = append(errs, err)
+	}
 	return checked, reg, local.Close, errors.Join(errs...)
 }

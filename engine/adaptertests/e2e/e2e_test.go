@@ -129,7 +129,7 @@ connections:
     repos: [jgchn/jingles]
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
-alerts: { connection: github-alerts, issue: "jgchn/jingles#1", quiet_hours: "" }
+alerts: { connection: github-alerts, to: "jgchn/jingles#1", quiet_hours: "" }
 cluster: { data_dir: DATADIR }
 # Deploy ships auto; suggest lets the CI approver's ping show what it decided.
 agent_settings: { ci_approver: { mode: suggest } }

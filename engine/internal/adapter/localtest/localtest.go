@@ -130,5 +130,5 @@ func Parse(t testing.TB, b []byte, infos ...adapter.Info) (*config.Config, error
 	for _, agent := range slices.Sorted(maps.Keys(raw.Agents)) {
 		errs = append(errs, cfg.Dropped(agent))
 	}
-	return cfg, errors.Join(errs...)
+	return cfg, errors.Join(append(errs, cfg.AlertsErr())...)
 }

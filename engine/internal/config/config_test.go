@@ -97,6 +97,32 @@ func TestSlackGrantOffTheSubjectsConnection(t *testing.T) {
 	}
 }
 
+// alerts.webhook and alerts.issue are deprecated spellings of alerts.to.
+func TestAlertsAliases(t *testing.T) {
+	for _, extra := range []string{
+		"alerts: { connection: slack-digest, to: digest }\n",
+		"alerts: { connection: slack-digest, webhook: digest }\n",
+		"alerts: { connection: slack-digest, issue: digest }\n",
+	} {
+		cfg := mustParse(t, []byte(minimal+slackConn+extra))
+		if a := cfg.Alerts; a.To != "digest" || a.Webhook != "" || a.Issue != "" {
+			t.Errorf("%s: alerts = %+v", extra, a)
+		}
+		if err := cfg.Off("slack-digest"); err != nil {
+			t.Errorf("%s: %v", extra, err)
+		}
+	}
+	// A to the adapter refuses is the alerts' problem: the connection stays on.
+	raw, err := Parse([]byte(minimal + slackConn + "alerts: { connection: slack-digest, to: team }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := checked(t, raw)
+	if err := cfg.AlertsErr(); err == nil || !strings.Contains(err.Error(), "alerts.to:") || cfg.Off("slack-digest") != nil {
+		t.Errorf("alerts err %v, off %v", err, cfg.Off("slack-digest"))
+	}
+}
+
 func TestInvalidConfigs(t *testing.T) {
 	// Each case changes minimal: base replaces it, action and scope add one entry
 	// to its actions: or scopes:, and extra is appended.
@@ -115,7 +141,13 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},
 		{name: "bad quiet hours", extra: "alerts: { quiet_hours: late }\n", want: "alerts.quiet_hours"},
 		{name: "alerts on no connection", extra: "alerts: { connection: chime }\n", want: "alerts.connection: no connection chime"},
-		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.webhook"},
+		{name: "slack alerts to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, to: team }\n", want: `alerts.to: want one of the webhooks (digest), got "team"`},
+		{name: "alerts without to", base: minimal + slackConn, extra: "alerts: { connection: slack-digest }\n", want: "alerts.to: required"},
+		{name: "alerts to without a connection", extra: "alerts: { to: x }\n", want: "alerts.connection: required with to"},
+		{name: "alerts on a connection that takes none", extra: "alerts: { connection: fake, to: x }\n", want: "alerts.connection: a fake connection takes no alerts"},
+		{name: "alerts webhook and issue", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: digest, issue: a/b#1 }\n", want: "webhook and issue are both deprecated"},
+		{name: "alerts to and webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, to: digest, webhook: digest }\n", want: "to and the deprecated webhook or issue"},
+		{name: "deprecated webhook to no webhook", base: minimal + slackConn, extra: "alerts: { connection: slack-digest, webhook: team }\n", want: "alerts.to: want one of the webhooks"},
 		// An adapter checks its own actions and scopes; config leads each problem
 		// with its path.
 		{name: "an action the adapter refuses", action: "pr.x: { rest: [] }", want: `connections.fake.actions.pr.x: json: unknown field "rest"`},

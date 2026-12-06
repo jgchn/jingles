@@ -385,14 +385,18 @@ func (c *Conn) reviews() adapter.Upkeep {
 	return c.deps.Reviews(c.api)
 }
 
-// Notify comments text on issue `to` (owner/repo#number) with the write token:
-// the alert sink's GitHub destination.
+// MaxComment is the longest alert Notify comments, in bytes: under GitHub's
+// 65536-character comment limit.
+const MaxComment = 65000
+
+// Notify comments text, cut to MaxComment, on issue `to` (owner/repo#number)
+// with the write token: the alert sink's GitHub destination.
 func (c *Conn) Notify(ctx context.Context, to, text string) error {
 	ref, err := ghclient.ParseRef(to)
 	if err != nil {
 		return err
 	}
-	body, _ := json.Marshal(map[string]string{"body": text})
+	body, _ := json.Marshal(map[string]string{"body": adapter.FitMessage(text, MaxComment)})
 	resp, err := c.api.REST(ctx, ghcore.RESTRequest{
 		Token: ghcore.TokenWrite, Method: http.MethodPost, Body: body,
 		Path: fmt.Sprintf("/repos/%s/issues/%d/comments", ref.Repo, ref.Number),
