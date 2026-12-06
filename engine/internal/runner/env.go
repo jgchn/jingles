@@ -16,8 +16,9 @@ import (
 const DefaultAgentsDir = "/etc/jingles-agents"
 
 // secretSuffixes and secretNames name what never reaches claude or a script:
-// their tools would see it. The launcher sets none of these in an agent pod;
-// this is defense in depth.
+// their tools would see it, and so does every name core.EnvSecretEnv lists
+// (ChildEnv). The launcher sets none of these in an agent pod; this is defense
+// in depth.
 var (
 	secretSuffixes = []string{"_TOKEN", "_SECRET", "_KEY"}
 	secretNames    = []string{core.EnvLiteLLMKey, "JINGLES_RUN_TOKEN"}

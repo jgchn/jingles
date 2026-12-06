@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -632,5 +633,56 @@ func TestPVCMountStaysUnderTheDataDir(t *testing.T) {
 		if _, err := PVCMount("/data", p, "", true); err == nil {
 			t.Errorf("PVCMount(%s) accepted", p)
 		}
+	}
+}
+
+// A run's tools are pinned to the connection's current build at launch, mounted
+// read-only from the PVC, and listed in the env; tools not built yet wait.
+func TestLaunchTools(t *testing.T) {
+	l, client, dataDir := newLauncher(t)
+	spec := claudeSpec()
+	spec.Tools = []core.ToolMount{{Conn: "fake", Tools: []core.RunTool{{Name: "x-tool", Allow: []string{"Bash(x-tool *)"}}}}}
+	spec.SecretEnv = []string{"A_PASSWORD", "B_PASSWORD"}
+	if err := l.Launch(ctx, spec); !errors.Is(err, core.ErrNotReady) {
+		t.Fatalf("launch before the tools are built: %v", err)
+	}
+	if jobs, _ := l.runJobs(ctx, spec.Run.ID); len(jobs) != 0 {
+		t.Fatal("launched a Job without its tools")
+	}
+	root := core.ToolsDir(core.AdapterCacheDir(dataDir, "fake"))
+	if err := os.MkdirAll(filepath.Join(root, "ab12"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("ab12", filepath.Join(root, core.ToolsCurrent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Launch(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	job, err := client.BatchV1().Jobs(ns).Get(ctx, JobName(spec.Run), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := job.Spec.Template.Spec.Containers[0]
+	var found bool
+	for _, vm := range c.VolumeMounts {
+		if vm.MountPath == "/opt/jingles/tools/fake" {
+			found = vm.ReadOnly && vm.Name == dataVolume && vm.SubPath == "cache/adapters/fake/tools/ab12"
+		}
+	}
+	if !found {
+		t.Errorf("no read-only tools mount: %+v", c.VolumeMounts)
+	}
+	env := envOf(c)
+	if env[core.EnvTools].Value != `[{"name":"x-tool","allow":["Bash(x-tool *)"]}]` || env[core.EnvToolsPath].Value != "/opt/jingles/tools/fake" ||
+		env[core.EnvSecretEnv].Value != "A_PASSWORD,B_PASSWORD" {
+		t.Errorf("env %v %v %v", env[core.EnvTools], env[core.EnvToolsPath], env[core.EnvSecretEnv])
+	}
+	if _, err := BuildRunJob(testConfig(t, dataDir), spec); err == nil {
+		t.Error("built a Job whose tools are not pinned")
+	}
+	spec.Tools[0].Key = "../x"
+	if _, err := PinTools(dataDir, spec.Tools); err == nil {
+		t.Error("pinned a key outside the tools dir")
 	}
 }

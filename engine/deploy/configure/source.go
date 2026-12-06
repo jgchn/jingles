@@ -30,13 +30,14 @@ const repoModule = "github.com/jgchn/jingles/"
 const maxSourceBytes = 180 << 10
 
 // sourceTarball is what an adapter pod builds adapter name from: the packages
-// its main package reaches in adapters/<name> and adapterkit (their non-test Go
+// its main package and its run-pod tools' packages (tools, relative to the
+// adapter dir) reach in adapters/<name> and adapterkit (their non-test Go
 // files) and both modules' go.mod and go.sum, at their paths in the repo, so the
 // replace directives resolve. Packages the build does not reach (tests' mocks,
 // the conformance suite, the controller's side of the wire) stay out, so a
 // change to one does not roll the adapter's pods. Entries are sorted with fixed
 // times, owners, and modes, so the bytes change only with the content.
-func sourceTarball(repo, name string) ([]byte, error) {
+func sourceTarball(repo, name string, tools ...string) ([]byte, error) {
 	adapterDir := path.Join("adapters", name)
 	modules := []string{adapterDir, "adapterkit"}
 	files := map[string]bool{}
@@ -51,6 +52,9 @@ func sourceTarball(repo, name string) ([]byte, error) {
 	}
 	seen := map[string]bool{}
 	queue := []string{adapterDir}
+	for _, pkg := range tools {
+		queue = append(queue, path.Join(adapterDir, pkg))
+	}
 	for len(queue) > 0 {
 		dir := queue[0]
 		queue = queue[1:]

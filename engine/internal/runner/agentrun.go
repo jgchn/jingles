@@ -65,9 +65,14 @@ type AgentRun struct {
 	TokenFile   string // the run token, from the run's Secret; only the helpers read it
 	ProxyURL    string
 	SandboxURL  string
-	BaseEnv     []string // the pod's env; secrets are removed before any child sees it
-	Claude      string   // the claude binary
-	Timeout     time.Duration
+	// Tools and ToolsPath are the adapters' tools the launcher gave the run
+	// (core.EnvTools) and their directories, which go first on the children's
+	// PATH (core.EnvToolsPath).
+	Tools     []core.RunTool
+	ToolsPath string
+	BaseEnv   []string // the pod's env; secrets are removed before any child sees it
+	Claude    string   // the claude binary
+	Timeout   time.Duration
 }
 
 // AgentRunFromEnv reads the run from the pod's environment and config.yaml.
@@ -91,6 +96,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		TokenFile:   os.Getenv(core.EnvTokenFile),
 		ProxyURL:    os.Getenv(core.EnvProxyURL),
 		SandboxURL:  os.Getenv(core.EnvSandboxURL),
+		ToolsPath:   os.Getenv(core.EnvToolsPath),
 		BaseEnv:     os.Environ(),
 		Claude:      "claude",
 		Timeout:     max(cfg.Limits.AgentTimeout.D()-DeadlineMargin, time.Second),
@@ -101,6 +107,11 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	}
 	if err := json.Unmarshal(b, &r.Context); err != nil {
 		return nil, fmt.Errorf("%s: %w", r.ContextFile, err)
+	}
+	if v := os.Getenv(core.EnvTools); v != "" {
+		if err := json.Unmarshal([]byte(v), &r.Tools); err != nil {
+			return nil, fmt.Errorf("$%s: %w", core.EnvTools, err)
+		}
 	}
 	if r.AgentsDir == "" {
 		r.AgentsDir = DefaultAgentsDir
@@ -197,6 +208,12 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		"ANTHROPIC_DEFAULT_SONNET_MODEL": model,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  model,
 	}
+	if r.ToolsPath != "" {
+		env["PATH"] = r.ToolsPath
+		if base := lookupEnv(r.BaseEnv, "PATH"); base != "" {
+			env["PATH"] += ":" + base
+		}
+	}
 	if a.Checkout != core.CheckoutNone {
 		if r.Mirror == "" {
 			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no mirror ($%s)", core.EnvCheckoutSource)
@@ -228,12 +245,15 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 }
 
 // ChildEnv is base without any secret and without the keys of set, plus set.
-// Where base repeats a key, the last one wins, as in exec.
+// Secrets are the names isSecretEnv matches and those base's
+// core.EnvSecretEnv lists. Where base repeats a key, the last one wins, as in
+// exec.
 func ChildEnv(base []string, set map[string]string) []string {
+	extra := strings.Split(lookupEnv(base, core.EnvSecretEnv), ",")
 	var out []string
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
-		if _, ok := set[k]; !ok && !isSecretEnv(k) {
+		if _, ok := set[k]; !ok && !isSecretEnv(k) && !slices.Contains(extra, k) {
 			out = append(out, kv)
 		}
 	}
@@ -241,6 +261,17 @@ func ChildEnv(base []string, set map[string]string) []string {
 		out = append(out, k+"="+set[k])
 	}
 	return out
+}
+
+// lookupEnv is key's last value in env, "" when unset.
+func lookupEnv(env []string, key string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
 }
 
 // SubjectURL is where a person looks at the run's subject, or its key when it
@@ -266,7 +297,7 @@ func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[s
 		"JINGLES_LAST_VERSION": c.LastVersion,
 		"JINGLES_GRANT":        c.Grant,
 		"JINGLES_CHECKOUT":     string(a.Checkout),
-		"JINGLES_HELPERS":      strings.Join(Helpers(a), ", "),
+		"JINGLES_HELPERS":      strings.Join(Helpers(a, r.Tools), ", "),
 	}
 	for k, val := range c.Vars {
 		v["JINGLES_"+strings.ToUpper(k)] = val
@@ -310,7 +341,7 @@ func installClaude(home string, set *agentfile.Set, a *agentfile.Agent, s Settin
 func (r *AgentRun) runClaude(ctx context.Context, set *agentfile.Set, a *agentfile.Agent, model string,
 	paths Paths, env map[string]string, childEnv []string, cwd string) (core.RunResult, error) {
 	d := r.Config.Models.Defaults
-	settingsPath, err := installClaude(r.Home, set, a, RenderSettings(a, model, d.Disable1MContext, d.AutoCompact, paths))
+	settingsPath, err := installClaude(r.Home, set, a, RenderSettings(a, model, d.Disable1MContext, d.AutoCompact, paths, r.Tools))
 	if err != nil {
 		return core.RunResult{}, err
 	}

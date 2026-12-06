@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -199,6 +200,23 @@ type Tool struct {
 	// none means Bash(<Name> *).
 	Allow []string `json:"allow,omitempty"`
 	When  ToolWhen `json:"when,omitzero"`
+}
+
+// AllowRules are t's Bash allow rules, Bash(<Name> *) when it lists none.
+func (t Tool) AllowRules() []string {
+	if len(t.Allow) == 0 {
+		return []string{"Bash(" + t.Name + " *)"}
+	}
+	return t.Allow
+}
+
+// Gets reports whether a run with checkout, on a subject of connection
+// subject, gets the tool of connection conn.
+func (t Tool) Gets(checkout core.Checkout, conn, subject string) bool {
+	if t.When.Subject && conn != subject {
+		return false
+	}
+	return len(t.When.Checkout) == 0 || slices.Contains(t.When.Checkout, checkout)
 }
 
 // ReservedTools are names no adapter's tool may take: the engine's own run-pod

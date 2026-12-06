@@ -320,6 +320,16 @@ func TestSourceTarballRefuses(t *testing.T) {
 		t.Errorf("files %v", got)
 	}
 
+	// A tool's package is walked too.
+	tool := map[string]string{"adapters/x/cmd/t/main.go": "package main\n\nimport _ \"github.com/jgchn/jingles/adapterkit/unused\"\n\nfunc main() {}\n"}
+	b, err = sourceTarball(fakeRepo(t, kit, tool), "x", "./cmd/t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := untar(t, b); got["adapters/x/cmd/t/main.go"] == "" || got["adapterkit/unused/u.go"] == "" {
+		t.Errorf("tool files missing: %v", slices.Sorted(maps.Keys(got)))
+	}
+
 	if _, err := sourceTarball(fakeRepo(t, kit+"\t_ \"github.com/jgchn/jingles/engine/e\"\n", nil), "x"); err == nil || !strings.Contains(err.Error(), "may import only adapterkit") {
 		t.Errorf("an engine import: %v", err)
 	}

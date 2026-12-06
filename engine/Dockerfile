@@ -110,7 +110,7 @@ RUN useradd --uid 1001 --gid 0 --home-dir /home/jingles --create-home --shell /b
 
 FROM base
 COPY --from=bin /out/bin/ /usr/local/bin/
-RUN command -v jingles-controller jingles-agent-run jingles-gh jingles-gh-get jingles-git \
+RUN command -v jingles-controller jingles-agent-run jingles-save jingles-gh jingles-gh-get jingles-git \
         jingles-push sandbox-run jingles-llm-proxy jingles-npm-lock
 
 USER 1001

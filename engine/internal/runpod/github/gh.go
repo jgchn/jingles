@@ -50,7 +50,7 @@ const ghGraphQLPath = "/graphql"
 
 // GhRequest is one parsed jingles-gh call: the connection ("" for the run's own),
 // the method and path under it, the body, and where to save the answer (see
-// save.go), "" to print it.
+// podkit.SaveDest), "" to print it.
 type GhRequest struct {
 	Conn   string
 	Method string
@@ -330,7 +330,7 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	var dest string
 	if req.Output != "" {
-		if dest, err = saveDest(req.Output); err != nil {
+		if dest, err = podkit.SaveDest(req.Output); err != nil {
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 			return podkit.ExitUsage
 		}
@@ -346,7 +346,7 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return podkit.ExitFailed
 	}
 	if dest != "" && resp.OK() && resp.Refusal() == nil {
-		msg, err := save(dest, req.Output, resp.Body, req.Gzip)
+		msg, err := podkit.Save(dest, req.Output, resp.Body, req.Gzip)
 		if err != nil {
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 			return podkit.ExitFailed

@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -74,11 +75,16 @@ var _ core.Launcher = (*Launcher)(nil)
 // missing directory would be created by the kubelet as root.
 func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	cfg := l.Config()
+	dataDir := cfg.Cluster.DataDir
+	tools, err := PinTools(dataDir, spec.Tools)
+	if err != nil {
+		return fmt.Errorf("run %d: %w", spec.Run.ID, err)
+	}
+	spec.Tools = tools
 	job, err := BuildRunJob(cfg, spec)
 	if err != nil {
 		return err
 	}
-	dataDir := cfg.Cluster.DataDir
 	dirs := []string{RunDir(dataDir, spec.Run.ID)}
 	for _, m := range spec.Mounts {
 		if !m.ReadOnly {
@@ -150,6 +156,35 @@ func jobPhase(job *batchv1.Job) core.JobPhase {
 	}
 	return core.JobPending
 }
+
+// PinTools is tools with each empty Key set to the connection's current tools
+// (the link its adapter pod moves once a build is done), so the run keeps the
+// tools it started with. A connection whose tools are not built yet is
+// core.ErrNotReady: mounting a missing directory would have the kubelet make
+// an empty one.
+func PinTools(dataDir string, tools []core.ToolMount) ([]core.ToolMount, error) {
+	out := slices.Clone(tools)
+	for i, t := range out {
+		root := core.ToolsDir(core.AdapterCacheDir(dataDir, t.Conn))
+		if t.Key == "" {
+			key, err := os.Readlink(filepath.Join(root, core.ToolsCurrent))
+			if err != nil {
+				return nil, fmt.Errorf("connection %s's tools are %w: %v", t.Conn, core.ErrNotReady, err)
+			}
+			out[i].Key = key
+		}
+		if !toolKeyRE.MatchString(out[i].Key) {
+			return nil, fmt.Errorf("connection %s: tools key %q is not one its adapter pod makes", t.Conn, out[i].Key)
+		}
+		if fi, err := os.Stat(filepath.Join(root, out[i].Key)); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("connection %s's tools %s are %w: %v", t.Conn, out[i].Key, core.ErrNotReady, err)
+		}
+	}
+	return out, nil
+}
+
+// toolKeyRE is a key runtime/supervisor files tools under.
+var toolKeyRE = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
 
 // Cancel deletes the run's Job, its pod, and its token Secret. Nothing left is
 // not an error.
@@ -369,6 +404,28 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 			m.Path = m.Source
 		}
 		paths[m.Path] = m
+	}
+	// Each connection's tools, read-only, first on the agent's PATH.
+	var tools []core.RunTool
+	var toolDirs []string
+	for _, t := range spec.Tools {
+		if !toolKeyRE.MatchString(t.Key) || !core.ValidOrigin(t.Conn) {
+			return nil, fmt.Errorf("run %d: connection %q's tools are not pinned to a key", run.ID, t.Conn)
+		}
+		dir := filepath.Join(core.ToolsMountDir, t.Conn)
+		paths[dir] = core.Mount{Source: filepath.Join(core.ToolsDir(core.AdapterCacheDir(c.DataDir, t.Conn)), t.Key), Path: dir, ReadOnly: true}
+		toolDirs = append(toolDirs, dir)
+		tools = append(tools, t.Tools...)
+	}
+	if len(tools) > 0 {
+		b, err := json.Marshal(tools)
+		if err != nil {
+			return nil, err
+		}
+		env[core.EnvTools], env[core.EnvToolsPath] = string(b), strings.Join(toolDirs, ":")
+	}
+	if len(spec.SecretEnv) > 0 {
+		env[core.EnvSecretEnv] = strings.Join(spec.SecretEnv, ",")
 	}
 
 	// Both runtimes start under jingles-agent-run, which always writes the result file.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 )
 
@@ -65,6 +66,7 @@ func TestAllowIsExactlyTheHelpersAndScopedPaths(t *testing.T) {
 			"Bash(jingles-git *)",
 			"Bash(jingles-push *)",
 			"Bash(sandbox-run *)",
+			"Bash(jingles-save *)",
 			"Edit(//data/worktrees/" + testRepo + "/7/**)",
 			"Edit(//data/runs/5/**)",
 		}},
@@ -87,14 +89,38 @@ func TestAllowIsExactlyTheHelpersAndScopedPaths(t *testing.T) {
 		if tc.agent.Checkout == "none" {
 			p.Worktree = ""
 		}
-		if got := RenderPermissions(tc.agent, p).Allow; !slices.Equal(got, tc.want) {
+		if got := RenderPermissions(tc.agent, p, nil).Allow; !slices.Equal(got, tc.want) {
 			t.Errorf("%s: allow =\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 		}
 	}
 }
 
+// An adapter's tools come first with their own rules; a rule about another
+// command is dropped, and a name the engine lists too is listed once.
+func TestReportedTools(t *testing.T) {
+	reported := []core.RunTool{
+		{Name: "x-tool", Allow: []string{"Bash(x-tool read *)", "Bash(rm -rf *)", "Bash(x-toolkit *)"}},
+		{Name: "jingles-gh"},
+	}
+	got := RenderPermissions(fixer(t), testPaths, reported).Allow
+	var bash []string
+	for _, r := range got {
+		if strings.HasPrefix(r, "Bash(") {
+			bash = append(bash, r)
+		}
+	}
+	want := []string{"Bash(x-tool read *)", "Bash(jingles-gh *)", "Bash(jingles-gh-get *)", "Bash(jingles-git *)",
+		"Bash(jingles-push *)", "Bash(sandbox-run *)", "Bash(jingles-save *)"}
+	if !slices.Equal(bash, want) {
+		t.Errorf("Bash rules\n%s\nwant\n%s", strings.Join(bash, "\n"), strings.Join(want, "\n"))
+	}
+	if h := Helpers(fixer(t), reported); !slices.Equal(h, []string{"x-tool", "jingles-gh", "jingles-gh-get", "jingles-git", "jingles-push", "sandbox-run", "jingles-save"}) {
+		t.Errorf("helpers %v", h)
+	}
+}
+
 func TestDenyCoversRawToolsAndSensitivePaths(t *testing.T) {
-	perms := RenderPermissions(reviewer(t), testPaths)
+	perms := RenderPermissions(reviewer(t), testPaths, nil)
 	for _, rule := range []string{
 		"Read(//proc/**)",
 		"Read(//etc/**)",
@@ -141,7 +167,7 @@ func TestNoTokenPathIsReadable(t *testing.T) {
 	p := testPaths
 	p.TokenFile = "/secrets/run/token" // wherever the launcher mounts it
 	for _, a := range []*agentfile.Agent{reviewer(t), fixer(t)} {
-		perms := RenderPermissions(a, p)
+		perms := RenderPermissions(a, p, nil)
 		for _, path := range []string{p.TokenFile, "/secrets/run", "/secrets/run/..token_data/token"} {
 			if !slices.ContainsFunc(perms.Deny, func(r string) bool {
 				return r == "Read(/"+path+")" || (strings.HasSuffix(r, "/**)") && strings.HasPrefix("Read(/"+path, strings.TrimSuffix(r, "**)")))
@@ -159,14 +185,14 @@ func TestNoTokenPathIsReadable(t *testing.T) {
 
 func TestNoRawAllow(t *testing.T) {
 	for _, a := range []*agentfile.Agent{reviewer(t), fixer(t)} {
-		for _, r := range RenderPermissions(a, testPaths).Allow {
+		for _, r := range RenderPermissions(a, testPaths, nil).Allow {
 			cmd, isBash := strings.CutPrefix(r, "Bash(")
 			for _, raw := range []string{"gh ", "git ", "curl", "wget", "WebFetch", "Write"} {
 				if strings.HasPrefix(r, raw) || (isBash && strings.HasPrefix(cmd, raw)) {
 					t.Errorf("raw allow %s", r)
 				}
 			}
-			if isBash && !slices.ContainsFunc(Helpers(a), func(h string) bool { return cmd == h+" *)" }) {
+			if isBash && !slices.ContainsFunc(Helpers(a, nil), func(h string) bool { return cmd == h+" *)" }) {
 				t.Errorf("Bash rule %s is not a helper", r)
 			}
 		}
@@ -176,7 +202,7 @@ func TestNoRawAllow(t *testing.T) {
 func TestWriteOnlyToTheRunDirAndEditOnlyWithAWriteCheckout(t *testing.T) {
 	edits := func(a *agentfile.Agent) []string {
 		var out []string
-		for _, r := range RenderPermissions(a, testPaths).Allow {
+		for _, r := range RenderPermissions(a, testPaths, nil).Allow {
 			if strings.HasPrefix(r, "Edit") || strings.HasPrefix(r, "Write") {
 				out = append(out, r)
 			}
@@ -197,7 +223,7 @@ func TestWriteOnlyToTheRunDirAndEditOnlyWithAWriteCheckout(t *testing.T) {
 
 func TestGitDirIsNeverEditable(t *testing.T) {
 	git := "//data/worktrees/" + testRepo + "/7/.git"
-	r, f := RenderPermissions(reviewer(t), testPaths), RenderPermissions(fixer(t), testPaths)
+	r, f := RenderPermissions(reviewer(t), testPaths, nil), RenderPermissions(fixer(t), testPaths, nil)
 	for _, perms := range []Permissions{r, f} {
 		if !slices.Contains(perms.Deny, "Edit("+git+")") || !slices.Contains(perms.Deny, "Edit("+git+"/**)") {
 			t.Errorf("deny lacks .git: %v", perms.Deny)
@@ -210,7 +236,7 @@ func TestGitDirIsNeverEditable(t *testing.T) {
 
 func TestRenderedSettingsNeverBypass(t *testing.T) {
 	for _, a := range []*agentfile.Agent{reviewer(t), fixer(t), parseAgent(t, "Read", "none")} {
-		s := RenderSettings(a, "m", true, "auto", testPaths)
+		s := RenderSettings(a, "m", true, "auto", testPaths, nil)
 		b, _ := json.Marshal(s)
 		text := strings.ReplaceAll(strings.ToLower(string(b)), "disablebypasspermissionsmode", "")
 		if strings.Contains(text, "bypass") {
@@ -228,7 +254,7 @@ func TestRenderedSettingsNeverBypass(t *testing.T) {
 }
 
 func TestRenderSettings(t *testing.T) {
-	s := RenderSettings(reviewer(t), "m", true, "auto", testPaths)
+	s := RenderSettings(reviewer(t), "m", true, "auto", testPaths, nil)
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +274,7 @@ func TestRenderSettings(t *testing.T) {
 			t.Errorf("%s = %s, want %s", k, got, exp)
 		}
 	}
-	if s := RenderSettings(reviewer(t), "m", false, "auto", testPaths); len(s.Env) != 0 {
+	if s := RenderSettings(reviewer(t), "m", false, "auto", testPaths, nil); len(s.Env) != 0 {
 		t.Errorf("env = %v without disable_1m_context", s.Env)
 	}
 }

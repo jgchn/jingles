@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -454,6 +455,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 		Run: *r, Runtime: a.Runtime, Image: cfg.Images[imageKey(a)], Model: cfg.ModelFor(a.Name, a.Model),
 		Script: a.Run, Checkout: a.Checkout, Sandbox: a.UsesSandbox(), Token: token,
 		Env: patch.Env, Mounts: patch.Mounts, Timeout: time.Duration(cfg.Limits.AgentTimeout),
+		Tools: e.tools(cfg, a, r), SecretEnv: e.secretEnv(),
 	}
 	if err := e.d.Launcher.Launch(ctx, spec); err != nil {
 		return false, e.launchFailed(ctx, r, err)
@@ -471,6 +473,12 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 func (e *Engine) launchFailed(ctx context.Context, r *core.Run, err error) bool {
 	key := r.Subject
 	r.Status, r.StartedAt, r.TokenHash = core.RunQueued, time.Time{}, ""
+	if errors.Is(err, core.ErrNotReady) {
+		// An adapter pod still building its tools: the run waits its turn.
+		e.updateRun(ctx, r, "requeueing a run")
+		e.d.Log.Info("waiting to launch", "run", r.ID, "agent", r.Agent, "subject", key, "why", err)
+		return false
+	}
 	if clusterWide(err) {
 		e.updateRun(ctx, r, "requeueing a run")
 		e.alert(ctx, "launch", fmt.Sprintf("Launching %s run %d on %s failed: %v", r.Agent, r.ID, key, err), &key)
@@ -513,6 +521,51 @@ func clusterWide(err error) bool {
 	}
 	var ne net.Error
 	return errors.As(err, &ne)
+}
+
+// tools are the adapters' tools run r gets: those of its subject's connection
+// and of every connection the agent has a grant on, which the tool's When
+// takes for the run. A name an earlier connection's tool took (the subject's
+// first, then the rest by name) is not given again.
+func (e *Engine) tools(cfg *config.Config, a *agentfile.Agent, r *core.Run) []core.ToolMount {
+	conns := []string{r.Subject.Origin}
+	for _, conn := range slices.Sorted(maps.Keys(cfg.Agents[r.Agent])) {
+		if conn != r.Subject.Origin {
+			conns = append(conns, conn)
+		}
+	}
+	adapters := cfg.Adapters()
+	taken := map[string]bool{}
+	var out []core.ToolMount
+	for _, conn := range conns {
+		info, ok := e.d.Registry.Info(adapters[conn])
+		if !ok {
+			continue
+		}
+		m := core.ToolMount{Conn: conn}
+		for _, t := range info.Tools {
+			if t.Gets(a.Checkout, conn, r.Subject.Origin) && !taken[t.Name] {
+				taken[t.Name] = true
+				m.Tools = append(m.Tools, core.RunTool{Name: t.Name, Allow: t.AllowRules()})
+			}
+		}
+		if len(m.Tools) > 0 {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// secretEnv are the variable names every adapter that reported says a run pod
+// must not pass to its agent.
+func (e *Engine) secretEnv() []string {
+	var out []string
+	for _, name := range e.d.Registry.Names() {
+		info, _ := e.d.Registry.Info(name)
+		out = append(out, info.SecretEnv...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func imageKey(a *agentfile.Agent) string {

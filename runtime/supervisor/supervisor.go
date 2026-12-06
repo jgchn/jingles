@@ -3,7 +3,9 @@
 // (adapters/<name>/ and adapterkit/, laid out as in the repo), builds
 // adapters/<name> into a cache on the PVC keyed by the source hash (a restart
 // with the same source does not build again), runs the binary with -self-check
-// to check its interface version and schemas, and then runs it as a child,
+// to check its interface version and schemas, builds the run-pod tools its
+// Info lists into CacheDir/tools/<key> and points CacheDir/tools/current there
+// (what the controller pins a run's tools to), and then runs it as a child,
 // forwarding SIGTERM and exiting with its status.
 //
 // Readiness is the supervisor's own health port, since the adapter's /v1/info
@@ -44,7 +46,8 @@ const (
 	EnvAdapter = "JINGLES_RUNTIME_ADAPTER"
 	// EnvSource is the mounted source tarball; DefaultSource when unset.
 	EnvSource = "JINGLES_RUNTIME_SOURCE"
-	// EnvCache is the PVC directory for built binaries (bin/) and, unless
+	// EnvCache is the PVC directory for built binaries (bin/), built tools
+	// (tools/, core.ToolsDir), and, unless
 	// GOCACHE or GOMODCACHE say otherwise, the Go build and module caches
 	// (gocache/, gomod/).
 	EnvCache = "JINGLES_RUNTIME_CACHE"
@@ -69,7 +72,7 @@ type Config struct {
 	Adapter     string // adapters/<Adapter> in the source
 	Source      string // the source tarball
 	WorkDir     string // emptied, then the source is unpacked in WorkDir/src
-	CacheDir    string // built binaries, in CacheDir/bin
+	CacheDir    string // built binaries, in CacheDir/bin, and tools, in CacheDir/tools
 	GoCache     string
 	GoModCache  string
 	HealthAddr  string
@@ -158,7 +161,8 @@ func (c *Config) Run(ctx context.Context) int {
 	return c.runChild(ctx, bin, &child)
 }
 
-// prepare unpacks, builds, and self-checks the source, returning the binary.
+// prepare unpacks, builds, and self-checks the source, and builds its tools,
+// returning the binary.
 func (c *Config) prepare(ctx context.Context) (string, error) {
 	f, err := os.Open(c.Source)
 	if err != nil {
@@ -185,8 +189,17 @@ func (c *Config) prepare(ctx context.Context) (string, error) {
 		return "", err
 	}
 	c.Log.Info("adapter runtime: built", "adapter", c.Adapter, "source", hash[:12], "cached", cached, "took", time.Since(start).Round(time.Millisecond))
-	if _, err := c.selfCheck(ctx, bin); err != nil {
+	info, err := c.selfCheck(ctx, bin)
+	if err != nil {
 		return "", err
+	}
+	start = time.Now()
+	cached, err = c.buildTools(ctx, key, info.Tools)
+	if err != nil {
+		return "", err
+	}
+	if len(info.Tools) > 0 {
+		c.Log.Info("adapter runtime: built tools", "adapter", c.Adapter, "tools", len(info.Tools), "cached", cached, "took", time.Since(start).Round(time.Millisecond))
 	}
 	return bin, nil
 }

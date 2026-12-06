@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,9 +126,9 @@ func TestUnpackRefuses(t *testing.T) {
 
 // fakeAdapter is the source of a stdlib-only adapter that reports info on
 // -self-check, serves /v1/info with the connection's token, and exits 7 on
-// SIGTERM.
-func fakeAdapter(name string, version int, caps string) []entry {
-	info := fmt.Sprintf(`{"name":%q,"interface_version":%d,"capabilities":[%s]}`, name, version, caps)
+// SIGTERM. extra are more fields of its info, each led by a comma.
+func fakeAdapter(name string, version int, caps string, extra ...string) []entry {
+	info := fmt.Sprintf(`{"name":%q,"interface_version":%d,"capabilities":[%s]%s}`, name, version, caps, strings.Join(extra, ""))
 	main := fmt.Sprintf(`package main
 
 import (
@@ -312,6 +313,73 @@ func TestSelfCheck(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// toolAdapter is fakeAdapter shipping one tool, fake-tool, which prints say.
+func toolAdapter(say string) []entry {
+	files := fakeAdapter("fake", rpc.InterfaceVersion, `"api"`, `,"tools":[{"name":"fake-tool","package":"./cmd/fake-tool"}]`)
+	return append(files, entry{name: "adapters/fake/cmd/fake-tool/main.go",
+		body: "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(" + strconv.Quote(say) + ") }\n"})
+}
+
+func TestTools(t *testing.T) {
+	c := newConfig(t, nil)
+	root := filepath.Join(c.CacheDir, "tools")
+	prepare := func(say string) string {
+		t.Helper()
+		if err := os.WriteFile(c.Source, tgz(t, toolAdapter(say)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.prepare(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		key, err := os.Readlink(filepath.Join(root, "current"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(filepath.Join(root, "current", "fake-tool")).Output()
+		if err != nil || string(out) != say {
+			t.Fatalf("fake-tool printed %q, %v; want %q", out, err, say)
+		}
+		if fi, err := os.Stat(filepath.Join(root, key)); err != nil || fi.Mode().Perm() != 0o755 {
+			t.Fatalf("tools dir: %v, %v", fi, err)
+		}
+		return key
+	}
+	dirs := func() []string {
+		var out []string
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			if e.IsDir() {
+				out = append(out, e.Name())
+			}
+		}
+		return out
+	}
+	k1 := prepare("one")
+	if again := prepare("one"); again != k1 {
+		t.Errorf("the same source moved current to %s", again)
+	}
+	k2 := prepare("two")
+	if k2 == k1 || !slices.Equal(dirs(), slices.Sorted(slices.Values([]string{k1, k2}))) {
+		t.Errorf("after a change: dirs %v, want %s and %s", dirs(), k1, k2)
+	}
+	k3 := prepare("three")
+	if got := dirs(); !slices.Equal(got, slices.Sorted(slices.Values([]string{k2, k3}))) {
+		t.Errorf("after two changes: dirs %v, want the previous %s and current %s", got, k2, k3)
+	}
+}
+
+func TestToolBuildFails(t *testing.T) {
+	files := toolAdapter("x")
+	files[len(files)-1].body = "package main\n\nfunc main() { nope() }\n"
+	c := newConfig(t, tgz(t, files...))
+	if _, err := c.prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "tool fake-tool") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(c.CacheDir, "tools", "current")); err == nil {
+		t.Error("a failed tool build moved current")
 	}
 }
 

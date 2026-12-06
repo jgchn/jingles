@@ -1,4 +1,4 @@
-package github
+package podkit
 
 import (
 	"bytes"
@@ -13,16 +13,18 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
-// jingles-gh api GET PATH --output DEST [--gzip] saves the answer's body into the
-// worktree instead of printing it, for a file an agent commits as it came (one
-// out of a CI artifact, say). DEST is inside the worktree, out of .git, never
-// through a link. --gzip stores it gzip-compressed (level 9, no name, mtime 0),
-// as repos that commit large files compressed want; DEST then ends in .gz.
+// Saving a file into the worktree as it came, for a file an agent commits
+// unchanged (one out of a CI artifact, say): jingles-save, and the tools that
+// save an answer (jingles-gh api GET --output). The destination is inside the
+// worktree, out of .git, never through a link. Gzip stores it compressed (level
+// 9, no name, mtime 0), as repos that commit large files compressed want; the
+// destination then ends in .gz.
 
-// saveDest is dest as a path inside the worktree, out of .git, never a link.
-func saveDest(dest string) (string, error) {
+// SaveDest is dest as a path inside the worktree, out of .git, never a link.
+// It needs a write checkout.
+func SaveDest(dest string) (string, error) {
 	if os.Getenv(core.EnvCheckout) != string(core.CheckoutWrite) {
-		return "", fmt.Errorf("--output writes into the worktree, so it needs a write checkout")
+		return "", fmt.Errorf("saving writes into the worktree, so it needs a write checkout")
 	}
 	wt := os.Getenv(core.EnvWorktree)
 	if wt == "" {
@@ -48,7 +50,7 @@ func saveDest(dest string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !within(dir, root) {
+	if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%s leaves the worktree", dest)
 	}
 	path = filepath.Join(dir, filepath.Base(path))
@@ -58,8 +60,17 @@ func saveDest(dest string) (string, error) {
 	return path, nil
 }
 
-// gzipped is data compressed as --gzip stores it: level 9, no name, mtime 0.
-func gzipped(data []byte) ([]byte, error) {
+func resolved(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// Gzip is data compressed as a gzipped save stores it: level 9, no name,
+// mtime 0, so the same data is always the same bytes.
+func Gzip(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
@@ -74,13 +85,14 @@ func gzipped(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// save writes data to path, gzipped when asked, and says what it wrote.
-func save(path, dest string, data []byte, gz bool) (string, error) {
+// Save writes data to path, which SaveDest gave for dest, gzipped when asked,
+// and says what it wrote.
+func Save(path, dest string, data []byte, gz bool) (string, error) {
 	sum := sha256.Sum256(data)
 	out := data
 	if gz {
 		var err error
-		if out, err = gzipped(data); err != nil {
+		if out, err = Gzip(data); err != nil {
 			return "", err
 		}
 	}

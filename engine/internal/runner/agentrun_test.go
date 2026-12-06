@@ -229,6 +229,32 @@ func TestAgentRunEndToEnd(t *testing.T) {
 	}
 }
 
+// The launcher's tools are on the agent's PATH first and in its permissions and
+// prompt, and the names an adapter reports as secret never reach it.
+func TestAgentRunToolsAndSecretEnv(t *testing.T) {
+	f := newAgentRun(t, "Bash, Read, Grep, Glob, Write", "read", core.EnvSecretEnv+"=ACME_PASSWORD,OTHER", "ACME_PASSWORD=pw-test")
+	f.run.Tools = []core.RunTool{{Name: "x-tool", Allow: []string{"Bash(x-tool get *)"}}}
+	f.run.ToolsPath = "/opt/jingles/tools/x"
+	if res := f.run.Run(context.Background()); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	env := f.env(t)
+	if env["PATH"] != "/opt/jingles/tools/x:/usr/bin:/bin" {
+		t.Errorf("PATH = %q", env["PATH"])
+	}
+	if _, ok := env["ACME_PASSWORD"]; ok {
+		t.Error("claude's env has ACME_PASSWORD")
+	}
+	argv := f.argv(t)
+	b, err := os.ReadFile(argAfter(argv, "--settings"))
+	if err != nil || !strings.Contains(string(b), `"Bash(x-tool get *)"`) {
+		t.Errorf("settings = %s, %v", b, err)
+	}
+	if prompt := argAfter(argv, "--append-system-prompt"); !strings.Contains(prompt, "x-tool, jingles-gh-get, jingles-gh, jingles-git, sandbox-run.") {
+		t.Errorf("prompt:\n%s", prompt)
+	}
+}
+
 func TestAgentRunFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name string

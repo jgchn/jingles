@@ -92,6 +92,10 @@ type LaunchSpec struct {
 	Env     map[string]string
 	Mounts  []Mount
 	Timeout time.Duration
+	// Tools are the adapters' tools the run gets, by connection.
+	Tools []ToolMount
+	// SecretEnv are variable names the pod strips from the agent's env.
+	SecretEnv []string
 }
 
 // Mount is a directory of the controller's volume a run's pod sees. A writable

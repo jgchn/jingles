@@ -21,6 +21,19 @@ import (
 // Info from its pod. A new adapter is added here.
 var adapters = []adapter.Info{wire.Info, jingles.Info, schedule.Info, slack.Info}
 
+// toolPackages are the packages of adapter name's run-pod tools.
+func toolPackages(name string) []string {
+	var pkgs []string
+	for _, info := range adapters {
+		if info.Name == name {
+			for _, t := range info.Tools {
+				pkgs = append(pkgs, t.Package)
+			}
+		}
+	}
+	return pkgs
+}
+
 // checkAdapters checks cfg's connections and grants as the controller will,
 // with every adapter linked into this binary, each run as its pod runs it
 // (loopback), and returns the checked config and the registry agent

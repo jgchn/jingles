@@ -129,7 +129,7 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 		if sources[name] != "" {
 			continue
 		}
-		tarball, err := sourceTarball(repo, name)
+		tarball, err := sourceTarball(repo, name, toolPackages(name)...)
 		if err != nil {
 			return k, err
 		}

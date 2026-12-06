@@ -60,7 +60,7 @@ func TestOutputGzipStoresItReproducibly(t *testing.T) {
 	if string(plain) != saveData || zr.Name != "" || !zr.ModTime.IsZero() {
 		t.Errorf("gzip: %q, name %q, mtime %v", plain, zr.Name, zr.ModTime)
 	}
-	if again, _ := gzipped([]byte(saveData)); !bytes.Equal(again, b) {
+	if again, _ := podkit.Gzip([]byte(saveData)); !bytes.Equal(again, b) {
 		t.Error("the same answer gzips to different bytes")
 	}
 }
