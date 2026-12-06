@@ -102,7 +102,7 @@ func TestRender(t *testing.T) {
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
 	}
-	if cfg.Issues.Backfill {
+	if v, _ := cfg.Lookup("github", "issues.backfill"); v != false {
 		t.Error("ISSUES_BACKFILL=false left backfill on")
 	}
 	if _, ok := cfg.Actions("github")["pr.review.request"]; cfg.Grant("pr-fixer", "github") == nil || cfg.Grant("pr-assigner", "github") != nil || !ok {
@@ -197,7 +197,7 @@ func TestDuplicateGrantKeys(t *testing.T) {
 	}{
 		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "connections.github.actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
 		"grant twice":      {map[string][]byte{"a.yaml": []byte(g), "b.yaml": []byte(g)}, "agents.pr-fixer.github is set in both grants/a.yaml and grants/b.yaml"},
-		"setting":          {map[string][]byte{"a.yaml": []byte("fixer:\n  handle_ci_failures: false\n")}, "fixer.handle_ci_failures is set in both settings.yaml and grants/a.yaml"},
+		"setting":          {map[string][]byte{"a.yaml": []byte("agent_settings:\n  fixer:\n    handle_ci_failures: false\n")}, "agent_settings.fixer.handle_ci_failures is set in both settings.yaml and grants/a.yaml"},
 		"env value":        {map[string][]byte{"a.yaml": []byte("owner: someone\n")}, "owner is set in both jingles.env and grants/a.yaml"},
 		"image from grant": {map[string][]byte{"a.yaml": []byte("images:\n  agent: x\n")}, "images.agent is set in both jingles.env"},
 	} {
@@ -458,8 +458,11 @@ func TestRenderValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := config.Parse(b)
-	if err != nil || cfg.CIApprover.Mode != "suggest" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
-		t.Errorf("config: %v %+v %v", err, cfg.CIApprover, cfg.Images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := cfg.Lookup("github", "ci_approver.mode"); mode != "suggest" || cfg.Images["agent"] != "registry.test:5000/team/jingles@"+digest {
+		t.Errorf("config: ci_approver.mode %v, images %v", mode, cfg.Images)
 	}
 	// A Python key that means nothing here is ignored with a note.
 	if _, log, err := run(t, env(t, map[string]string{"STATUS_PAGE_HOST": "x.apps.test"}), "testdata/agents"); err != nil ||

@@ -16,7 +16,7 @@ import (
 // withScripts adds the shipped script agents to the harness's agent files.
 func withScripts(_ *string, files map[string]string) {
 	for _, f := range []string{"pr-assigner.md", "assigner.py", "pr-ci-approver.md", "ci_approver.py"} {
-		files[f] = shipped(f)
+		files[f] = agentFile(f)
 	}
 }
 

@@ -2,16 +2,19 @@ package config
 
 import (
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/adapterkit/yamlutil"
 )
 
 // Values is config as CEL's config variable sees it on connection conn's
 // subjects: the settings, keyed as in the YAML, without connections and grants,
-// plus the connection's repos and its adapter's settings at the top.
+// with the agents' settings at the top, plus the connection's repos and its
+// adapter's settings at the top.
 // Durations are CEL durations. An unknown conn sees the settings alone.
 func (c *Config) Values(conn string) map[string]any {
 	if v, ok := c.connValues[conn]; ok {
@@ -73,15 +76,55 @@ func jsonDurations(v any) any {
 }
 
 // policySections are left out of Values: connections are added per connection
-// (valuesOn), and grants are policy, not settings.
-var policySections = []string{"agents", "connections"}
+// (valuesOn), grants are policy, not settings, and the agents' settings are
+// spread at the top.
+var policySections = []string{"agents", "connections", "agent_settings"}
 
+// celValues is the engine's settings with the agents' at the top; validate
+// refuses an agent setting that shadows an engine one.
 func (c *Config) celValues() map[string]any {
 	out := toCEL(reflect.ValueOf(*c)).(map[string]any)
 	for _, k := range policySections {
 		delete(out, k)
 	}
+	for k, v := range c.AgentSettings {
+		out[k] = agentValue(v)
+	}
 	return out
+}
+
+// shortDuration is yamlutil.Duration's short form, 30m or 3d.
+var shortDuration = regexp.MustCompile(`^\d+[smhd]$`)
+
+// agentValue is an agent setting as CEL sees it: as decoded, except that a
+// string reading as a duration (30m, 3d, 1h30m) is one, as typed settings were.
+func agentValue(v any) any {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case string:
+		if shortDuration.MatchString(x) {
+			d, _ := yamlutil.ParseDuration(x)
+			return d
+		}
+		if d, err := time.ParseDuration(x); err == nil && x != "0" {
+			return d
+		}
+		return x
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = agentValue(e)
+		}
+		return m
+	case []any:
+		l := make([]any, len(x))
+		for i, e := range x {
+			l[i] = agentValue(e)
+		}
+		return l
+	}
+	return toCEL(reflect.ValueOf(v))
 }
 
 var durationType = reflect.TypeOf(Duration(0))

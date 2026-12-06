@@ -10,6 +10,8 @@ limits:
   stale_after: 48h
 alerts:
   quiet_hours: "20:00-08:00"
+agent_settings:
+  ci_approver: { mode: suggest, min_account_age: 30d }
 
 agents:
   issue-reviewer:

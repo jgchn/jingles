@@ -24,8 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
@@ -38,6 +36,7 @@ import (
 	"github.com/jgchn/jingles/adapters/github/wire"
 	"github.com/jgchn/jingles/adapters/slack/slack"
 	"github.com/jgchn/jingles/engine/adaptertests/all"
+	"github.com/jgchn/jingles/engine/adaptertests/shipped"
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
@@ -127,6 +126,8 @@ llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
 alerts: { connection: github-alerts, issue: "jgchn/jingles#1", quiet_hours: "" }
 cluster: { data_dir: DATADIR }
+# Deploy ships auto; suggest lets the CI approver's ping show what it decided.
+agent_settings: { ci_approver: { mode: suggest } }
 `
 
 // t0 is 10:00 in New York.
@@ -175,7 +176,7 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(srv.Close)
 
 	// Config, as deploy renders it.
-	cfgYAML := mergeGrants(t, strings.ReplaceAll(clusterYAML, "DATADIR", w.dataDir))
+	cfgYAML := shipped.Config(t, strings.ReplaceAll(clusterYAML, "DATADIR", w.dataDir))
 	cfgPath := filepath.Join(root, "config.yaml")
 	if err := os.WriteFile(cfgPath, cfgYAML, 0o644); err != nil {
 		t.Fatal(err)
@@ -299,47 +300,6 @@ func (d *digestPosts) RoundTrip(r *http.Request) (*http.Response, error) {
 	d.texts = append(d.texts, msg.Text)
 	d.mu.Unlock()
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}, Request: r}, nil
-}
-
-// mergeGrants merges every config/agents/grants/*.yaml into cfg.
-func mergeGrants(t *testing.T, cfg string) []byte {
-	t.Helper()
-	var root yaml.Node
-	if err := yaml.Unmarshal([]byte(cfg), &root); err != nil {
-		t.Fatal(err)
-	}
-	files, _ := filepath.Glob(filepath.Join(agentsDir, "grants", "*.yaml"))
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var n yaml.Node
-		if err := yaml.Unmarshal(b, &n); err != nil {
-			t.Fatalf("%s: %v", f, err)
-		}
-		merge(root.Content[0], n.Content[0])
-	}
-	b, err := yaml.Marshal(&root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
-func merge(dst, src *yaml.Node) {
-	for i := 0; i < len(src.Content); i += 2 {
-		k, v := src.Content[i], src.Content[i+1]
-		j := slices.IndexFunc(dst.Content, func(n *yaml.Node) bool { return n.Value == k.Value })
-		switch {
-		case j < 0 || j%2 == 1:
-			dst.Content = append(dst.Content, k, v)
-		case dst.Content[j+1].Kind == yaml.MappingNode && v.Kind == yaml.MappingNode:
-			merge(dst.Content[j+1], v)
-		default:
-			dst.Content[j+1] = v
-		}
-	}
 }
 
 // commit commits files on the work clone's current branch.

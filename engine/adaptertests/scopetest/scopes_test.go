@@ -321,7 +321,7 @@ func TestScopeRerunAttemptsLeft(t *testing.T) {
 		{name: "still running", wr: run(1, "in_progress", "", head), refused: "scope run-attempts-left"},
 		{name: "it passed", wr: run(1, "completed", "success", head), refused: "scope run-attempts-left"},
 		{name: "reruns off", wr: run(1, "completed", "failure", head), refused: "scope run-attempts-left",
-			edit: func(s string) string { return s + "ci_rerunner: { max_reruns: 0 }\n" }},
+			edit: func(s string) string { return s + "agent_settings: { ci_rerunner: { max_reruns: 0 } }\n" }},
 		{name: "another head", wr: run(1, "completed", "failure", head2), refused: "not this run's head"},
 	} {
 		for _, path := range []string{"/actions/runs/5/rerun-failed-jobs", "/actions/runs/5/rerun", "/actions/jobs/5/rerun"} {

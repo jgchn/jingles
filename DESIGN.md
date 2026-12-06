@@ -231,7 +231,7 @@ It ends with `STATUS: CONTINUE` (it pushed or replied), `STATUS: DONE (ready|rej
 
 How its work reaches GitHub (the fixer never holds a GitHub token):
 
-- **In the run pod.** The fixer edits files in its worktree (never `.git`) and commits with `jingles-git add|rm|restore|commit|merge`, authored as `fixer.commit_name`/`commit_email` (default my login and its noreply address); options that read files outside the repo or run programs are refused. Base branches are there as `origin/<branch>`. It reads failed jobs' logs through api-proxy (`actions.logs.read`, the last 64 KiB of each, superseded runs left out).
+- **In the run pod.** The fixer edits files in its worktree (never `.git`) and commits with `jingles-git add|rm|restore|commit|merge`, authored as `commit.name`/`commit.email` (default my login and its noreply address); options that read files outside the repo or run programs are refused. Base branches are there as `origin/<branch>`. It reads failed jobs' logs through api-proxy (`actions.logs.read`, the last 64 KiB of each, superseded runs left out).
 - **The push.** `jingles-push` bundles the commits HEAD gained into the run dir and asks api-proxy for the built-in `pr.push`. The controller fetches the bundle into its mirror under a temporary ref with fsck on, and pushes only if the PR branch lives in the repo itself (not a fork), the PR head is still the run's starting head (or the head this run last pushed), the bundle ends at the reported commit and descends from that head, and every new commit passes the trailer rules of inference-sim's prcheck X20 (no tool as `Co-authored-by` or `Signed-off-by`, at most one `Assisted-by`), since a commit that reached GitHub can't be taken back without a force-push. It pushes a plain fast-forward with the write token, leased on that head, and answers the fixer with the result, so replies saying what was fixed come only after a push that landed.
 - **Replies.** Thread replies (`pr.comment.reply`) and at most one PR comment go through api-proxy with markers, so a retry never posts twice.
 - **Reactions.** At most 5 a run (`pr.reaction.add: fixer-reactable`): the same four on a person's comment on the PR, never on mine, an agent's, or a bot's. Unlike the reviewer's `reactable`, it has no head check, since the fixer pushes before it reacts.
@@ -446,11 +446,11 @@ Running tests on every PR, including forks and first-time contributors, while po
 
 `config.yaml` (ConfigMap `jingles-config`) is three layers merged by `make engine-deploy-config`:
 
-- [`engine/deploy/settings.yaml`](engine/deploy/settings.yaml): the settings nothing per install changes: models, `review`, `fixer`, `assigner`, `ci_approver`, `issues`, `limits`, `alerts`, and the cluster wiring.
+- [`engine/deploy/settings.yaml`](engine/deploy/settings.yaml): the settings nothing per install changes: the engine's (models, `commit`, `limits`, `alerts`, retention, and the cluster wiring), the GitHub connection's (`posting`, `review`), and the agents' (`agent_settings`: `fixer`, `assigner`, `ci_rerunner`, `ci_approver`, `issues`).
 - `engine/deploy/jingles.env` (from [`jingles.env.example`](engine/deploy/jingles.env.example), gitignored): every per-install value, secrets included: namespace, the controller and adapter runtime images, StorageClass, my login, repos, tokens, the LiteLLM address and key, `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`, time zone, posting mode, the CI approver's mode, issue backfill, the alert sink, and agents to keep off.
 - [`config/agents/grants/`](config/agents/grants/): each agent's grant, the action vocabulary, and scopes.
 
-The engine's own reference for every key is `engine/internal/config`.
+The engine's own reference for every key is `engine/internal/config`. It types only the engine's settings. The agents' settings (`agent_settings`) are free-form: the engine never reads them, and CEL's `config` and a run's context see each at the top (`config.fixer.handle_ci_failures`), where a name the engine or a connection already uses is refused. A string that reads as a duration (`30m`, `3d`) is one. So a new agent setting is a line in `settings.yaml` and its use in an agent file or grant, never an engine change, and its defaults live in `settings.yaml` alone; what it may hold is for the agent's own CEL or script to check.
 
 ## 10. To verify
 
