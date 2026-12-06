@@ -72,7 +72,7 @@ owner: jgchn
 connections:
   github:
     adapter: github
-    repos: [inference-sim/inference-sim]
+    scope: [inference-sim/inference-sim]
     settings: { posting: { default: auto }, review: { ignore_checks: [codecov/patch] } }
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }

@@ -33,6 +33,8 @@ type checks struct {
 	dropped  map[string]error              // agents whose grants failed, and why
 	builtins map[string]adapter.Vocabulary // the built-ins' vocabularies
 	alerts   error                         // alerts: on its connection, as AlertsErr
+	// scopeLabels are the connections' adapters' Info.ScopeLabel, by connection.
+	scopeLabels map[string]string
 }
 
 // errNotChecked is a config no adapter has checked yet.
@@ -47,7 +49,7 @@ var errNotChecked = fmt.Errorf("config.yaml's connections are not checked yet: %
 // unchecked. c itself is unchanged.
 func (c *Config) Checked(ctx context.Context, ch Checker) *Config {
 	out := *c
-	out.checks = &checks{off: map[string]error{}, dropped: map[string]error{}, builtins: map[string]adapter.Vocabulary{}}
+	out.checks = &checks{off: map[string]error{}, dropped: map[string]error{}, builtins: map[string]adapter.Vocabulary{}, scopeLabels: map[string]string{}}
 	out.kinds = map[string][]adapter.KindSchema{}
 	out.connValues = maps.Clone(c.connValues)
 	out.Connections = make(map[string]*Connection, len(c.Connections))
@@ -86,9 +88,9 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		return err
 	}
 	c.kinds[name] = info.Kinds
+	c.checks.scopeLabels[name] = info.ScopeLabel
 	path := "connections." + name
 	raw := toCEL(reflect.ValueOf(cn.Settings)).(map[string]any)
-	raw["repos"] = toCEL(reflect.ValueOf(cn.Repos))
 	// The alerts connection's adapter checks alerts.to with the last check it
 	// gets; its problems are the alerts' (Alerts), not the connection's.
 	var alertTo string
@@ -100,7 +102,7 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		}
 	}
 	if info.ChecksSettings {
-		req := rpc.CheckRequest{Settings: raw}
+		req := rpc.CheckRequest{Settings: raw, Scope: cn.Scope}
 		if !info.ChecksActions {
 			req.AlertTo, alertTo = alertTo, ""
 		}
@@ -108,7 +110,14 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		if err := c.splitAlerts(err); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		delete(resp.Settings, "repos") // stays in Repos, which grants check against
+		// The adapter may add settings of its own (GitHub's repos), which CEL's
+		// config sees in place of an agent setting of the same name.
+		for _, k := range sortedKeys(resp.Settings) {
+			_, written := cn.Settings[k]
+			if _, ok := c.AgentSettings[k]; ok && !written {
+				return fmt.Errorf("%s: agent_settings.%s is a setting of the connection's adapter too", path, k)
+			}
+		}
 		cn.Settings = resp.Settings
 	}
 	c.connValues[name] = c.valuesOn(cn)
@@ -118,7 +127,7 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 	}
 	switch {
 	case info.ChecksActions:
-		req := rpc.CheckRequestOf(raw, defs)
+		req := rpc.CheckRequestOf(raw, cn.Scope, defs)
 		req.AlertTo = alertTo
 		resp, err := ch.Check(ctx, name, req)
 		if engadapter.Unavailable(err) {
@@ -137,8 +146,10 @@ func (c *Config) checkConnection(ctx context.Context, ch Checker, name string, c
 		}
 	case len(cn.Actions) > 0 || len(cn.Scopes) > 0:
 		return fmt.Errorf("%s: a %s connection has no actions or scopes", path, cn.Adapter)
+	case len(cn.Scope) > 0 && !info.ChecksSettings:
+		return fmt.Errorf("%s.scope: a %s connection takes none", path, cn.Adapter)
 	case alertTo != "":
-		req := rpc.CheckRequestOf(nil, defs)
+		req := rpc.CheckRequestOf(nil, nil, defs)
 		req.AlertTo = alertTo
 		_, err := ch.Check(ctx, name, req)
 		if err := c.splitAlerts(err); err != nil {

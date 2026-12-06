@@ -31,14 +31,15 @@ const (
 type Connection struct {
 	Name  string
 	Owner string // config.yaml's owner: my login
-	// Repos are the connection's repos: (GitHub's); empty for an adapter without.
-	Repos []string
+	// Scope is the connection's scope: what it reaches, as strings its adapter
+	// interprets (GitHub's repos); empty for an adapter without.
+	Scope []string
 	// Settings are the connection's settings: as Info.Settings returned them at
 	// load, with defaults filled in.
 	Settings map[string]any
 	// Values are CEL's config on the connection's subjects: config.yaml's
-	// settings, without connections and grants, with the connection's repos and
-	// settings at the top.
+	// settings, without connections and grants, with the connection's scope (at
+	// "scope") and settings at the top.
 	Values  map[string]any
 	Secrets map[string][]byte `json:"-"` // by role, such as write and read
 	Grants  map[string]Grant  // by agent
@@ -89,25 +90,25 @@ type ActionSpec struct {
 	// the watched ones).
 	Reach string `json:"reach,omitempty"`
 	// Targets are the targets a grant entry of the action may name besides
-	// TargetSubject (GitHub's TargetRepo); none means only the subject.
-	Targets []string `json:"targets,omitempty"`
+	// TargetSubject (GitHub's repo), each with how the run's prompt describes
+	// what an entry with it reaches; none means only the subject.
+	Targets map[string]string `json:"targets,omitempty"`
 }
 
 // ScopeSpec is one scope of a connection's vocabulary.
 type ScopeSpec struct {
 	// Target is what a write under the scope may reach off the subject's
-	// connection (TargetRepo); "" for nothing, so such a grant is refused at load.
+	// connection (GitHub's repo); "" for nothing, so such a grant is refused at
+	// load.
 	Target string `json:"target,omitempty"`
 	// Describe, when set, is how the run's prompt describes what a write under
 	// the scope reaches.
 	Describe string `json:"describe,omitempty"`
 }
 
-// Grant entry targets, as Act.Target and ScopeSpec.Target carry them.
-const (
-	TargetSubject = "subject" // the default: only the run's subject
-	TargetRepo    = "repo"    // the subject's repo, or off its connection the connection's repos
-)
+// TargetSubject is the default grant entry target, only the run's subject. The
+// others are an adapter's own (ActionSpec.Targets).
+const TargetSubject = "subject"
 
 // EndAction is an action an agent file's ends: do: may name, carried out by the
 // adapter on the run's subject. The grant must list Grant under act:.
@@ -127,11 +128,13 @@ type Info struct {
 	Kinds []KindSchema
 	// EndActions are keyed by their full name, <adapter>.<action>.
 	EndActions map[string]EndAction
-	// Settings checks a connection's settings when config.yaml loads: the
-	// connection's settings: block, keyed as there, with its repos: at "repos".
-	// It returns them with defaults filled in, as CEL's config and Open see
-	// them; an error fails the load. Nil means the adapter takes them as written.
-	Settings func(settings map[string]any) (map[string]any, error)
+	// Settings checks a connection's settings and scope when config.yaml loads:
+	// the connection's settings: block, keyed as there, and its scope: list. It
+	// returns the settings with defaults filled in, as CEL's config and Open see
+	// them (it may add keys of its own, as GitHub's repos from the scope); an
+	// error fails the load. Nil means the adapter takes settings as written and
+	// no scope.
+	Settings func(settings map[string]any, scope []string) (map[string]any, error)
 	// Actions, when set, means the adapter's connections have actions (and maybe
 	// scopes): it checks a connection's Definitions when config.yaml loads and
 	// returns its Vocabulary; an error fails the load. Each error of a joined
@@ -180,8 +183,8 @@ type Info struct {
 	// SecretEnv are environment variable names a run pod must not pass to the
 	// agent, beyond the ones the engine strips by pattern (*_TOKEN, *_KEY).
 	SecretEnv []string
-	// ScopeLabel names the connection's scope: entries in a run's prompt
-	// (GitHub's Repos); "" means Scope.
+	// ScopeLabel names the connection's scope: in a run's prompt (GitHub's
+	// Repos); "" means Scope.
 	ScopeLabel string
 }
 

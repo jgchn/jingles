@@ -299,11 +299,12 @@ func ValidType(t adapter.Type) error {
 	return fmt.Errorf("unknown type %q", t.Kind)
 }
 
-// CheckRequest is POST /v1/check: a connection's settings as config.yaml has
-// them, for Info.Settings, its Definitions, for Info.Actions, and for the
-// alerts connection its alerts.to, for Info.AlertTo.
+// CheckRequest is POST /v1/check: a connection's settings and scope as
+// config.yaml has them, for Info.Settings, its Definitions, for Info.Actions,
+// and for the alerts connection its alerts.to, for Info.AlertTo.
 type CheckRequest struct {
 	Settings map[string]any `json:"settings,omitempty"`
+	Scope    []string       `json:"scope,omitempty"`
 	// AlertTo, when set, is alerts.to for the connection, for Info.AlertTo.
 	AlertTo string                     `json:"alert_to,omitempty"`
 	Actions map[string]json.RawMessage `json:"actions,omitempty"`
@@ -313,9 +314,9 @@ type CheckRequest struct {
 	Images  []string                   `json:"images,omitempty"`
 }
 
-// CheckRequestOf is the check of settings and d.
-func CheckRequestOf(settings map[string]any, d adapter.Definitions) CheckRequest {
-	return CheckRequest{Settings: settings, Actions: d.Actions, Scopes: d.Scopes, Secrets: d.Secrets, Values: d.Values, Images: d.Images}
+// CheckRequestOf is the check of settings, scope, and d.
+func CheckRequestOf(settings map[string]any, scope []string, d adapter.Definitions) CheckRequest {
+	return CheckRequest{Settings: settings, Scope: scope, Actions: d.Actions, Scopes: d.Scopes, Secrets: d.Secrets, Values: d.Values, Images: d.Images}
 }
 
 // Definitions are the request's Definitions.

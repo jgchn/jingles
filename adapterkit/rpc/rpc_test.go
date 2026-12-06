@@ -243,13 +243,13 @@ func mustJSON(t *testing.T, v any) string {
 func TestConnectionRoundTrip(t *testing.T) {
 	at := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	c := adapter.Connection{
-		Name: "github", Owner: "jo", Repos: []string{"o/r"}, Settings: map[string]any{"posting": map[string]any{"default": "manual"}},
+		Name: "github", Owner: "jo", Scope: []string{"o/r"}, Settings: map[string]any{"posting": map[string]any{"default": "manual"}},
 		Values: map[string]any{
 			"stale": 36 * time.Hour, "max": int64(3), "ratio": 0.5, "at": at, "list": []any{"a", time.Second},
 			"odd": map[string]any{"$duration": "not a tag", "n": int64(1)}, "none": nil,
 		},
 		Secrets: map[string][]byte{"write": []byte("token")},
-		Grants:  map[string]adapter.Grant{"bot": {Agent: "bot", Repos: []string{"o/r"}}},
+		Grants:  map[string]adapter.Grant{"bot": {Agent: "bot", Scope: []string{"o/r"}}},
 		Actions: map[string]json.RawMessage{"pr.read": json.RawMessage(`{"rest":[{"method":"GET"}]}`)},
 		DataDir: "/data/adapters/github", RunsDir: "/data/runs",
 	}

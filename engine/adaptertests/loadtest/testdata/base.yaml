@@ -25,7 +25,7 @@ connections:
   github:
     adapter: github
     secrets: { write: jingles-github, read: jingles-github-read }
-    repos:
+    scope:
       - inference-sim/inference-sim
       - inference-sim/accuracy-dashboard
     settings:

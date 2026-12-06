@@ -50,8 +50,15 @@ func Info() adapter.Info {
 			}},
 		},
 		EndActions: map[string]adapter.EndAction{EndClose: {Kind: KindItem, Grant: "item.close"}},
-		Actions:    checkActions,
-		Reactions:  []string{"eyes", "+1"},
+		// Settings are taken as written, and any scope.
+		Settings: func(s map[string]any, _ []string) (map[string]any, error) {
+			if s == nil {
+				s = map[string]any{}
+			}
+			return s, nil
+		},
+		Actions:   checkActions,
+		Reactions: []string{"eyes", "+1"},
 	}
 }
 
@@ -65,21 +72,22 @@ func init() {
 
 const snapshotType = "fake.subject"
 
-// checkActions is Info.Actions: an action is {read, target} and a scope
-// {target}, both optional, each just what the core checks grants against.
+// checkActions is Info.Actions: an action is {read, target, targets} and a
+// scope {target}, all optional, each just what the core checks grants against.
 func checkActions(d adapter.Definitions) (adapter.Vocabulary, error) {
 	v := adapter.Vocabulary{Actions: map[string]adapter.ActionSpec{}, Scopes: map[string]adapter.ScopeSpec{}}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(d.Actions)) {
 		var a struct {
-			Read   bool   `json:"read"`
-			Target string `json:"target"`
+			Read    bool              `json:"read"`
+			Target  string            `json:"target"`
+			Targets map[string]string `json:"targets"`
 		}
 		if err := strict(d.Actions[name], &a); err != nil {
 			errs = append(errs, fmt.Errorf("actions.%s: %w", name, err))
 			continue
 		}
-		v.Actions[name] = adapter.ActionSpec{Read: a.Read, Target: a.Target}
+		v.Actions[name] = adapter.ActionSpec{Read: a.Read, Target: a.Target, Targets: a.Targets}
 	}
 	for _, name := range slices.Sorted(maps.Keys(d.Scopes)) {
 		var s struct {

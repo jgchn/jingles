@@ -77,7 +77,7 @@ type Config struct {
 	loc    *time.Location
 	quiet  *timeRange
 	values map[string]any // the settings, without connections and agents
-	// connValues is values as seen from each connection: its repos and settings
+	// connValues is values as seen from each connection: its scope and settings
 	// added at the top, so config.review.approve keeps reading as before.
 	connValues map[string]map[string]any
 	// checks is what its adapters said of it (Checked); nil before.
@@ -85,14 +85,18 @@ type Config struct {
 	kinds  map[string][]adapter.KindSchema // each origin's, as its adapter reported them
 }
 
-// Connection is one configured use of an adapter: its Secrets, repos, settings,
+// Connection is one configured use of an adapter: its Secrets, scope, settings,
 // action vocabulary, and scopes.
 type Connection struct {
 	Adapter string `yaml:"adapter"`
 	// Secrets maps a role (write, read) to the Kubernetes Secret holding it,
 	// which only the connection's adapter pod mounts.
 	Secrets map[string]string `yaml:"secrets"`
-	Repos   []string          `yaml:"repos"`
+	// Scope is what the connection reaches, strings its adapter interprets
+	// (GitHub's repos). Repos is its deprecated spelling, which load moves to
+	// Scope.
+	Scope []string `yaml:"scope"`
+	Repos []string `yaml:"repos"`
 	// Settings are the adapter's, which only it reads: as written, and once
 	// its adapter checked them (Checked), as it returned them (with defaults).
 	Settings map[string]any `yaml:"settings"`
@@ -313,12 +317,21 @@ func (c *Config) AdapterURL(conn string) string {
 	return strings.ReplaceAll(c.Cluster.AdapterURL, "{connection}", conn)
 }
 
-// Repos is connection conn's repos.
-func (c *Config) Repos(conn string) []string {
+// Scope is connection conn's scope.
+func (c *Config) Scope(conn string) []string {
 	if cn := c.Connections[conn]; cn != nil {
-		return cn.Repos
+		return cn.Scope
 	}
 	return nil
+}
+
+// ScopeLabel is how a run's prompt names connection conn's scope, as its
+// adapter reported it (Checked); Scope by default.
+func (c *Config) ScopeLabel(conn string) string {
+	if c.checks != nil && c.checks.scopeLabels[conn] != "" {
+		return c.checks.scopeLabels[conn]
+	}
+	return "Scope"
 }
 
 // Grant is agent's grant on connection conn, or nil.
@@ -356,7 +369,7 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 		return out
 	}
 	out.Subjects = strings.TrimSpace(g.Subjects.Source)
-	out.Repos = g.Repos
+	out.Scope = g.Scope
 	conv := func(es []GrantEntry, write bool) []adapter.Act {
 		l := make([]adapter.Act, len(es))
 		for i, e := range es {
@@ -372,7 +385,7 @@ func (c *Config) AdapterGrant(agent, conn string) adapter.Grant {
 }
 
 // AdapterConnection is what connection name is opened with, apart from its
-// secrets, which the controller reads from their mounts: the owner, its repos,
+// secrets, which the controller reads from their mounts: the owner, its scope,
 // settings, CEL values, actions and scopes as written, and each agent's grant
 // on it. ok is false when there is no such connection.
 func (c *Config) AdapterConnection(name string) (adapterName string, conn adapter.Connection, ok bool) {
@@ -381,7 +394,7 @@ func (c *Config) AdapterConnection(name string) (adapterName string, conn adapte
 		return "", adapter.Connection{}, false
 	}
 	conn = adapter.Connection{
-		Name: name, Owner: c.Owner, Repos: cn.Repos, Values: c.Values(name),
+		Name: name, Owner: c.Owner, Scope: cn.Scope, Values: c.Values(name),
 		Settings: toCEL(reflect.ValueOf(cn.Settings)).(map[string]any),
 		Actions:  cn.Actions, Scopes: cn.Scopes, Grants: map[string]adapter.Grant{},
 	}
@@ -422,13 +435,13 @@ func (c *Config) CommitIdentity(reported *core.Identity) core.Identity {
 	return id
 }
 
-// GrantRepos is the repos an agent's watch on conn runs over: its grant's, or
-// every repo of the connection.
-func (c *Config) GrantRepos(agent, conn string) []string {
-	if g := c.Grant(agent, conn); g != nil && len(g.Repos) > 0 {
-		return g.Repos
+// GrantScope is the scope an agent's grant on conn reaches: its own, or the
+// connection's whole scope.
+func (c *Config) GrantScope(agent, conn string) []string {
+	if g := c.Grant(agent, conn); g != nil && len(g.Scope) > 0 {
+		return g.Scope
 	}
-	return c.Repos(conn)
+	return c.Scope(conn)
 }
 
 // CallLimit is the most successful calls of one grant entry per run.
@@ -452,12 +465,16 @@ type Grant struct {
 	// Subjects is the CEL predicate a subject must meet before a run starts and on
 	// every call; absent means every subject the agent's watch finds. Only the
 	// agent's source connection has one.
-	Subjects policy.Expr  `yaml:"subjects"`
-	Repos    []string     `yaml:"repos"`
-	Read     []GrantEntry `yaml:"read"` // no scopes; max and target as in act:
-	Act      []GrantEntry `yaml:"act"`
-	// Target is the default target of the entries that name none: target: repo
-	// lets a grant off the subject's connection read within its repos.
+	Subjects policy.Expr `yaml:"subjects"`
+	// Scope is the part of the connection's scope the grant reaches; empty means
+	// all of it. Repos is its deprecated spelling, which load moves to Scope.
+	Scope []string     `yaml:"scope"`
+	Repos []string     `yaml:"repos"`
+	Read  []GrantEntry `yaml:"read"` // no scopes; max and target as in act:
+	Act   []GrantEntry `yaml:"act"`
+	// Target is the default target of the entries that name none (GitHub's
+	// target: repo lets a grant off the subject's connection read within its
+	// repos).
 	Target string `yaml:"target"`
 }
 
@@ -476,27 +493,12 @@ func entry(es []GrantEntry, action string) *GrantEntry {
 	return nil
 }
 
-// RepoWide reports whether any entry may name another number in the subject's
-// repo (target: repo).
-func (g *Grant) RepoWide() bool {
-	for _, es := range [][]GrantEntry{g.Read, g.Act} {
-		for _, e := range es {
-			if e.Target == TargetRepo {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// Grant entry targets. On the subject's own connection an entry is bound to the
-// subject, and repo widens it to the subject's repo. On any other connection
-// there is no subject to bind to, so an entry must name its reach: a read
-// target: repo (the connection's repos), a write a scope with a target.
-const (
-	TargetSubject = adapter.TargetSubject // the default: only the run's subject
-	TargetRepo    = adapter.TargetRepo    // the subject's repo, or off its connection the connection's repos
-)
+// TargetSubject is the default grant entry target. On the subject's own
+// connection an entry is bound to the subject, and one of its action's Targets
+// widens it. On any other connection there is no subject to bind to, so an
+// entry must name its reach: a read one of its action's Targets, a write a
+// scope with a target.
+const TargetSubject = adapter.TargetSubject
 
 // GrantEntry is one read: or act: entry, written as `action`, `action: scope`, or
 // `action: {scope, max, target}`.
@@ -504,5 +506,5 @@ type GrantEntry struct {
 	Action string
 	Scope  string // "" for none
 	Max    int    // 0 means Limits.CallsPerRun
-	Target string // TargetSubject or TargetRepo
+	Target string // TargetSubject or one of the action's Targets
 }

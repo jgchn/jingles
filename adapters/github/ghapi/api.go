@@ -294,7 +294,7 @@ func entry(es []adapter.Act, action string) *adapter.Act {
 func (c *call) repoWide() bool {
 	for _, es := range [][]adapter.Act{c.grant.Read, c.grant.Act} {
 		for _, e := range es {
-			if e.Target == adapter.TargetRepo {
+			if e.Target == ghconf.TargetRepo {
 				return true
 			}
 		}
@@ -308,9 +308,9 @@ func (c *call) mode(author string) ghadapter.Mode { return c.set.Mode(author) }
 // inRepos reports whether repo is one the grant reaches on this connection: its
 // repos, else the connection's.
 func (c *call) inRepos(repo string) bool {
-	repos := c.grant.Repos
+	repos := c.grant.Scope
 	if len(repos) == 0 {
-		repos = c.cn.Repos
+		repos = c.cn.Scope
 	}
 	return watched(repos, repo)
 }

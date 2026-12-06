@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/rpc"
 	"github.com/jgchn/jingles/adapters/github/client"
@@ -73,7 +72,7 @@ func (p *API) authorize(ctx context.Context, c *call, req *Request, a *ghconf.Ac
 	// On the subject's connection a write is bound to the subject unless its own
 	// entry says target: repo; a scope's target applies only off it.
 	mode := bindSubject
-	if s := c.voc.Scopes[e.Scope]; e.Target == adapter.TargetRepo || (!c.own && s != nil && s.Target == adapter.TargetRepo) {
+	if s := c.voc.Scopes[e.Scope]; e.Target == ghconf.TargetRepo || (!c.own && s != nil && s.Target == ghconf.TargetRepo) {
 		mode = bindRepo
 	}
 	if ref := p.bind(ctx, c, req, mode); ref != nil {
@@ -306,25 +305,25 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 	var ref *refusal
 	switch {
 	case !c.own:
-		if e.Target != adapter.TargetRepo {
+		if e.Target != ghconf.TargetRepo {
 			ref = deny("%s is off the subject's connection, so its grant entry needs target: repo", req.Action)
 		} else {
 			ref = p.bind(ctx, c, req, bindRepo)
 		}
 	case req.Repo == "":
-		if req.GraphQL || e.Target != adapter.TargetRepo {
+		if req.GraphQL || e.Target != ghconf.TargetRepo {
 			ref = deny("%s names no repo; only a REST read whose grant entry has target: repo may", req.Action)
 		}
 	case a.Token == ghconf.TokenPublic:
 		token = ghcore.TokenPublic
-		if watched(c.cn.Repos, req.Repo) {
+		if watched(c.cn.Scope, req.Repo) {
 			ref = deny("%s reads only repos outside the watched ones", req.Action)
 		}
 	case req.GraphQL && req.Field == "repository":
-		if !watched(c.cn.Repos, req.Repo) {
+		if !watched(c.cn.Scope, req.Repo) {
 			ref = deny("%s reads only the watched repos", req.Action)
 		}
-	case e.Target == adapter.TargetRepo:
+	case e.Target == ghconf.TargetRepo:
 		ref = p.bind(ctx, c, req, bindRepo)
 	default:
 		ref = p.bind(ctx, c, req, bindRead)

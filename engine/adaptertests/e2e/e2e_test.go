@@ -121,12 +121,12 @@ owner: jgchn
 connections:
   github:
     adapter: github
-    repos: [inference-sim/inference-sim]
+    scope: [inference-sim/inference-sim]
     settings: { posting: { default: auto }, review: { include_team_requests: false, approve: true } }
   github-alerts:
     adapter: github
     secrets: { write: jingles-github-alerts }
-    repos: [jgchn/jingles]
+    scope: [jgchn/jingles]
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
 alerts: { connection: github-alerts, to: "jgchn/jingles#1", quiet_hours: "" }

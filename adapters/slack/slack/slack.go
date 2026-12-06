@@ -78,12 +78,12 @@ var Info = adapter.Info{
 	},
 }
 
-// checkSettings is Info.Settings: a Slack connection has no settings or repos.
-func checkSettings(raw map[string]any) (map[string]any, error) {
-	for k, v := range raw {
-		if l, _ := v.([]any); k == "repos" && len(l) == 0 {
-			continue
-		}
+// checkSettings is Info.Settings: a Slack connection has no settings or scope.
+func checkSettings(raw map[string]any, scope []string) (map[string]any, error) {
+	if len(scope) > 0 {
+		return nil, errors.New("a slack connection takes no scope")
+	}
+	for k := range raw {
 		return nil, fmt.Errorf("a slack connection takes no %s", k)
 	}
 	return map[string]any{}, nil

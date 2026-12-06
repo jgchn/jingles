@@ -44,14 +44,14 @@ func (c *Config) valuesOn(cn *Connection) map[string]any {
 	return out
 }
 
-// connSettings is a connection's settings with its repos beside them, as CEL sees
-// them.
+// connSettings is a connection's settings with its scope beside them, as CEL
+// sees them.
 func connSettings(cn *Connection) map[string]any {
 	out := map[string]any{}
 	for k, v := range toCEL(reflect.ValueOf(cn.Settings)).(map[string]any) {
 		out[k] = v
 	}
-	out["repos"] = toCEL(reflect.ValueOf(cn.Repos))
+	out["scope"] = toCEL(reflect.ValueOf(cn.Scope))
 	return out
 }
 

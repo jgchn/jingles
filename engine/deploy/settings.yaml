@@ -22,6 +22,7 @@ connections:
   github:
     adapter: github
     secrets: { write: jingles-github, read: jingles-github-read }   # configure renders both
+    # scope: the repos, owner/name; configure renders it from REPOS
     settings:
       posting:
         default: auto              # auto: reviews, reactions, and actions go out; manual: every action but a review waits for me

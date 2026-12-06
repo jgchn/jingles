@@ -175,7 +175,7 @@ func FullInfo(things *Things) adapter.Info {
 		Capabilities: []adapter.Capability{adapter.CapSource, adapter.CapAPI, adapter.CapWorkspace, adapter.CapUpkeep},
 		Kinds:        []adapter.KindSchema{ThingSchema},
 		EndActions:   map[string]adapter.EndAction{EndFinish: {Kind: KindThing, Grant: "thing.finish"}},
-		Settings: func(s map[string]any) (map[string]any, error) {
+		Settings: func(s map[string]any, _ []string) (map[string]any, error) {
 			out := maps.Clone(s)
 			if out == nil {
 				out = map[string]any{}

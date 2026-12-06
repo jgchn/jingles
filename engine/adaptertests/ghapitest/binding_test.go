@@ -129,7 +129,7 @@ func TestReadsWithoutARepo(t *testing.T) {
 	if res := h.do(token, "GET", "/github/user/teams", nil); res.status != 403 || !strings.Contains(res.refused(), "target: repo") {
 		t.Errorf("no target: repo: %d %s", res.status, res.body)
 	}
-	h.cfg.Grant("reader", "github").ReadEntry("user.teams.read").Target = config.TargetRepo
+	h.cfg.Grant("reader", "github").ReadEntry("user.teams.read").Target = ghconf.TargetRepo
 	if res := h.do(token, "GET", "/github/user/teams", nil); res.status != 200 {
 		t.Errorf("target: repo: %d %s", res.status, res.body)
 	}

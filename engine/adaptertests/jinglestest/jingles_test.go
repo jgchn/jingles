@@ -33,7 +33,7 @@ owner: jgchn
 connections:
   github:
     adapter: github
-    repos: [o/r]
+    scope: [o/r]
     actions:
       pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
 llm: { base_url: "http://litellm" }

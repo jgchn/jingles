@@ -11,7 +11,8 @@ import (
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 )
 
-// A source takes ignore_checks, a config key, and nothing else.
+// A source takes ignore_checks, a config key listing check names, and nothing
+// else.
 func TestSourceOptions(t *testing.T) {
 	if _, err := ghadapter.Options(ghcore.KindPR, time.Minute, map[string]any{"ignore_checks": "review.ignore_checks"}); err != nil {
 		t.Errorf("a config key: %v", err)
@@ -22,6 +23,8 @@ func TestSourceOptions(t *testing.T) {
 	}{
 		{map[string]any{"ignore_checks": []any{"codecov"}}, "config.yaml key"},
 		{map[string]any{"ignore_checks": "Review"}, "config.yaml key"},
+		// A key the settings do not make a list would ignore nothing.
+		{map[string]any{"ignore_checks": "review.approve"}, "does not list check names"},
 		{map[string]any{"tz": "UTC"}, "takes no tz"},
 	} {
 		if _, err := ghadapter.Options(ghcore.KindPR, time.Minute, tc.opts); err == nil || !strings.Contains(err.Error(), tc.want) {

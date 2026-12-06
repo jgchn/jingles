@@ -15,7 +15,7 @@ owner: jgchn
 connections:
   github:
     adapter: github
-    repos: [inference-sim/inference-sim, inference-sim/accuracy-dashboard]
+    scope: [inference-sim/inference-sim, inference-sim/accuracy-dashboard]
 llm: { base_url: "http://litellm" }
 images: { agent: agent-img, sandbox: sandbox-img }
 `

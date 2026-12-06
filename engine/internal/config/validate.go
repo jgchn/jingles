@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -145,6 +146,7 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		// connection's name alone.
 		e.add(path, "a connection of adapter %s is named %s or %s-<suffix>", cn.Adapter, cn.Adapter, cn.Adapter)
 	}
+	cn.Scope = scopeAlias(path, cn.Scope, &cn.Repos, e)
 	for role, secret := range cn.Secrets {
 		if !secretRoleRE.MatchString(role) || !secretNameRE.MatchString(secret) || len(secret) > 63 {
 			e.add(path+".secrets."+role, "want a lowercase role naming a Secret, got %s: %q", role, secret)
@@ -153,6 +155,19 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 		}
 	}
 	c.connValues[name] = c.valuesOn(cn)
+}
+
+// scopeAlias is scope, or the deprecated repos: in its place, which it clears;
+// both is an error.
+func scopeAlias(path string, scope []string, repos *[]string, e *errs) []string {
+	switch {
+	case len(*repos) > 0 && len(scope) > 0:
+		e.add(path, "scope and the deprecated repos: write scope: alone")
+	case len(*repos) > 0:
+		scope = *repos
+	}
+	*repos = nil
+	return scope
 }
 
 // unjoin is a joined error's errors; nil for nil.
@@ -202,8 +217,9 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 			e.add(path+".subjects", "only the source's connection (%s) has subjects", orNone(conn))
 		}
 		for i, en := range g.Read {
-			if en.Target != TargetRepo && !ownTarget(c.Actions(other)[en.Action]) {
-				e.add(fmt.Sprintf("%s.read[%d]", path, i), "%s is off the subject's connection (%s), so it needs target: repo (the connection's repos)", en.Action, orNone(conn))
+			a := c.Actions(other)[en.Action]
+			if (en.Target == "" || en.Target == TargetSubject) && !ownTarget(a) {
+				e.add(fmt.Sprintf("%s.read[%d]", path, i), "%s is off the subject's connection (%s), so it needs a target:%s", en.Action, orNone(conn), targetChoices(a))
 			}
 		}
 		for i, en := range g.Act {
@@ -224,6 +240,14 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 // repo to bind to and is read whole, bounded by the API's window).
 // An unknown action's zero spec names none.
 func ownTarget(a adapter.ActionSpec) bool { return a.Target != "" }
+
+// targetChoices lists the targets a grant entry of a may name, for a message.
+func targetChoices(a adapter.ActionSpec) string {
+	if len(a.Targets) == 0 {
+		return " (it has none)"
+	}
+	return " " + strings.Join(slices.Sorted(maps.Keys(a.Targets)), " or ")
+}
 
 func orNone(conn string) string {
 	if conn == "" {
@@ -271,15 +295,14 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 	if !g.Subjects.IsZero() {
 		e.wrap(path+".subjects", g.Subjects.Compile(policy.MustEnv(policy.SubjectVars...), true))
 	}
-	for i, r := range g.Repos {
-		if !slices.Contains(c.Repos(conn), r) {
-			e.add(fmt.Sprintf("%s.repos[%d]", path, i), "%q is not a repo of connection %s", r, conn)
+	g.Scope = scopeAlias(path, g.Scope, &g.Repos, e)
+	for i, s := range g.Scope {
+		if !slices.Contains(c.Scope(conn), s) {
+			e.add(fmt.Sprintf("%s.scope[%d]", path, i), "%q is not in connection %s's scope", s, conn)
 		}
 	}
-	if g.Target != "" && g.Target != TargetSubject && g.Target != TargetRepo {
-		e.add(path+".target", "must be subject or repo, got %q", g.Target)
-	}
-	// The grant's target is the default of its entries.
+	// The grant's target is the default of its entries; what a target may be is
+	// the action's (checkGrant).
 	for _, es := range [][]GrantEntry{g.Read, g.Act} {
 		for i := range es {
 			if es[i].Target == "" {
@@ -295,9 +318,6 @@ func (c *Config) validateGrant(path, conn string, g *Grant, e *errs) {
 			p := fmt.Sprintf("%s.%s[%d]", path, x.name, i)
 			if x.name == "read" && en.Scope != "" {
 				e.add(p, "reads take no scope")
-			}
-			if en.Target != "" && en.Target != TargetSubject && en.Target != TargetRepo {
-				e.add(p, "target must be subject or repo, got %q", en.Target)
 			}
 			if slices.IndexFunc(x.es, func(o GrantEntry) bool { return o.Action == en.Action }) != i {
 				// Two entries for one action would make matching ambiguous.
@@ -324,6 +344,12 @@ func (c *Config) checkGrant(path, conn string, g *Grant, e *errs) {
 		e.wrap(path+".subjects", err)
 	}
 	actions, scopes := c.Actions(conn), c.Scopes(conn)
+	// An entry's target is subject or one its action names.
+	target := func(p string, en GrantEntry, a adapter.ActionSpec) {
+		if _, ok := a.Targets[en.Target]; en.Target != "" && en.Target != TargetSubject && !ok {
+			e.add(p, "target must be subject or one of %s's targets:%s, got %q", en.Action, targetChoices(a), en.Target)
+		}
+	}
 	for i, en := range g.Read {
 		p := fmt.Sprintf("%s.read[%d]", path, i)
 		switch a, ok := actions[en.Action]; {
@@ -331,6 +357,8 @@ func (c *Config) checkGrant(path, conn string, g *Grant, e *errs) {
 			e.add(p, "unknown action %q", en.Action)
 		case !a.Read:
 			e.add(p, "%s is not a read action; grant it under act:", en.Action)
+		default:
+			target(p, en, a)
 		}
 	}
 	for i, en := range g.Act {
@@ -340,6 +368,8 @@ func (c *Config) checkGrant(path, conn string, g *Grant, e *errs) {
 			e.add(p, "unknown action %q", en.Action)
 		case a.Read:
 			e.add(p, "%s is a read action; grant it under read:", en.Action)
+		default:
+			target(p, en, a)
 		}
 		if _, ok := scopes[en.Scope]; en.Scope != "" && !ok {
 			e.add(p, "unknown scope %q", en.Scope)
@@ -378,7 +408,7 @@ func (r *timeRange) contains(t time.Time) bool {
 func (c *Config) validateAgentSettings(e *errs) {
 	engine := toCEL(reflect.ValueOf(*c)).(map[string]any)
 	for _, k := range sortedKeys(c.AgentSettings) {
-		if _, ok := engine[k]; ok || k == "repos" {
+		if _, ok := engine[k]; ok || k == "scope" {
 			e.add("agent_settings."+k, "is an engine setting's name")
 		}
 		for _, name := range sortedKeys(c.Connections) {

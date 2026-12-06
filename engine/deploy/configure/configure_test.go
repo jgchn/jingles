@@ -97,7 +97,7 @@ func TestRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.yaml: %v", err)
 	}
-	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Repos("github")) != 2 ||
+	if cfg.Owner != "octo" || cfg.Namespace != "jingles-test" || len(cfg.Scope("github")) != 2 ||
 		cfg.Settings("github")["posting"].(map[string]any)["default"] != "auto" || cfg.Alerts.Connection != alertsSlackConn || cfg.Alerts.To != alertsWebhook ||
 		cfg.Images["agent"] != "ghcr.io/example/jingles:"+sha || cfg.Images["sandbox"] != cfg.Images["agent"] {
 		t.Errorf("config = %+v", cfg)
@@ -156,7 +156,7 @@ func TestRenderRefuses(t *testing.T) {
 		"unknown agent":    {env(t, map[string]string{"DISABLE_AGENTS": "pr-nobody"}), "no grant for pr-nobody"},
 		"bad webhook":      {env(t, map[string]string{"SLACK_WEBHOOK_URL": "https://evil.example"}), "hooks.slack.com"},
 		"github sink":      {env(t, map[string]string{"ALERT_SINK": "github"}), "ALERT_ISSUE and GITHUB_ALERTS_TOKEN"},
-		"bad repo":         {env(t, map[string]string{"REPOS": "nope"}), "want owner/name"},
+		"bad repo":         {env(t, map[string]string{"REPOS": "nope"}), "want a repo, owner/name"},
 		"bad deps cidr":    {env(t, map[string]string{"DEPS_EGRESS_CIDRS": "1.2.3.4"}), "not a CIDR"},
 		"moving runtime":   {env(t, map[string]string{"RUNTIME_IMAGE": "ghcr.io/example/runtime:latest"}), "RUNTIME_IMAGE tag"},
 		"bad memory":       {env(t, map[string]string{"ADAPTER_MEMORY": "github=1G"}), "ADAPTER_MEMORY"},

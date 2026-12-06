@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapters/github/ghconf"
 	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
@@ -16,10 +17,10 @@ import (
 func TestCallsOffTheSubjectsConnection(t *testing.T) {
 	h := newHarness(t)
 	b := *h.cfg.Connections["github"]
-	b.Repos = []string{"other/b"}
+	b.Scope = []string{"other/b"}
 	h.cfg.Connections["github-b"] = &b
 	h.cfg.Agents["tester"]["github-b"] = &config.Grant{Read: []config.GrantEntry{
-		{Action: "pr.read", Target: config.TargetRepo},
+		{Action: "pr.read", Target: ghconf.TargetRepo},
 		{Action: "pr.files.read"}, // config.yaml refuses this at load; the proxy does too
 	}}
 	ghB := newFakeGitHub()

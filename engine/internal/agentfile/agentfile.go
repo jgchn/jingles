@@ -240,7 +240,7 @@ var tools = map[string]struct{ needsWriteCheckout bool }{
 
 // grantKeys may never appear in an agent file: a prompt change must not be able
 // to widen what an agent may do.
-var grantKeys = []string{"subjects", "repos", "read", "act", "grant", "grants", "scopes", "actions", "images"}
+var grantKeys = []string{"subjects", "scope", "repos", "read", "act", "grant", "grants", "scopes", "actions", "images"}
 
 // installKeys are the only frontmatter keys claude --agent sees, as today.
 var installKeys = []string{"name", "description", "tools", "model"}

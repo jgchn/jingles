@@ -100,7 +100,7 @@ owner: jgchn
 connections:
   fake:
     adapter: fake
-    repos: [` + testRepo + `]
+    scope: [` + testRepo + `]
 llm: { base_url: "https://litellm.test" }
 models: { default: opus-internal }
 images: { agent: img, sandbox: img }

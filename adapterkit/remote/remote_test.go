@@ -100,7 +100,7 @@ func TestInfoAndCheck(t *testing.T) {
 		t.Errorf("info is %+v", info)
 	}
 	defs := adapter.Definitions{Actions: map[string]json.RawMessage{adaptertest.ActionRead: json.RawMessage(`{}`)}}
-	resp, err := r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{}, defs))
+	resp, err := r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{}, nil, defs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,14 +110,14 @@ func TestInfoAndCheck(t *testing.T) {
 	// Every problem is its own part of the error, settings' and definitions'.
 	defs.Actions["thing.burn"] = json.RawMessage(`{}`)
 	defs.Actions["thing.melt"] = json.RawMessage(`{}`)
-	_, err = r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{"color": 3}, defs))
+	_, err = r.Client.Check(ctx, rpc.CheckRequestOf(map[string]any{"color": 3}, nil, defs))
 	if parts, ok := err.(interface{ Unwrap() []error }); !ok || len(parts.Unwrap()) != 3 || !strings.Contains(err.Error(), "actions.thing.burn:") {
 		t.Errorf("bad settings and actions: %v", err)
 	}
 
 	// alerts.to is checked against the definitions, and only when given.
 	defs = adapter.Definitions{Secrets: []string{"room"}}
-	req := rpc.CheckRequestOf(map[string]any{}, defs)
+	req := rpc.CheckRequestOf(map[string]any{}, nil, defs)
 	req.AlertTo = "room"
 	if _, err := r.Client.Check(ctx, req); err != nil {
 		t.Errorf("alerts.to room: %v", err)

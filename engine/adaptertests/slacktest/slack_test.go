@@ -36,7 +36,7 @@ images: { agent: a, sandbox: s }
 connections:
   github:
     adapter: github
-    repos: [o/r]
+    scope: [o/r]
     actions:
       pr.read: { rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }] }
   slack-digest:

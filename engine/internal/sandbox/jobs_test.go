@@ -38,7 +38,7 @@ owner: jgchn
 connections:
   fake:
     adapter: fake
-    repos: [%s]
+    scope: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: %q }
 cluster: { data_dir: %s }

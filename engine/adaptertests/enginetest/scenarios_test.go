@@ -889,7 +889,7 @@ func TestScenarios(t *testing.T) {
 			// test_auth_error_alerts_and_other_repos_continue,
 			// test_failing_repo_does_not_stop_other_repos_or_sweep
 			name:  "a repo whose listing fails alerts and spares the other repos",
-			edits: []func(*string, map[string]string){withConfig("repos: [inference-sim/inference-sim]", "repos: [inference-sim/other, inference-sim/inference-sim]")},
+			edits: []func(*string, map[string]string){withConfig("scope: [inference-sim/inference-sim]", "scope: [inference-sim/other, inference-sim/inference-sim]")},
 			run: func(t *testing.T, h *harness) {
 				h.gh.listErr["inference-sim/other"] = &ghclient.StatusError{Method: "GET", Path: "/repos/inference-sim/other/pulls", Status: 403}
 				h.gh.set(pr(1, checks(green)))

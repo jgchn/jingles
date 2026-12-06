@@ -9,7 +9,7 @@ import (
 )
 
 // twoConnections is a config.yaml with two GitHub connections, the second with
-// no settings of its own.
+// no settings of its own and its repos under the deprecated repos:.
 const twoConnections = `
 owner: jgchn
 llm: { base_url: http://llm }
@@ -17,7 +17,7 @@ images: { agent: a, sandbox: s }
 connections:
   github:
     adapter: github
-    repos: [inference-sim/inference-sim]
+    scope: [inference-sim/inference-sim]
     settings:
       posting: { default: manual, auto_authors: [jgchn] }
       review: { approve: true, ignore_checks: [codecov/patch] }
@@ -30,8 +30,9 @@ connections:
 // fills in their defaults when config.yaml loads, and config checks GitHub alerts.
 func TestGitHubSettings(t *testing.T) {
 	for _, tt := range []struct{ name, old, new, want string }{
-		{"a bad repo", "[jgchn/jingles]", "[jgchn]", "want owner/name"},
-		{"a connection without repos", "    repos: [jgchn/jingles]\n", "", "connections.github-jgchn: repos: list at least one owner/name"},
+		{"a bad repo", "[jgchn/jingles]", "[jgchn]", "scope[0]: want a repo, owner/name"},
+		{"a connection without repos", "    repos: [jgchn/jingles]\n", "", "connections.github-jgchn: scope: list at least one repo"},
+		{"repos in settings", "      review: { approve: true,", "      repos: [o/r]\n      review: { approve: true,", "settings.repos: a connection's repos are its scope:"},
 		{"a bad posting mode", "posting: { default: manual,", "posting: { default: sometimes,", `settings.posting.default: must be manual or auto, got "sometimes"`},
 		{"an unknown setting", "review: { approve: true,", "review: { aprove: true,", `unknown field "aprove"`},
 		{"alerts without an issue", "connections:\n", "alerts: { connection: github }\nconnections:\n", "alerts.to: required"},
@@ -49,5 +50,11 @@ func TestGitHubSettings(t *testing.T) {
 	cfg := parse(t, []byte(twoConnections))
 	if v, _ := cfg.Lookup("github-jgchn", "posting.default"); v != "manual" {
 		t.Errorf("config.posting.default on github-jgchn = %v, want the adapter's default", v)
+	}
+	// CEL's config and a run's context read the scope as the repos too.
+	for _, key := range []string{"scope", "repos"} {
+		if v, _ := cfg.StringList("github-jgchn", key); len(v) != 1 || v[0] != "jgchn/jingles" {
+			t.Errorf("config.%s on github-jgchn = %v", key, v)
+		}
 	}
 }

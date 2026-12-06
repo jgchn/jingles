@@ -26,7 +26,7 @@ func TestScriptsReadTheEnginesSettings(t *testing.T) {
 		t.Skip("python3 is not installed")
 	}
 	const repo = "inference-sim/inference-sim"
-	cfg, err := localtest.Parse(t, shipped.Config(t, "owner: jgchn\nconnections: { github: { adapter: github, repos: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"), all.Infos...)
+	cfg, err := localtest.Parse(t, shipped.Config(t, "owner: jgchn\nconnections: { github: { adapter: github, scope: ["+repo+"] } }\nllm: { base_url: http://llm }\nimages: { agent: a, sandbox: s }\n"), all.Infos...)
 	if err != nil {
 		t.Fatal(err)
 	}

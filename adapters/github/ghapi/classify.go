@@ -142,7 +142,7 @@ func (p *API) classifyREST(ctx context.Context, c *call, r *http.Request) (*Requ
 			// A public read reaches only repos outside the watched ones; every other
 			// action only the run's repo.
 			if a.Token == ghconf.TokenPublic {
-				if watched(c.cn.Repos, req.Repo) {
+				if watched(c.cn.Scope, req.Repo) {
 					continue
 				}
 			} else if c.own && req.Repo != "" && !strings.EqualFold(req.Repo, ghclient.RefOf(c.run.Subject).Repo) {

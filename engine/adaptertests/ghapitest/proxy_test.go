@@ -14,6 +14,7 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghapi"
+	"github.com/jgchn/jingles/adapters/github/ghconf"
 	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/adapters/github/markers"
@@ -524,7 +525,7 @@ rest:
 	if res := h.do(token, "GET", other, nil); res.status != 403 || !strings.Contains(res.refused(), "not this run's subject") {
 		t.Errorf("another number: %d %s", res.status, res.body)
 	}
-	g.ReadEntry("pr.read").Target = config.TargetRepo
+	g.ReadEntry("pr.read").Target = ghconf.TargetRepo
 	if res := h.do(token, "GET", other, nil); res.status != 200 {
 		t.Errorf("another number with target: repo: %d %s", res.status, res.body)
 	}
@@ -611,7 +612,7 @@ func TestPushOffTheSubjectsConnection(t *testing.T) {
 	h.snaps.snap.(*ghclient.PR).AuthorLogin = "jgchn"
 	b := *h.cfg.Connections["github"]
 	h.cfg.Connections["github-b"] = &b
-	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: config.TargetRepo}}}
+	h.cfg.Agents["pr-fixer"]["github-b"] = &config.Grant{Act: []config.GrantEntry{{Action: "pr.push", Target: ghconf.TargetRepo}}}
 	h.deps["github-b"] = h.deps["github"]
 	h.ads.Conns.Discover(context.Background()) // github-b's adapter reports, as on a reload
 	token, _ := h.newRun("pr-fixer")

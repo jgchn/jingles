@@ -163,7 +163,7 @@ func (v *Vocabulary) validateScope(path, name string, s *Scope, d adapter.Defini
 			e.add(path+".inputs."+in, "shape must be sha, int, or login, got %q", shape)
 		}
 	}
-	if s.Target != "" && s.Target != adapter.TargetRepo {
+	if s.Target != "" && s.Target != TargetRepo {
 		e.add(path+".target", "must be repo, got %q", s.Target)
 	}
 	if vf := s.Verify; vf != nil {

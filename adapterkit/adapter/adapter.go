@@ -267,9 +267,9 @@ func (c Call) Own(conn string) bool { return c.Run.Subject.Origin == conn }
 type Grant struct {
 	Agent    string
 	Subjects string // CEL over subject; empty means any
-	// Repos are the connection's repos the grant reaches (GitHub); empty means
-	// all of them.
-	Repos []string
+	// Scope is the part of the connection's scope the grant reaches; empty
+	// means all of it.
+	Scope []string
 	Read  []Act // no scopes
 	Act   []Act
 }
@@ -279,8 +279,8 @@ type Act struct {
 	Action string
 	Scope  string // empty means none
 	Max    int    // 0 means no cap
-	// Target is the entry's own target: subject (the default) or repo. Off the
-	// subject's own connection a read's is repo, the connection's repos, and a
+	// Target is the entry's own target: subject (the default) or one of its
+	// action's Targets. Off the subject's own connection a read names one, and a
 	// write reaches what its scope's target names; on it a scope's target does
 	// not apply, so the write is bound to the subject.
 	Target string

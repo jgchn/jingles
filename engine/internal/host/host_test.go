@@ -26,8 +26,8 @@ var (
 const cfgYAML = `
 owner: jgchn
 connections:
-  fake: { adapter: fake, repos: [fake/all] }
-  fake-b: { adapter: fake, repos: [fake/all] }
+  fake: { adapter: fake, scope: [fake/all] }
+  fake-b: { adapter: fake, scope: [fake/all] }
 llm: { base_url: "http://litellm" }
 images: { agent: a, sandbox: s }
 agents:

@@ -22,7 +22,7 @@ func (f *fakeAPI) REST(_ context.Context, r ghcore.RESTRequest) (*ghcore.Respons
 
 // An alert on a GitHub connection is a comment on its alerts: issue.
 func TestNotifyCommentsOnTheIssue(t *testing.T) {
-	c := adapter.Connection{Name: "github", Owner: "jgchn", Repos: []string{"inference-sim/inference-sim"}}
+	c := adapter.Connection{Name: "github", Owner: "jgchn", Scope: []string{"inference-sim/inference-sim"}}
 	gh := &fakeAPI{}
 	n, err := ghadapter.New(c, gh, ghadapter.Deps{})
 	if err != nil {

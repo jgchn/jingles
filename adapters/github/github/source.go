@@ -110,6 +110,11 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 // review.ignore_checks) that lists checks to leave out of a PR's CI.
 const OptIgnoreChecks = "ignore_checks"
 
+// checkListKeys are the config keys ignore_checks may name: the connection's
+// settings that CheckSettings makes a list of check names, so a source's key
+// always holds one.
+var checkListKeys = []string{"review.ignore_checks"}
+
 // Options is Info.Options: a source takes ignore_checks only, a config key that
 // View looks up in the connection's config.
 func Options(_ core.SubjectKind, _ time.Duration, o map[string]any) (map[string]any, error) {
@@ -122,6 +127,8 @@ func Options(_ core.SubjectKind, _ time.Duration, o map[string]any) (map[string]
 	if v, ok := o[OptIgnoreChecks]; ok {
 		if key, isStr := v.(string); !isStr || !policy.ConfigKey(key) {
 			errs = append(errs, fmt.Errorf("ignore_checks must be a config.yaml key, got %v", v))
+		} else if !slices.Contains(checkListKeys, key) {
+			errs = append(errs, fmt.Errorf("ignore_checks: %s does not list check names; name %s", key, strings.Join(checkListKeys, " or ")))
 		}
 	}
 	if len(errs) > 0 {
@@ -131,9 +138,9 @@ func Options(_ core.SubjectKind, _ time.Duration, o map[string]any) (map[string]
 }
 
 // View leaves the checks the agent's ignore_checks key lists in the
-// connection's config (its review.ignore_checks, say) out of a PR's CI. A key
-// that holds no list of strings ignores nothing, so CI never reads greener than
-// it is.
+// connection's config (its review.ignore_checks) out of a PR's CI. Options and
+// CheckSettings make the key one that holds a list; a key that holds none
+// anyway ignores nothing, so CI never reads greener than it is.
 func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot {
 	pr, ok := snap.(*ghclient.PR)
 	key, _ := options[OptIgnoreChecks].(string)
@@ -151,8 +158,8 @@ func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot 
 
 // grantRepos are the repos a grant reaches: its own, else the connection's.
 func (s *Source) grantRepos(g adapter.Grant) []string {
-	if len(g.Repos) > 0 {
-		return g.Repos
+	if len(g.Scope) > 0 {
+		return g.Scope
 	}
 	return s.set.Repos
 }

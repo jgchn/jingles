@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapters/github/client"
+	"github.com/jgchn/jingles/adapters/github/ghconf"
 	"github.com/jgchn/jingles/adapters/github/ghcore"
 	"github.com/jgchn/jingles/adapters/github/markers"
-	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 const (
@@ -382,11 +382,11 @@ func TestScriptAgentsReads(t *testing.T) {
 	} {
 		h.snaps.snap.(*ghclient.PR).RequestedEver = tc.agent == "pr-ci-approver" // each one's subjects
 		token, _ := h.run(tc.agent)
-		if e := h.cfg.Grant(tc.agent, "github").ReadEntry(tc.action); e.Target != config.TargetRepo {
+		if e := h.cfg.Grant(tc.agent, "github").ReadEntry(tc.action); e.Target != ghconf.TargetRepo {
 			// Until assigner-ci-approver.yaml gives the entry target: repo, the
 			// read is refused, as a read naming no repo must be.
 			wantRefused(t, tc.path+" without target: repo", h.do(token, "GET", tc.path, nil), "target: repo")
-			e.Target = config.TargetRepo
+			e.Target = ghconf.TargetRepo
 		}
 		wantOK(t, tc.path, h.do(token, "GET", tc.path, nil))
 	}

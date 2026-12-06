@@ -250,7 +250,7 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		{"owner", v.get("GITHUB_USER")},
 		{"namespace", v.namespace},
 		{"timezone", v.get("TIMEZONE")},
-		{"connections.github.repos", v.repos},
+		{"connections.github.scope", v.repos},
 		{"connections.github.settings.posting.default", v.posting},
 		{"llm.base_url", v.get("LITELLM_BASE_URL")},
 		{"agent_settings.ci_approver.mode", v.ciApproverMode},
@@ -268,7 +268,7 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) ([]byte, 
 		repo, _, _ := strings.Cut(v.get("ALERT_ISSUE"), "#")
 		sets = append(sets,
 			setting{"connections." + alertsGitHubConn, map[string]any{
-				"adapter": "github", "secrets": map[string]string{"write": alertsGitHubSecret}, "repos": []string{repo}}},
+				"adapter": "github", "secrets": map[string]string{"write": alertsGitHubSecret}, "scope": []string{repo}}},
 			setting{"alerts.connection", alertsGitHubConn}, setting{"alerts.to", v.get("ALERT_ISSUE")})
 	}
 	for _, s := range sets {

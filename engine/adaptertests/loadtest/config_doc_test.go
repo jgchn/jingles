@@ -23,7 +23,7 @@ images: { agent: a, sandbox: s }
 connections:
   github:
     adapter: github
-    repos: [o/r]
+    scope: [o/r]
 `
 
 // docConfig is base.yaml with the example grants (doc-*.yaml) merged in, keeping key
@@ -200,8 +200,8 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if id := cfg.CommitIdentity(ghadapter.Identity("jgchn")); id.Name != "jgchn" || id.Email != "jgchn@users.noreply.github.com" {
 		t.Errorf("CommitIdentity(github's) = %+v", id)
 	}
-	if got := cfg.GrantRepos("pr-reviewer", "github"); len(got) != 2 {
-		t.Errorf("GrantRepos = %v", got)
+	if got := cfg.GrantScope("pr-reviewer", "github"); len(got) != 2 {
+		t.Errorf("GrantScope = %v", got)
 	}
 	ny := cfg.Location()
 	for hour, want := range map[int]bool{21: true, 3: true, 8: false, 12: false, 19: false} {

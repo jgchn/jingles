@@ -86,7 +86,7 @@ func TestConformance(t *testing.T) {
 	old := "0123456789abcdef0123456789abcdef01234567"
 	stale := fake.AddReview(pr, "APPROVED", old, markers.WithMarker("Looks good.", markers.Marker{Agent: "pr-reviewer", Run: 9, Call: 1, SHA: old}))
 
-	settings, err := ghadapter.CheckSettings(map[string]any{"repos": []any{repo}, "posting": map[string]any{"default": "auto"}})
+	settings, err := ghadapter.CheckSettings(map[string]any{"posting": map[string]any{"default": "auto"}}, []string{repo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestConformance(t *testing.T) {
 	conformance.Run(t, conformance.Config{
 		Info: wire.Info,
 		Connection: adapter.Connection{
-			Name: conn, Owner: owner, Repos: []string{repo}, Settings: settings, Values: values,
+			Name: conn, Owner: owner, Scope: []string{repo}, Settings: settings, Values: values,
 			Secrets: map[string][]byte{"write": []byte("write-token"), "read": []byte("read-token")},
 			Actions: actions, Scopes: scopes,
 			DataDir: filepath.Join(root, "data"), RunsDir: filepath.Join(root, "runs"),

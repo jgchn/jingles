@@ -29,7 +29,7 @@ images: { agent: a, sandbox: s }
 connections:
   fake:
     adapter: fake
-    repos: [o/r]
+    scope: [o/r]
     actions:
       pr.read: { read: true }
       pr.comment: {}
@@ -135,7 +135,7 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "unknown nested key", extra: "limits: { trigger: review-requested }\n", want: "field trigger not found"},
 		{name: "an agent setting at the top", extra: "fixer: { handle_ci_failures: true }\n", want: "field fixer not found"},
 		{name: "an agent setting named as the engine's", extra: "agent_settings: { limits: {} }\n", want: "agent_settings.limits: is an engine setting's name"},
-		{name: "an agent setting named repos", extra: "agent_settings: { repos: [] }\n", want: "agent_settings.repos: is an engine setting's name"},
+		{name: "an agent setting named scope", extra: "agent_settings: { scope: [] }\n", want: "agent_settings.scope: is an engine setting's name"},
 		{name: "no owner", base: strings.Replace(minimal, "owner: jgchn", "", 1), want: "owner: required"},
 		{name: "bad timezone", extra: "timezone: Mars/Base\n", want: "timezone"},
 		{name: "bad duration", extra: "limits: { stale_after: 2 weeks }\n", want: "invalid duration"},
@@ -166,7 +166,11 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "unknown entry key", extra: "agents: { a: { fake: { act: [pr.comment: { limit: 1 }] } } }\n", want: "field limit not found"},
 		{name: "bad target", extra: "agents: { a: { fake: { act: [pr.comment: { target: org }] } } }\n", want: "target must be"},
 		{name: "granted twice", extra: "agents: { a: { fake: { act: [pr.comment, pr.comment: own] } } }\n", want: "granted twice"},
-		{name: "repo not watched", extra: "agents: { a: { fake: { repos: [x/y] } } }\n", want: "not a repo of connection fake"},
+		{name: "grant scope outside the connection's", extra: "agents: { a: { fake: { scope: [x/y] } } }\n", want: `"x/y" is not in connection fake's scope`},
+		{name: "deprecated grant repos outside the connection's scope", extra: "agents: { a: { fake: { repos: [x/y] } } }\n", want: `"x/y" is not in connection fake's scope`},
+		{name: "grant scope and repos", extra: "agents: { a: { fake: { scope: [o/r], repos: [o/r] } } }\n", want: "agents.a.fake: scope and the deprecated repos"},
+		{name: "scope on an adapter without", base: minimal + strings.Replace(slackConn, "    secrets:", "    scope: [x]\n    secrets:", 1), want: "connections.slack-digest.scope: a slack connection takes none"},
+		{name: "connection scope and repos", base: strings.Replace(minimal, "scope: [o/r]", "scope: [o/r]\n    repos: [o/r]", 1), want: "connections.fake: scope and the deprecated repos"},
 		{name: "subjects syntax", extra: "agents: { a: { fake: { subjects: 'subject.author ==' } } }\n", want: "agents.a.fake.subjects"},
 		{name: "subjects uses request", extra: "agents: { a: { fake: { subjects: 'request.body == null' } } }\n", want: "undeclared reference"},
 		{name: "subjects not bool", extra: "agents: { a: { fake: { subjects: '\"x\"' } } }\n", want: "must be a bool"},
@@ -287,7 +291,7 @@ connections:
       posting: { default: manual, auto_authors: [jgchn] }
       review: { approve: true, ignore_checks: [codecov/patch] }
     actions:
-      pr.read: { read: true }
+      pr.read: { read: true, targets: { wide: anywhere } }
       pr.review: {}
       pr.thread.resolve: {}
     scopes:
@@ -295,12 +299,12 @@ connections:
   fake-jgchn:
     adapter: fake
     secrets: { write: jingles-fake-jgchn }
-    repos: [jgchn/jingles]
+    scope: [jgchn/jingles]
     actions:
-      pr.read: { read: true }
+      pr.read: { read: true, targets: { wide: anywhere } }
       issue.create: {}
     scopes:
-      filed: { target: repo }
+      filed: { target: wide }
 agents:
   pr-reviewer:
     fake:
@@ -310,9 +314,9 @@ agents:
         - pr.review: { max: 1 }
         - pr.thread.resolve: own
   digest:
-    fake: { read: [pr.read], target: repo }
+    fake: { read: [pr.read], target: wide }
     fake-jgchn:
-      read: [pr.read: { target: repo }]
+      read: [pr.read: { target: wide }]
       act: [issue.create: filed]
 `
 
@@ -338,9 +342,11 @@ func TestConnections(t *testing.T) {
 		{name: "connection not an origin", old: "  fake-jgchn:\n", new: "  fake_jgchn:\n", want: "connections.fake_jgchn: connection names"},
 		{name: "connection not named after its adapter", old: "  fake-jgchn:\n", new: "  jgchn:\n", want: "named fake or fake-<suffix>"},
 		{name: "a read off the subject's connection without a target", agent: digest,
-			old: "fake: { read: [pr.read], target: repo }", new: "fake: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs target: repo"},
+			old: "fake: { read: [pr.read], target: wide }", new: "fake: { read: [pr.read] }", want: "pr.read is off the subject's connection (none), so it needs a target: wide"},
+		{name: "a target the action does not name", agent: digest,
+			old: "fake: { read: [pr.read], target: wide }", new: "fake: { read: [pr.read], target: repo }", want: `target must be subject or one of pr.read's targets: wide, got "repo"`},
 		{name: "a write off the subject's connection without a scope target", agent: digest,
-			old: "filed: { target: repo }", new: "filed: {}", want: "issue.create is off the subject's connection (none), so it needs a scope"},
+			old: "filed: { target: wide }", new: "filed: {}", want: "issue.create is off the subject's connection (none), so it needs a scope"},
 		{name: "subjects off the source's connection", agent: digest,
 			old: "    fake-jgchn:\n", new: "    fake-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
 		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},
@@ -374,8 +380,15 @@ func TestConnections(t *testing.T) {
 	if v, _ := cfg.Lookup("fake", "review.approve"); v != true {
 		t.Errorf("config.review.approve on fake = %v", v)
 	}
-	if g := cfg.AdapterGrant("digest", "fake"); len(g.Read) != 1 || g.Read[0].Target != TargetRepo {
+	if g := cfg.AdapterGrant("digest", "fake"); len(g.Read) != 1 || g.Read[0].Target != "wide" {
 		t.Errorf("a grant's target is its entries' default: %+v", g)
+	}
+	// The deprecated repos: is the scope.
+	if s := cfg.Scope("fake"); len(s) != 2 || cfg.Connections["fake"].Repos != nil {
+		t.Errorf("fake's scope = %v", s)
+	}
+	if v, _ := cfg.StringList("fake", "scope"); len(v) != 2 {
+		t.Errorf("config.scope on fake = %v", v)
 	}
 }
 
