@@ -53,6 +53,7 @@ func (c *Config) validate() error {
 	}
 	for name, n := range map[string]int{
 		"assigner.max_diff_chars": c.Assigner.MaxDiffChars, "ci_approver.max_diff_chars": c.CIApprover.MaxDiffChars,
+		"ci_rerunner.max_reruns": c.CIRerunner.MaxReruns,
 	} {
 		if n < 0 {
 			e.add(name, "must not be negative")

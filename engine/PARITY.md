@@ -289,7 +289,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit` | covered | `adapters/github/client/client_test.go:TestRateLimitGivesUp` (anonymous with no wait allowed; no token: client_test.go:TestTokens) |
 | `test_reply_and_pr_comment` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestGrantsBindAgents` (the fixer's PR comment, at most one; replies in engine/adaptertests/e2e/scenarios_test.go:TestMyPRLoop) |
 | `test_failed_job_logs_follow_the_redirect_without_the_token` | covered | `engine/adaptertests/ghapitest/proxy_test.go:TestReads` (redirects only to declared hosts, without a token, the last 64 KiB) |
-| `test_rerun_failed_jobs_only_once_per_run` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeOnce` |
+| `test_rerun_failed_jobs_only_once_per_run` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeRerunAttemptsLeft` (now `ci_rerunner.max_reruns` per workflow run) |
 | `test_request_review_posts_the_login` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestAssignerRequestsMe` (scope me-once: engine/adaptertests/loadtest/script_grants_test.go) |
 | `test_request_review_raises_when_github_refuses` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
 | `test_commit_login` | covered | `tests/agents/test_assigner_script.py::test_commit_emails_resolve_once_through_the_api_and_are_kept` |
@@ -346,7 +346,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_others_pr_ci_failure_is_not_a_trigger` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` (the fixer's grant is my PRs, and the reviewer has no CI trigger) |
 | `test_mergeable_unknown_keeps_last_known_value` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (a conflict that flickers through UNKNOWN wakes the fixer once)` |
 | `test_ci_failure_runs_fixer_when_enabled` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (fixer DONE leaves a held review in place)` |
-| `test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun` | covered | `adapters/github/client/snapshot_test.go:TestCI` (failure reads pending until every check finished; ci_failed fires again after a rerun's pending (pr-fixer.md)) |
+| `test_ci_failure_waits_for_every_check_and_wakes_blocked_after_a_rerun` | covered | `adapters/github/client/snapshot_test.go:TestCI` (failure reads pending until every check finished; ci_failed fires again after a rerun's pending (pr-ci-rerunner.md)) |
 | `test_reviewer_outcomes` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` |
 | `test_my_pr_reviewer_continue_waits_when_fixer_disabled` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (a reviewer CONTINUE hands to the fixer only on my PRs)` |
 | `test_failed_run_keeps_state` | covered | `engine/adaptertests/enginetest/retry_test.go:TestRetries` (a failed run changes nothing but is rerun) |
@@ -453,8 +453,8 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_commit_not_matching_the_bundle_is_refused` | covered | `adapters/github/push/push_test.go:TestPushIsRefused (bundle does not end at the commit)` |
 | `test_rewritten_history_is_refused` | covered | `adapters/github/push/push_test.go:TestPushIsRefused (rewritten history)` |
 | `test_continue_without_any_change_becomes_blocked` | covered | `engine/adaptertests/enginetest/scenarios_test.go:TestScenarios (a hand-off that changed nothing ends stuck)` |
-| `test_rerun_requested_without_a_push` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeOnce` |
-| `test_rerun_disabled_by_config` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeOnce` (fixer.rerun_flaky_once off) |
+| `test_rerun_requested_without_a_push` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeRerunAttemptsLeft` (reruns moved to pr-ci-rerunner, which never pushes) |
+| `test_rerun_disabled_by_config` | covered | `engine/adaptertests/scopetest/scopes_test.go:TestScopeRerunAttemptsLeft` (ci_rerunner.max_reruns 0) |
 | `test_closed_pr_is_left_alone` | covered | `adapters/github/push/push_test.go:TestPushIsRefused (PR closed)` (a closed subject's queued run is canceled: engine/runs.go start) |
 | `test_failed_or_reviewer_runs_are_untouched` | dropped | there is no fix to apply after a run; a failed run's calls are already in the audit log |
 | `test_write_ci_logs` | covered | `engine/adaptertests/ghapitest/proxy_test.go:TestReads` (the fixer reads job logs through actions.logs.read, the last 64 KiB, as it needs them) |

@@ -57,6 +57,7 @@ type Config struct {
 	Fixer      Fixer      `yaml:"fixer"`
 	Assigner   Assigner   `yaml:"assigner"`
 	CIApprover CIApprover `yaml:"ci_approver"`
+	CIRerunner CIRerunner `yaml:"ci_rerunner"`
 	Issues     Issues     `yaml:"issues"`
 	Limits     Limits     `yaml:"limits"`
 	Alerts     Alerts     `yaml:"alerts"`
@@ -126,13 +127,18 @@ type Fixer struct {
 	CommitEmail            string `yaml:"commit_email"`
 	HandleCIFailures       bool   `yaml:"handle_ci_failures"`
 	HandleMergeConflicts   bool   `yaml:"handle_merge_conflicts"`
-	RerunFlakyOnce         bool   `yaml:"rerun_flaky_once"`
 	RespondToHumanComments bool   `yaml:"respond_to_human_comments"`
 }
 
 type Assigner struct {
 	MaxDiffChars   int      `yaml:"max_diff_chars"`
 	SensitivePaths []string `yaml:"sensitive_paths"`
+}
+
+// CIRerunner is pr-ci-rerunner's: how many times one workflow run may be rerun
+// before its failure goes to the fixer.
+type CIRerunner struct {
+	MaxReruns int `yaml:"max_reruns"`
 }
 
 type CIApprover struct {
@@ -236,9 +242,9 @@ func defaults() Config {
 			Default:  "claude-opus-5-5",
 		},
 		Fixer: Fixer{
-			HandleCIFailures: true, HandleMergeConflicts: true,
-			RerunFlakyOnce: true, RespondToHumanComments: true,
+			HandleCIFailures: true, HandleMergeConflicts: true, RespondToHumanComments: true,
 		},
+		CIRerunner: CIRerunner{MaxReruns: 3},
 		Assigner: Assigner{
 			MaxDiffChars:   20_000,
 			SensitivePaths: []string{".github/workflows/**", "Makefile", "go.mod", "Dockerfile"},

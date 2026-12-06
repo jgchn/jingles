@@ -43,7 +43,6 @@ llm:
 fixer:
   handle_ci_failures: true
   handle_merge_conflicts: true     # merge base into branch, never rebase
-  rerun_flaky_once: true
   respond_to_human_comments: true
   commit_name: ""                  # commit author; empty means the owner login
   commit_email: ""                 # empty means <owner>@users.noreply.github.com
@@ -55,6 +54,9 @@ assigner:                          # pr-assigner (config/agents/assigner.py)
     - Makefile
     - go.mod
     - Dockerfile
+
+ci_rerunner:                       # pr-ci-rerunner
+  max_reruns: 3                    # reruns of one workflow run before its failure goes to pr-fixer; 0 sends every failure there
 
 ci_approver:                       # pr-ci-approver (config/agents/ci_approver.py)
   mode: auto                       # auto: approve safe ones quietly; suggest (CI_APPROVER_MODE=suggest): ping me

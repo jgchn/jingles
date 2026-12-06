@@ -86,6 +86,7 @@ What an agent (a claude agent or a script) can rely on, and must do:
   |---|---|
   | `pr-reviewer` | `VERDICT: CONTINUE\|READY\|REJECT\|CLOSED` |
   | `pr-fixer` | `STATUS: CONTINUE\|DONE\|BLOCKED` |
+  | `pr-ci-rerunner` | `CI_RERUNNER: RERUN\|FIX\|DONE` |
   | `issue-reviewer` | `VERDICT: ACTED\|REOPENED\|NOTHING` |
   | `issue-implementer` | `STATUS: DONE\|NEEDS_INPUT\|ALREADY_DONE\|BLOCKED` |
   | `pr-assigner` | `ASSIGNER: ASSIGN\|SKIP\|ERROR\|NOT_CANDIDATE` |

@@ -197,7 +197,7 @@ func TestDuplicateGrantKeys(t *testing.T) {
 	}{
 		"action twice":     {map[string][]byte{"a.yaml": []byte(a), "b.yaml": []byte(a)}, "connections.github.actions.pr.read is set in both grants/a.yaml and grants/b.yaml"},
 		"grant twice":      {map[string][]byte{"a.yaml": []byte(g), "b.yaml": []byte(g)}, "agents.pr-fixer.github is set in both grants/a.yaml and grants/b.yaml"},
-		"setting":          {map[string][]byte{"a.yaml": []byte("fixer:\n  rerun_flaky_once: false\n")}, "fixer.rerun_flaky_once is set in both settings.yaml and grants/a.yaml"},
+		"setting":          {map[string][]byte{"a.yaml": []byte("fixer:\n  handle_ci_failures: false\n")}, "fixer.handle_ci_failures is set in both settings.yaml and grants/a.yaml"},
 		"env value":        {map[string][]byte{"a.yaml": []byte("owner: someone\n")}, "owner is set in both jingles.env and grants/a.yaml"},
 		"image from grant": {map[string][]byte{"a.yaml": []byte("images:\n  agent: x\n")}, "images.agent is set in both jingles.env"},
 	} {

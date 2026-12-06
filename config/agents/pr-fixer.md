@@ -9,18 +9,18 @@ source:
   connection: github
   kind: pr
   every: 1m
+# A CI failure starts pr-ci-rerunner, which reruns flakes and hands the rest here
+# (next:), so the fixer has no CI trigger of its own.
 triggers:
-  ci_failed: config.fixer.handle_ci_failures && new.ci.state == "failure" && old.ci.state != "failure"
   conflict: config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING" && old.mergeable != "CONFLICTING"
   human: config.fixer.respond_to_human_comments && new.activity_at > old.activity_at
-# The triggers fire on a change, so a PR already failing or conflicting when the
-# fixer first sees it (a new deploy, a lost store) gets one run on that head.
+# The triggers fire on a change, so a PR already conflicting when the fixer first
+# sees it (a new deploy, a lost store) gets one run on that head.
 first_sight: >
   new.state == "open" && new.version != last_version &&
-  ((config.fixer.handle_ci_failures && new.ci.state == "failure") ||
-   (config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING"))
+  config.fixer.handle_merge_conflicts && new.mergeable == "CONFLICTING"
 result_line: STATUS
-rounds: 5
+# No round cap; a CONTINUE that changed nothing still ends BLOCKED.
 stuck: BLOCKED
 ends:
   CONTINUE: { next: pr-reviewer }
@@ -55,9 +55,11 @@ The PR head is already checked out at `$JINGLES_WORKTREE`, your working director
 ## 3. Work, in this order
 
 1. **Merge conflicts** (`mergeable` is false): run `jingles-git merge origin/<base ref>`, resolve every conflict with the smallest edit that keeps both sides' intent, run the tests, then `jingles-git add <files>` and `jingles-git commit -m "Merge <base ref> into <head ref>"`. Never rebase. If a conflict is ambiguous (both sides changed the same logic in incompatible ways), run `jingles-git merge --abort` and end with `STATUS: BLOCKED (ambiguous conflict: <files and hunks>)` instead of guessing.
-2. **CI failures:** find the failed jobs: `jingles-gh api GET '/repos/<owner>/<repo>/actions/runs?head_sha=<head sha>&per_page=100'` lists the head's workflow runs (only the newest run of each workflow and event counts; older ones were superseded), `jingles-gh api GET /repos/<owner>/<repo>/actions/runs/<run id>/jobs?filter=latest` its jobs, and `jingles-gh api GET /repos/<owner>/<repo>/actions/jobs/<job id>/logs` a failed job's log (its last 64 KiB). If the logs aren't available, read the failed check run's `output` in `.../commits/<head sha>/check-runs` and its `.../check-runs/<id>/annotations`. Fix what the PR caused. If checks are still running, don't ask for a re-run (GitHub re-runs only finished workflow runs); Jingles starts you again once CI finishes failing. If a failure looks unrelated to the PR (infra flake, runner timeout, a test that also fails on the base branch), don't patch around it: re-run the failed jobs once with `jingles-gh api POST /repos/<owner>/<repo>/actions/runs/<run id>/rerun-failed-jobs`, and only when you push nothing in this run. Jingles allows one re-run per workflow run (its first attempt). If those jobs already ran twice and still fail, end with `STATUS: BLOCKED (unrelated CI failure: <job>)`.
+2. **CI failures:** find the failed jobs: `jingles-gh api GET '/repos/<owner>/<repo>/actions/runs?head_sha=<head sha>&per_page=100'` lists the head's workflow runs (only the newest run of each workflow and event counts; older ones were superseded), `jingles-gh api GET /repos/<owner>/<repo>/actions/runs/<run id>/jobs?filter=latest` its jobs, and `jingles-gh api GET /repos/<owner>/<repo>/actions/jobs/<job id>/logs` a failed job's log (its last 64 KiB). If the logs aren't available, read the failed check run's `output` in `.../commits/<head sha>/check-runs` and its `.../check-runs/<id>/annotations`. Fix what the PR caused. You never rerun CI: pr-ci-rerunner looks at every CI failure first, reruns what failed for a reason unrelated to the PR, and hands you the rest.
+   - A failure that looks unrelated to the PR in a workflow run with reruns left (its `run_attempt` is at most `ci_rerunner.max_reruns`, in the run context's settings) is one the rerunner already declined to rerun, so don't patch around it: end with `STATUS: BLOCKED (unrelated CI failure the rerunner left: <job>, <why you think it's unrelated>)`, after the rest of your work.
+   - A workflow run that still fails after its reruns (its `run_attempt` is above `ci_rerunner.max_reruns`) failed that many times, so look harder for the PR's part before calling it unrelated: compare the attempts' logs (`.../actions/runs/<run id>/jobs?filter=all`), and look for a race, an ordering or timing assumption, shared state between tests, a resource the PR uses more of, or a timeout the PR's code makes likely. Fix it if you find it. If it fails the same way on the base branch's recent runs (`.../actions/runs?branch=<base ref>&per_page=20`), or you find nothing the PR did, don't patch around it: end with `STATUS: BLOCKED (CI fails after <n> reruns: <job>, <what the log says>)`.
 3. **Review feedback**, from the reviewer and from teammates alike:
-   - Fix every **Blocking** and **Should fix** finding. Fix a **Nit** when it's cheap.
+   - Fix every finding: **Blocking**, **Should fix**, and **Nit** alike. A nit marked optional still gets fixed unless it's wrong or would make the code worse.
    - Write the smallest correct change, matching the surrounding code's style. Don't refactor beyond what was asked.
    - If a point is wrong or would make the code worse, don't change it; say why in your reply.
 
@@ -84,7 +86,7 @@ Before committing, run through `sandbox-run` the tests of the packages or module
 
 Give the caller a three-line summary of what you pushed and replied to, then end with exactly one line:
 
-- `STATUS: CONTINUE` when you pushed, replied, or re-ran CI, so the reviewer looks again
+- `STATUS: CONTINUE` when you pushed or replied, so the reviewer looks again
 - `STATUS: DONE (ready|rejected|closed|nothing to do)`
 - `STATUS: BLOCKED (reason)` when you need me
 

@@ -301,50 +301,59 @@ func TestScopeOwnApproval(t *testing.T) {
 	}
 }
 
-func TestScopeOnce(t *testing.T) {
+// pr-ci-rerunner's reruns, of failed jobs, a whole workflow run, or one job: only a
+// finished, failed run of the head with reruns left (ci_rerunner.max_reruns, 3).
+func TestScopeRerunAttemptsLeft(t *testing.T) {
 	run := func(attempt int, status, conclusion, sha string) map[string]any {
 		return map[string]any{"id": 5, "head_sha": sha, "status": status, "conclusion": conclusion, "run_attempt": attempt}
 	}
 	for _, tc := range []struct {
 		name    string
 		wr      map[string]any
-		pushed  bool
 		edit    func(string) string
 		refused string
 	}{
 		{name: "a failed first attempt", wr: run(1, "completed", "failure", head)},
-		{name: "a timeout", wr: run(1, "completed", "timed_out", head)},
-		{name: "re-run once already", wr: run(2, "completed", "failure", head), refused: "scope once"},
-		{name: "still running", wr: run(1, "in_progress", "", head), refused: "scope once"},
-		{name: "it passed", wr: run(1, "completed", "success", head), refused: "scope once"},
-		{name: "after a push", wr: run(1, "completed", "failure", head), pushed: true, refused: "scope once"},
-		{name: "re-runs off", wr: run(1, "completed", "failure", head), refused: "scope once",
-			edit: func(s string) string { return s + "fixer: { rerun_flaky_once: false }\n" }},
+		{name: "a timeout", wr: run(2, "completed", "timed_out", head)},
+		{name: "canceled", wr: run(1, "completed", "cancelled", head)},
+		{name: "the last rerun", wr: run(3, "completed", "failure", head)},
+		{name: "reruns used up", wr: run(4, "completed", "failure", head), refused: "scope run-attempts-left"},
+		{name: "still running", wr: run(1, "in_progress", "", head), refused: "scope run-attempts-left"},
+		{name: "it passed", wr: run(1, "completed", "success", head), refused: "scope run-attempts-left"},
+		{name: "reruns off", wr: run(1, "completed", "failure", head), refused: "scope run-attempts-left",
+			edit: func(s string) string { return s + "ci_rerunner: { max_reruns: 0 }\n" }},
 		{name: "another head", wr: run(1, "completed", "failure", head2), refused: "not this run's head"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var edits []func(string) string
-			if tc.edit != nil {
-				edits = append(edits, tc.edit)
-			}
-			h := newHarness(t, edits...)
-			h.pr(owner)
-			h.gh.on("GET "+r+"/actions/runs/5", tc.wr)
-			h.gh.on("POST "+r+"/actions/runs/5/rerun-failed-jobs", map[string]any{})
-			token, rn := h.run("pr-fixer")
-			if tc.pushed {
-				if err := h.st.MarkRunPushed(context.Background(), rn.ID); err != nil {
-					t.Fatal(err)
+		for _, path := range []string{"/actions/runs/5/rerun-failed-jobs", "/actions/runs/5/rerun", "/actions/jobs/5/rerun"} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				var edits []func(string) string
+				if tc.edit != nil {
+					edits = append(edits, tc.edit)
 				}
-			}
-			res := h.do(token, "POST", r+"/actions/runs/5/rerun-failed-jobs", nil)
-			if tc.refused == "" {
-				wantOK(t, tc.name, res)
-			} else {
-				wantRefused(t, tc.name, res, tc.refused)
-			}
-		})
+				h := newHarness(t, edits...)
+				h.pr(owner)
+				h.gh.on("GET "+r+"/actions/runs/5", tc.wr)
+				h.gh.on("GET "+r+"/actions/jobs/5", tc.wr)
+				h.gh.on("POST "+r+path, map[string]any{})
+				token, _ := h.run("pr-ci-rerunner")
+				res := h.do(token, "POST", r+path, nil)
+				refused := tc.refused
+				if strings.Contains(path, "/jobs/") {
+					refused = strings.Replace(refused, "run-attempts-left", "job-attempts-left", 1)
+				}
+				if refused == "" {
+					wantOK(t, tc.name, res)
+				} else {
+					wantRefused(t, tc.name, res, refused)
+				}
+			})
+		}
 	}
+	// The fixer no longer reruns CI.
+	h := newHarness(t)
+	h.pr(owner)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "the fixer", h.do(token, "POST", r+"/actions/runs/5/rerun-failed-jobs", nil), "not granted to pr-fixer")
 }
 
 // The script agents' reads, as assigner.py and ci_approver.py make them: the
@@ -765,6 +774,75 @@ func TestScopeHandOff(t *testing.T) {
 	h.pr("alice")
 	token, _ = h.run("pr-handoff")
 	wantRefused(t, "alice's PR", h.do(token, "POST", prPath+"/requested_reviewers", map[string]any{"reviewers": []string{"erin"}}), "outside pr-handoff's grant")
+}
+
+// branch_cleanup.py: only a merged or closed PR's own head branch is deleted, anyone's PR, while it
+// is at the PR's last head, is not the default branch, and no open PR uses it.
+func TestScopeBranchCleanup(t *testing.T) {
+	const branch = "jingles/issue-4"
+	ref := r + "/git/refs/heads/" + branch
+	pull := func(edit func(map[string]any)) map[string]any {
+		p := map[string]any{"state": "closed", "user": usr(owner),
+			"head": map[string]any{"ref": branch, "sha": head, "repo": map[string]any{"full_name": repo}}}
+		if edit != nil {
+			edit(p)
+		}
+		return p
+	}
+	other := func(headRef, base string) map[string]any {
+		return map[string]any{"number": 50, "base": map[string]any{"ref": base},
+			"head": map[string]any{"ref": headRef, "repo": map[string]any{"full_name": repo}}}
+	}
+	for _, tc := range []struct {
+		name    string
+		edit    func(map[string]any)
+		tip     string
+		open    []any
+		path    string
+		refused string
+	}{
+		{name: "my merged PR's branch"},
+		{name: "alice's merged PR's branch", edit: func(p map[string]any) { p["user"] = usr("alice") }},
+		{name: "another open PR elsewhere", open: []any{other("fix", "main")}},
+		{name: "reopened", edit: func(p map[string]any) { p["state"] = "open" }, refused: "scope closed-head"},
+		{name: "another branch", path: r + "/git/refs/heads/fix", refused: "scope closed-head"},
+		{name: "the default branch", edit: func(p map[string]any) { p["head"].(map[string]any)["ref"] = "main" }, path: r + "/git/refs/heads/main", refused: "scope closed-head"},
+		{name: "pushed after the close", tip: head2, refused: "scope closed-head"},
+		{name: "the base of an open PR", open: []any{other("fix", branch)}, refused: "scope closed-head"},
+		{name: "the head of an open PR", open: []any{other(branch, "main")}, refused: "scope closed-head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.pr(owner)
+			p.State, p.HeadRef, p.HeadRepo = "merged", branch, repo
+			path := or(tc.path, ref)
+			name := strings.TrimPrefix(path, r+"/git/refs/heads/")
+			h.gh.on("GET "+prPath, pull(tc.edit))
+			h.gh.on("GET "+r, map[string]any{"default_branch": "main"})
+			h.gh.on("GET "+r+"/git/ref/heads/"+name, map[string]any{"object": map[string]any{"sha": or(tc.tip, head)}})
+			h.gh.on("GET "+r+"/pulls", orList(tc.open))
+			h.gh.rest["DELETE "+path] = jsonResp(204, nil)
+			token, _ := h.run("pr-branch-cleanup")
+			res := h.do(token, "DELETE", path, nil)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	// An open PR and a fork's are outside the grant.
+	for name, edit := range map[string]func(*ghclient.PR){
+		"open":     func(p *ghclient.PR) { p.State = "open" },
+		"a fork's": func(p *ghclient.PR) { p.HeadRepo = "alice/inference-sim" },
+	} {
+		h := newHarness(t)
+		p := h.pr(owner)
+		p.State, p.HeadRef, p.HeadRepo = "merged", branch, repo
+		edit(p)
+		token, _ := h.run("pr-branch-cleanup")
+		wantRefused(t, name, h.do(token, "DELETE", ref, nil), "outside pr-branch-cleanup's grant")
+	}
 }
 
 // In manual mode only a review goes up on a PR: every other write is refused

@@ -159,7 +159,7 @@ func newHarness(t *testing.T, edits ...func(cfgYAML *string, files map[string]st
 	cfgYAML := strings.ReplaceAll(testConfigYAML, "DATADIR", dataDir)
 	files := map[string]string{
 		agentfile.ClaudeMD: "Shared.", agentfile.ClusterPrompt: "Cluster.",
-		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD,
+		"pr-reviewer.md": reviewerMD, "pr-fixer.md": fixerMD, "pr-ci-rerunner.md": shipped("pr-ci-rerunner.md"),
 		"issue-reviewer.md": shipped("issue-reviewer.md"), "issue-implementer.md": shipped("issue-implementer.md"),
 		"pr-handoff.md": shipped("pr-handoff.md"), "handoff.py": shipped("handoff.py"),
 	}

@@ -66,7 +66,8 @@ func TestClassification(t *testing.T) {
 		{"reply", "pr", "POST", pr + "/comments/3/replies", map[string]any{"body": "b"}, "pr.comment.reply"},
 		{"PR comment", "pr", "POST", r + "/issues/42/comments", map[string]any{"body": "b"}, "pr.comment"},
 		{"rerun", "pr", "POST", r + "/actions/runs/5/rerun-failed-jobs", nil, "actions.rerun"},
-		{"rerun everything", "pr", "POST", r + "/actions/runs/5/rerun", nil, ""},
+		{"rerun everything", "pr", "POST", r + "/actions/runs/5/rerun", nil, "actions.rerun.all"},
+		{"rerun a job", "pr", "POST", r + "/actions/jobs/9/rerun", nil, "actions.rerun.job"},
 		{"merge", "pr", "PUT", pr + "/merge", nil, ""},
 		{"PR title", "pr", "PATCH", pr, map[string]any{"title": "t"}, ""},
 
@@ -87,6 +88,10 @@ func TestClassification(t *testing.T) {
 		{"new issue", "issue", "POST", r + "/issues", map[string]any{"title": "t"}, "issue.create"},
 		{"new PR", "issue", "POST", r + "/pulls", map[string]any{"title": "t"}, "pr.create"},
 		{"a ref by API", "issue", "POST", r + "/git/refs", map[string]any{"ref": "refs/heads/x"}, ""},
+		{"a branch", "pr", "GET", r + "/git/ref/heads/jingles/issue-4", nil, "branch.read"},
+		{"delete a branch", "pr", "DELETE", r + "/git/refs/heads/jingles/issue-4", nil, "repo.branch.delete"},
+		{"delete a tag", "pr", "DELETE", r + "/git/refs/tags/v1", nil, ""},
+		{"move a branch", "pr", "PATCH", r + "/git/refs/heads/fix", map[string]any{"sha": head}, ""},
 
 		{"a public repo", "issue", "GET", "/repos/vllm-project/vllm/issues/9/comments", nil, "public.read"},
 		{"a public repo's code", "issue", "GET", "/repos/vllm-project/vllm/contents/a/b.py", nil, "public.read"},
