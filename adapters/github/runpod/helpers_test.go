@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"bytes"
@@ -16,7 +16,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
-	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 const testRepo = "inference-sim/inference-sim"
@@ -83,19 +82,29 @@ func newTestMirror(t *testing.T) testMirror {
 	return m
 }
 
-// worktree prepares PR 7's worktree from the mirror.
+// worktree prepares PR 7's worktree from the mirror as the engine's runner
+// does (a clone without symlinks, at the ref, detached, with the identity for a
+// write checkout); engine/adaptertests/e2e checks jingles-git takes the
+// runner's own.
 func (m testMirror) worktree(t *testing.T, identity bool) (string, string) {
 	t.Helper()
-	w := runner.Worktree{Mirror: m.mirror, Dir: filepath.Join(m.data, "worktrees", testRepo, "7"), Ref: "refs/pull/7/head"}
-	name, email := "", ""
+	dir := filepath.Join(m.data, "worktrees", testRepo, "7")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := podkit.RunGit(dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	sha := git("", "--git-dir", m.mirror, "rev-parse", "--verify", "refs/pull/7/head^{commit}")
+	git("", "clone", "-q", "-c", "core.symlinks=false", "--no-checkout", m.mirror, dir)
+	git(dir, "checkout", "-q", "--detach", sha)
 	if identity {
-		name, email = "jgchn", "jgchn@users.noreply.github.com"
+		git(dir, "config", "user.name", "jgchn")
+		git(dir, "config", "user.email", "jgchn@users.noreply.github.com")
 	}
-	sha, err := w.Prepare(name, email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return w.Dir, sha
+	return dir, sha
 }
 
 // MirrorDir is where the GitHub adapter keeps a repo's mirror.
@@ -180,19 +189,4 @@ func writeEmpty(t *testing.T) string {
 // ghMain adapts GhMain, which also reads stdin, to runMain.
 func ghMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return GhMain(ctx, args, strings.NewReader(`{"from":"stdin"}`), stdout, stderr)
-}
-
-func TestMain(m *testing.M) {
-	// Helpers read config.yaml through $JINGLES_CONFIG; give every test one.
-	dir, err := os.MkdirTemp("", "runner-config")
-	if err != nil {
-		panic(err)
-	}
-	cfg := filepath.Join(dir, "config.yaml")
-	os.WriteFile(cfg, []byte("owner: jgchn\nconnections: { github: { adapter: github, repos: ["+testRepo+"] } }\nllm: { base_url: \"https://litellm.test\" }\n"+
-		"images: { agent: img, sandbox: img }\n"), 0o644)
-	os.Setenv("JINGLES_CONFIG", cfg)
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
 }

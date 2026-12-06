@@ -226,8 +226,8 @@ func (t *toolList) UnmarshalYAML(n *yaml.Node) error {
 
 // Tool rules: the engine renders settings.json allow rules from this table, so a
 // tool not in it can never be granted by an agent file.
-//   - Bash: only the in-pod helpers (jingles-gh-get, jingles-gh, jingles-git,
-//     jingles-push, sandbox-run), never raw gh, git, or curl.
+//   - Bash: only the run-pod tools: the ones the agent's adapters ship, plus
+//     sandbox-run and jingles-save; never raw gh, git, or curl.
 //   - Read, Grep, Glob: the checkout and the run dir.
 //   - Write: only the run dir.
 //   - Edit: the checkout, never .git; only with checkout: write.

@@ -17,7 +17,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 |---|---|
 | `cmd/jingles-controller` | The controller process: watches `config.yaml` and the agents ConfigMaps, runs the engine loop, and serves api-proxy (8082), the sandbox API (8081), the host API for adapter pods (8083, `cluster.host_api_port`), and `/healthz` (8080). If any loop or server dies it exits nonzero, so Kubernetes restarts it. |
 | `cmd/jingles-agent-run` | A run pod's entrypoint: prepares the run, runs claude or the agent's script, and always writes `result.json`. |
-| `cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run` | The helpers an agent calls (below); thin wrappers over `internal/runpod/github` (`sandbox-run` over `internal/runner`), all on `adapterkit/podkit`. |
+| `cmd/jingles-save`, `sandbox-run` | The engine's own tools an agent calls (below); thin wrappers over `internal/runner`, on `adapterkit/podkit`. |
 | `cmd/jingles-llm-proxy` | The run pod's LiteLLM sidecar, the only holder of the LiteLLM key. |
 | `cmd/jingles-npm-lock` | Tells the deps Job whether `npm ci` may run in a project dir. |
 | `adapterkit/core` | Shared types (subjects and their snapshots as CEL sees them, runs, audit entries, alerts, the run context and result) and the interfaces between packages. |
@@ -43,7 +43,7 @@ What each package of the Go engine in [`engine/`](engine/) owns, the interfaces 
 | `internal/k8s` | Run Jobs (the launcher), per-run token Secrets, the agents ConfigMaps' discovery and retention, and the labels, paths, and pod settings the sandbox shares. |
 | `internal/runner` | The generic part of a run pod: `jingles-agent-run`, `settings.json` and the tool table, the worktree, `sandbox-run`, and the LLM sidecar. None of it holds an adapter's token. |
 | `adapterkit/podkit` | What every tool in a run pod shares: the api-proxy client (the caller sets the headers its adapter wants), the run token, required env, and the exit codes. |
-| `internal/runpod/github` | The GitHub helpers an agent calls in its pod: `jingles-gh`, `jingles-gh-get`, `jingles-git`, and `jingles-push`. They are no adapter code: they run in run pods from the engine image and reach the adapter only through api-proxy. |
+| `adapters/github/runpod` | The GitHub adapter's run-pod tools (`adapters/github/cmd/jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`), listed in its `Info.Tools`: the adapter's pod builds them, run pods mount them read-only, and they reach the adapter only through api-proxy, on `adapterkit/podkit`. |
 | `adaptertests/enginetest` | Tests only: the engine run through the GitHub adapter over a fake GitHub, on the shipped agent files (the GitHub parity scenarios). The engine's own tests use a fake adapter. |
 | `internal/sandbox` | The sandbox API (`POST /v1/exec`): sandbox Jobs and the per-run deps Job. |
 | `internal/verify` | `verify:` scopes: a script in a sandbox-style Job over the source the adapter names (`adapter.Verifier`), whose exit code is the answer. |

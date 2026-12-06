@@ -211,7 +211,7 @@ func TestAgentRunEndToEnd(t *testing.T) {
 
 	prompt := argAfter(argv, "--append-system-prompt")
 	for _, want := range []string{"`$JINGLES_WORKTREE` is `" + f.run.WorktreeDir + "`", "act: pr.review (max 1)",
-		"jingles-gh-get, jingles-gh, jingles-git, sandbox-run.", "$UNKNOWN stays", f.run.RunDir} {
+		"Helpers: sandbox-run.", "$UNKNOWN stays", f.run.RunDir} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -250,7 +250,7 @@ func TestAgentRunToolsAndSecretEnv(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), `"Bash(x-tool get *)"`) {
 		t.Errorf("settings = %s, %v", b, err)
 	}
-	if prompt := argAfter(argv, "--append-system-prompt"); !strings.Contains(prompt, "x-tool, jingles-gh-get, jingles-gh, jingles-git, sandbox-run.") {
+	if prompt := argAfter(argv, "--append-system-prompt"); !strings.Contains(prompt, "Helpers: x-tool, sandbox-run.") {
 		t.Errorf("prompt:\n%s", prompt)
 	}
 }
@@ -349,8 +349,8 @@ func TestAgentRunWriteCheckout(t *testing.T) {
 	if got := gitT(t, f.run.WorktreeDir, "config", "--local", "user.name"); got != "jgchn" {
 		t.Errorf("identity = %q", got)
 	}
-	if !strings.Contains(argAfter(f.argv(t), "--append-system-prompt"), "jingles-push") {
-		t.Error("the prompt does not offer jingles-push")
+	if !strings.Contains(argAfter(f.argv(t), "--append-system-prompt"), "jingles-save") {
+		t.Error("the prompt does not offer jingles-save")
 	}
 }
 

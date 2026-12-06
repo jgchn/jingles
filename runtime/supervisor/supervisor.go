@@ -56,11 +56,17 @@ const (
 	EnvWork = "JINGLES_RUNTIME_WORK"
 	// EnvHealthAddr is the health port's address; DefaultHealthAddr when unset.
 	EnvHealthAddr = "JINGLES_RUNTIME_HEALTH_ADDR"
+	// EnvToolsRetain is how long a tools directory stays after it stops being
+	// current, a Go duration; DefaultToolsRetain when unset. It must be past
+	// the longest a run may last, since a run mounts the key it pinned at launch.
+	EnvToolsRetain = "JINGLES_RUNTIME_TOOLS_RETAIN"
 )
 
 const (
 	DefaultSource     = "/etc/jingles/adapter/source.tar.gz"
 	DefaultHealthAddr = ":8091"
+	// DefaultToolsRetain is well past any run's timeout.
+	DefaultToolsRetain = 24 * time.Hour
 	// AlertKind is the kind of the alert a failed build or self-check sends.
 	AlertKind = "adapter"
 	// alertLines is how much of a build's output the alert carries.
@@ -83,6 +89,9 @@ type Config struct {
 	Log         *slog.Logger
 	// AlertRetry is how long to wait before sending a failed alert again.
 	AlertRetry time.Duration
+	// ToolsRetain is how long a tools directory stays after it stops being
+	// current (EnvToolsRetain).
+	ToolsRetain time.Duration
 
 	cgroupMemoryMax string
 }
@@ -101,10 +110,18 @@ func FromEnv() (Config, error) {
 		HostURL:         os.Getenv(serve.EnvHostURL),
 		Log:             slog.Default(),
 		AlertRetry:      30 * time.Second,
+		ToolsRetain:     DefaultToolsRetain,
 		cgroupMemoryMax: "/sys/fs/cgroup/memory.max",
 	}
 	if c.Adapter == "" || c.CacheDir == "" {
 		return c, fmt.Errorf("%s and %s must be set", EnvAdapter, EnvCache)
+	}
+	if v := os.Getenv(EnvToolsRetain); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, fmt.Errorf("%s: want a positive duration, got %q", EnvToolsRetain, v)
+		}
+		c.ToolsRetain = d
 	}
 	c.GoCache = envOr("GOCACHE", filepath.Join(c.CacheDir, "gocache"))
 	c.GoModCache = envOr("GOMODCACHE", filepath.Join(c.CacheDir, "gomod"))

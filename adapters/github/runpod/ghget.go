@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
-	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // jingles-gh-get API_PATH: one GET of a read endpoint through api-proxy, which
@@ -91,6 +90,7 @@ var (
 // GhGetCheck returns why path is not an allowed read for a PR or issue agent, or
 // "". public names the repo outside the watched ones it reads, or "search" for a
 // search not scoped to watched repos; "" when it reads a watched repo only.
+// Nil repos are unknown: any repo passes as watched.
 func GhGetCheck(path string, repos []string, issue bool) (reason, public string) {
 	chars, shapes := prChars, prShapes
 	if issue {
@@ -163,7 +163,7 @@ func GhGetCheck(path string, repos []string, issue bool) (reason, public string)
 			return "", "search"
 		}
 		repo := m[i]
-		if slices.Contains(repos, repo) {
+		if repos == nil || slices.Contains(repos, repo) {
 			return "", ""
 		}
 		if !issue {
@@ -188,16 +188,28 @@ func readRunContext() (core.RunContext, error) {
 	return rc, json.Unmarshal(b, &rc)
 }
 
+// repos are connection conn's repos as the run context's config holds them:
+// the subject's connection's alone, so another connection's are unknown (nil),
+// and GhGetCheck leaves which repos it reads to api-proxy.
+func repos(rc core.RunContext, conn string) []string {
+	if conn != rc.Subject.Origin {
+		return nil
+	}
+	list, _ := rc.Config["repos"].([]any)
+	out := []string{}
+	for _, r := range list {
+		if s, ok := r.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // GhGetMain is jingles-gh-get; it returns the exit code.
 func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flag, args, err := connectionFlag(args)
 	if err != nil || len(args) != 1 {
 		fmt.Fprintln(stderr, GhGetUsage)
-		return podkit.ExitUsage
-	}
-	cfg, err := config.Load("")
-	if err != nil {
-		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return podkit.ExitUsage
 	}
 	rc, err := readRunContext()
@@ -210,7 +222,7 @@ func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
 		return podkit.ExitUsage
 	}
-	if reason, _ := GhGetCheck(args[0], cfg.Repos(conn), rc.Kind == core.KindIssue); reason != "" {
+	if reason, _ := GhGetCheck(args[0], repos(rc, conn), rc.Kind == core.KindIssue); reason != "" {
 		fmt.Fprintf(stderr, "jingles-gh-get: rejected (%s). %s\n", reason, GhGetUsage)
 		return podkit.ExitUsage
 	}

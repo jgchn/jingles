@@ -97,7 +97,8 @@ func TestAdapterPodSecrets(t *testing.T) {
 			envs[get(e, "name").(string)] = get(e, "value")
 		}
 		if envs["JINGLES_ADAPTER_CONNECTION"] != conn || envs["JINGLES_HOST_URL"] != hostURL ||
-			envs["JINGLES_ADAPTER_TOKEN_FILE"] != "/var/run/jingles/adapters/"+conn+"/token" {
+			envs["JINGLES_ADAPTER_TOKEN_FILE"] != "/var/run/jingles/adapters/"+conn+"/token" ||
+			envs["JINGLES_RUNTIME_TOOLS_RETAIN"] != "2h0m0s" { // agent_timeout's default 1h, plus an hour
 			t.Errorf("%s: env %v", conn, envs)
 		}
 		var paths []string
@@ -257,17 +258,22 @@ func untar(t *testing.T, b []byte) map[string]string {
 // The GitHub adapter's source is what its build reaches, at the repo's paths,
 // and the same bytes every time.
 func TestSourceTarball(t *testing.T) {
-	b, err := sourceTarball("../../..", "github")
+	tools := toolPackages("github")
+	if len(tools) == 0 {
+		t.Fatal("the GitHub adapter lists no tools")
+	}
+	b, err := sourceTarball("../../..", "github", tools...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := sourceTarball("../../..", "github")
+	t.Logf("%d bytes of %d", len(b), maxSourceBytes)
+	again, err := sourceTarball("../../..", "github", tools...)
 	if err != nil || !bytes.Equal(b, again) {
 		t.Fatalf("not deterministic: %v", err)
 	}
 	files := untar(t, b)
 	for _, f := range []string{"adapters/github/main.go", "adapters/github/go.mod", "adapters/github/go.sum",
-		"adapters/github/wire/wire.go", "adapterkit/go.mod", "adapterkit/go.sum", "adapterkit/serve/main.go", "adapterkit/rpc/rpc.go"} {
+		"adapters/github/wire/wire.go", "adapters/github/cmd/jingles-push/main.go", "adapters/github/runpod/push.go", "adapterkit/go.mod", "adapterkit/go.sum", "adapterkit/serve/main.go", "adapterkit/rpc/rpc.go"} {
 		if _, ok := files[f]; !ok {
 			t.Errorf("no %s", f)
 		}

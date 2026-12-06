@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"encoding/json"
@@ -14,11 +14,13 @@ const sha40 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 var repoPath = "repos/" + testRepo
 
-// setRunKind writes a run context of kind and points $JINGLES_RUN_CONTEXT at it.
+// setRunKind writes a run context of kind on the github connection, which
+// watches testRepo, and points $JINGLES_RUN_CONTEXT at it.
 func setRunKind(t *testing.T, kind core.SubjectKind) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), core.RunContextFile)
-	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: testRepo + "#7"}})
+	b, _ := json.Marshal(core.RunContext{RunID: 9, Agent: "a", Kind: kind, Subject: core.SubjectKey{Origin: "github", Kind: core.KindPR, ID: testRepo + "#7"},
+		Config: map[string]any{"repos": []any{testRepo}}})
 	writeFile(t, path, string(b))
 	t.Setenv(core.EnvRunContext, path)
 }

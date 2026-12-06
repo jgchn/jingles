@@ -1,7 +1,7 @@
 // Package e2e runs the real engine, api-proxy and its built-ins, store, config
 // from the shipped grants, agent files from config/agents, and the in-pod runner
-// (jingles-agent-run's logic, with the real jingles-gh, jingles-gh-get,
-// jingles-git, and jingles-push binaries) together in one process. Only GitHub
+// (jingles-agent-run's logic, with the GitHub adapter's real tools,
+// jingles-gh, jingles-gh-get, jingles-git, and jingles-push) together in one process. Only GitHub
 // (githubtest's fake, over a bare git repo), the Job launcher (it runs the pod's
 // runner in process), the LLM, and claude (a shell script that runs a plan of
 // helper calls) are fakes. It has no code of its own, only tests.
@@ -88,9 +88,13 @@ func TestMain(m *testing.M) {
 			return 1
 		}
 		defer os.RemoveAll(dir)
-		build := exec.Command("go", "build", "-o", dir+string(os.PathSeparator),
-			"./cmd/jingles-gh", "./cmd/jingles-gh-get", "./cmd/jingles-git", "./cmd/jingles-push")
-		build.Dir = filepath.Join("..", "..")
+		// The GitHub adapter's tools, as its pod builds them from its Info.
+		args := []string{"build", "-o", dir + string(os.PathSeparator)}
+		for _, tool := range ghadapter.Tools {
+			args = append(args, tool.Package)
+		}
+		build := exec.Command("go", args...)
+		build.Dir = filepath.Join("..", "..", "..", "adapters", "github")
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "building the helpers: %v\n%s", err, out)
 			return 1
@@ -460,7 +464,7 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
 		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
 		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[core.EnvCheckoutSource], CheckoutRef: spec.Env[core.EnvCheckoutRef],
-		Model: spec.Model, Home: home,
+		Model: spec.Model, Home: home, Tools: runTools(spec.Tools),
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
@@ -486,6 +490,16 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 		l.phase[id] = core.JobFailed
 	}
 	return nil
+}
+
+// runTools are the tools the engine chose for a run, as the launcher passes
+// them in core.EnvTools; all of them are in binDir.
+func runTools(mounts []core.ToolMount) []core.RunTool {
+	var out []core.RunTool
+	for _, m := range mounts {
+		out = append(out, m.Tools...)
+	}
+	return out
 }
 
 func (l *launcher) Phase(_ context.Context, id int64) (core.JobPhase, error) {

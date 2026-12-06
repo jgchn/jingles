@@ -97,32 +97,11 @@ func Tools(a *agentfile.Agent, reported []core.RunTool) []core.RunTool {
 	for _, t := range reported {
 		add(t)
 	}
-	for _, name := range legacyHelpers(a.Checkout) {
-		add(core.RunTool{Name: name})
-	}
 	if a.UsesSandbox() {
 		add(core.RunTool{Name: "sandbox-run"})
 	}
 	if a.Checkout == core.CheckoutWrite {
 		add(core.RunTool{Name: "jingles-save"})
-	}
-	return out
-}
-
-// legacyHelpers are the GitHub helpers the engine image still builds, until the
-// GitHub adapter ships them as its tools.
-//
-// TEMPORARY (issue 54, task T4): T4 moves them to adapters/github and lists them
-// in its Info.Tools (jingles-gh and jingles-gh-get always, jingles-git with a
-// checkout, jingles-push with a write checkout); then delete this function and
-// its call in Tools.
-func legacyHelpers(c core.Checkout) []string {
-	out := []string{"jingles-gh-get", "jingles-gh"}
-	if c != core.CheckoutNone {
-		out = append(out, "jingles-git")
-	}
-	if c == core.CheckoutWrite {
-		out = append(out, "jingles-push")
 	}
 	return out
 }

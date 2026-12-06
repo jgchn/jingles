@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -18,9 +19,10 @@ import (
 // cache's tools dir, as core.ToolsDir lays it out, and then points the
 // current link at it, which is what run pods launched from then on mount. It
 // builds into a temporary directory and renames it into place, so a run never
-// mounts a partial set; a directory for key already there is reused. The
-// directory current pointed at before stays, for runs that pinned it, and
-// any older one goes. It reports whether the tools were cached.
+// mounts a partial set; a directory for key already there is reused. A
+// directory current pointed at before stays for ToolsRetain after it stopped
+// being current, for runs that pinned it, and then goes. It reports whether
+// the tools were cached.
 func (c *Config) buildTools(ctx context.Context, key string, tools []adapter.Tool) (bool, error) {
 	root := core.ToolsDir(c.CacheDir)
 	dir := filepath.Join(root, key)
@@ -33,7 +35,7 @@ func (c *Config) buildTools(ctx context.Context, key string, tools []adapter.Too
 	} else if err != nil {
 		return false, err
 	}
-	return cached, swapCurrent(root, key)
+	return cached, swapCurrent(root, key, c.ToolsRetain, time.Now())
 }
 
 func (c *Config) buildToolsInto(ctx context.Context, root, dir string, tools []adapter.Tool) error {
@@ -70,8 +72,10 @@ func (c *Config) buildToolsInto(ctx context.Context, root, dir string, tools []a
 }
 
 // swapCurrent points root/current at key, replacing the link in one rename,
-// and removes every key directory but key and the one current named before.
-func swapCurrent(root, key string) error {
+// and removes every key directory but key that stopped being current more
+// than retain before now. A directory's mtime is when it stopped: set here as
+// current leaves it, and nothing writes in a key directory after its build.
+func swapCurrent(root, key string, retain time.Duration, now time.Time) error {
 	link := filepath.Join(root, core.ToolsCurrent)
 	prev, _ := os.Readlink(link)
 	if prev == key {
@@ -85,13 +89,22 @@ func swapCurrent(root, key string) error {
 		os.Remove(tmp)
 		return err
 	}
+	if prev != "" {
+		if err := os.Chtimes(filepath.Join(root, prev), now, now); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, e := range entries {
-		if n := e.Name(); e.IsDir() && n != key && n != prev && n[0] != '.' {
+		n := e.Name()
+		if !e.IsDir() || n == key || n[0] == '.' {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > retain {
 			errs = append(errs, os.RemoveAll(filepath.Join(root, n)))
 		}
 	}

@@ -26,7 +26,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | Path | What it is |
 |---|---|
 | `engine/cmd/jingles-controller` | The controller: the engine loop, api-proxy, the sandbox API, the host API for adapter pods, `/healthz` |
-| `engine/cmd/jingles-agent-run`, `jingles-gh`, `jingles-gh-get`, `jingles-git`, `jingles-push`, `sandbox-run`, `jingles-llm-proxy` | What runs in a run pod: its entrypoint, the helpers an agent calls, and the LiteLLM sidecar |
+| `engine/cmd/jingles-agent-run`, `jingles-save`, `sandbox-run`, `jingles-llm-proxy` | What the engine image runs in a run pod: its entrypoint, the engine's own tools, and the LiteLLM sidecar; the adapters' tools (`adapters/github/cmd/jingles-gh` and the rest) are built by their adapter's pod and mounted |
 | `engine/internal/engine` | The generic watch and run loop: triggers, holds, runs, ends, pings |
 | `adapterkit/` | The Go module the engine and adapters share: the adapter interfaces and kind schemas, `core` types, the CEL environment, YAML helpers, the RPC between them |
 | `adapters/` | The adapters, each its own Go module (`github`, `slack`, `schedule`, `jingles`) that runs in its own pod; the engine links none |

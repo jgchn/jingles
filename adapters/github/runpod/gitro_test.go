@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"bytes"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
-	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // gitRepo is a prepared PR worktree with jingles-git's env set. write makes it a
@@ -181,7 +180,7 @@ func TestGitNeverFetches(t *testing.T) {
 	if i := slices.Index(argv, "protocol.allow=never"); i < 1 || argv[i-1] != "-c" {
 		t.Errorf("argv = %v", argv)
 	}
-	if !slices.Contains(runner.GitEnv("/wt"), "GIT_NO_LAZY_FETCH=1") {
+	if !slices.Contains(podkit.GitEnv("/wt"), "GIT_NO_LAZY_FETCH=1") {
 		t.Error("lazy fetch is on")
 	}
 }
@@ -306,7 +305,7 @@ func TestGitCommitsAsTheConfiguredIdentity(t *testing.T) {
 	}
 	// gitT's own -c identity would win over the repo's, so read the commit plainly.
 	cmd := GitArgv("log", []string{"-1", "--format=%an <%ae>|%cn|%s"}, false)
-	got, err := runner.RunGit(wt, cmd[1:]...)
+	got, err := podkit.RunGit(wt, cmd[1:]...)
 	if want := "jgchn <jgchn@users.noreply.github.com>|jgchn|Fix a"; err != nil || got != want {
 		t.Errorf("commit = %q %v, want %q", got, err, want)
 	}
@@ -348,14 +347,5 @@ func TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused(t *testing.T) {
 		if code, _, _ := runGitMain(argv...); code != podkit.ExitUsage {
 			t.Errorf("%v = %d", argv, code)
 		}
-	}
-}
-
-// jingles-git accepts the config runner.Worktree.Prepare writes, identity included.
-func TestPreparedWorktreeConfigIsSafe(t *testing.T) {
-	m := newTestMirror(t)
-	wt, _ := m.worktree(t, true)
-	if problems, err := UnsafeGitConfig(wt, m.mirror); err != nil || len(problems) > 0 {
-		t.Errorf("a prepared worktree's config is unsafe: %v %v", problems, err)
 	}
 }

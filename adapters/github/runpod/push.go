@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
-	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-push [--create BRANCH]: bundle the commits HEAD gained into BundleFile in
@@ -36,7 +35,7 @@ const defaultTip = "refs/remotes/origin/HEAD"
 func Bundle(worktree, base, path string) (string, error) {
 	git := func(args ...string) (string, error) {
 		argv := GitArgv(args[0], args[1:], false)
-		return runner.RunGit(worktree, argv[1:]...)
+		return podkit.RunGit(worktree, argv[1:]...)
 	}
 	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {

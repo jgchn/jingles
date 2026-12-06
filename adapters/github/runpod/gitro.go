@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"bytes"
@@ -12,7 +12,6 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/podkit"
-	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-git SUBCOMMAND [ARGS...]: the agent's only way to run git. Read-only
@@ -127,7 +126,7 @@ func GitArgv(subcommand string, args []string, write bool) []string {
 // missing origin.
 func UnsafeGitConfig(worktree, mirror string) ([]string, error) {
 	cmd := exec.Command("git", "config", "--list", "--includes", "--null")
-	cmd.Dir, cmd.Env = worktree, runner.GitEnv(worktree)
+	cmd.Dir, cmd.Env = worktree, podkit.GitEnv(worktree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -215,7 +214,7 @@ func GitMain(args []string, stdout, stderr io.Writer) int {
 	}
 	argv := GitArgv(sub, rest, write)
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env = worktree, runner.GitEnv(worktree)
+	cmd.Dir, cmd.Env = worktree, podkit.GitEnv(worktree)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	return exitCode(cmd.Run(), stderr, "jingles-git")
 }

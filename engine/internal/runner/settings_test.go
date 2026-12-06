@@ -51,9 +51,6 @@ func TestAllowIsExactlyTheHelpersAndScopedPaths(t *testing.T) {
 			"Read(//data/worktrees/" + testRepo + "/7/**)",
 			"Read(//data/runs/5/**)",
 			"Read(~/.claude/**)",
-			"Bash(jingles-gh-get *)",
-			"Bash(jingles-gh *)",
-			"Bash(jingles-git *)",
 			"Bash(sandbox-run *)",
 			"Edit(//data/runs/5/**)",
 		}},
@@ -61,21 +58,15 @@ func TestAllowIsExactlyTheHelpersAndScopedPaths(t *testing.T) {
 			"Read(//data/worktrees/" + testRepo + "/7/**)",
 			"Read(//data/runs/5/**)",
 			"Read(~/.claude/**)",
-			"Bash(jingles-gh-get *)",
-			"Bash(jingles-gh *)",
-			"Bash(jingles-git *)",
-			"Bash(jingles-push *)",
 			"Bash(sandbox-run *)",
 			"Bash(jingles-save *)",
 			"Edit(//data/worktrees/" + testRepo + "/7/**)",
 			"Edit(//data/runs/5/**)",
 		}},
-		// No checkout: no worktree, no git, no sandbox.
+		// No checkout: no worktree, no sandbox.
 		{"no checkout", parseAgent(t, "Bash, Read, Write", "none"), []string{
 			"Read(//data/runs/5/**)",
 			"Read(~/.claude/**)",
-			"Bash(jingles-gh-get *)",
-			"Bash(jingles-gh *)",
 			"Edit(//data/runs/5/**)",
 		}},
 		// Only the listed tools get rules: no Bash, no Write, no Edit.
@@ -96,11 +87,12 @@ func TestAllowIsExactlyTheHelpersAndScopedPaths(t *testing.T) {
 }
 
 // An adapter's tools come first with their own rules; a rule about another
-// command is dropped, and a name the engine lists too is listed once.
+// command is dropped, and a name listed twice is listed once.
 func TestReportedTools(t *testing.T) {
 	reported := []core.RunTool{
 		{Name: "x-tool", Allow: []string{"Bash(x-tool read *)", "Bash(rm -rf *)", "Bash(x-toolkit *)"}},
-		{Name: "jingles-gh"},
+		{Name: "y-tool"},
+		{Name: "x-tool", Allow: []string{"Bash(x-tool *)"}},
 	}
 	got := RenderPermissions(fixer(t), testPaths, reported).Allow
 	var bash []string
@@ -109,12 +101,11 @@ func TestReportedTools(t *testing.T) {
 			bash = append(bash, r)
 		}
 	}
-	want := []string{"Bash(x-tool read *)", "Bash(jingles-gh *)", "Bash(jingles-gh-get *)", "Bash(jingles-git *)",
-		"Bash(jingles-push *)", "Bash(sandbox-run *)", "Bash(jingles-save *)"}
+	want := []string{"Bash(x-tool read *)", "Bash(y-tool *)", "Bash(sandbox-run *)", "Bash(jingles-save *)"}
 	if !slices.Equal(bash, want) {
 		t.Errorf("Bash rules\n%s\nwant\n%s", strings.Join(bash, "\n"), strings.Join(want, "\n"))
 	}
-	if h := Helpers(fixer(t), reported); !slices.Equal(h, []string{"x-tool", "jingles-gh", "jingles-gh-get", "jingles-git", "jingles-push", "sandbox-run", "jingles-save"}) {
+	if h := Helpers(fixer(t), reported); !slices.Equal(h, []string{"x-tool", "y-tool", "sandbox-run", "jingles-save"}) {
 		t.Errorf("helpers %v", h)
 	}
 }

@@ -4,9 +4,9 @@ package main
 import (
 	"os"
 
-	"github.com/jgchn/jingles/engine/internal/runpod/github"
+	"github.com/jgchn/jingles/adapters/github/runpod"
 )
 
 func main() {
-	os.Exit(github.GitMain(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runpod.GitMain(os.Args[1:], os.Stdout, os.Stderr))
 }

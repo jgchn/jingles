@@ -1,11 +1,11 @@
-// Package github is the run pod's GitHub helpers, which an agent calls from
-// Bash: jingles-gh and jingles-gh-get (the API through api-proxy), jingles-git
-// (git in the worktree), and jingles-push (a bundle api-proxy pushes). None of
-// them holds a GitHub token. They are no adapter code: they run in run pods,
-// from the engine image, and reach the GitHub adapter only through api-proxy.
-// The generic parts are in adapterkit/podkit (the proxy client, exit codes) and
-// runner (the worktree checkout).
-package github
+// Package runpod is the GitHub adapter's run-pod tools, which an agent calls
+// from Bash: jingles-gh and jingles-gh-get (the API through api-proxy),
+// jingles-git (git in the worktree), and jingles-push (a bundle api-proxy
+// pushes). None of them holds a GitHub token. The adapter lists them in its
+// Info.Tools; its pod builds them and run pods mount them, so they run in run
+// pods and reach the adapter only through api-proxy. The generic parts are in
+// adapterkit/podkit (the proxy client, exit codes, git).
+package runpod
 
 import (
 	"context"
@@ -88,7 +88,7 @@ func connectionFlag(args []string) (string, []string, error) {
 		return "", args, nil
 	}
 	if len(args) < 2 || !core.ValidOrigin(args[1]) {
-		return "", nil, errors.New("--connection wants a connection name from config.yaml")
+		return "", nil, errors.New("--connection wants a connection name")
 	}
 	return args[1], args[2:], nil
 }

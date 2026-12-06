@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jgchn/jingles/engine/internal/config"
 )
@@ -156,7 +157,7 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 		}
 		file := conn + ".yaml"
 		objs := []any{
-			adapterDeployment(conn, adapters[conn], sources[adapters[conn]], secrets, cfg.Cluster.DataDir, v),
+			adapterDeployment(conn, adapters[conn], sources[adapters[conn]], secrets, cfg.Cluster.DataDir, toolsRetain(cfg), v),
 			adapterService(conn),
 		}
 		if err := writeObjects(filepath.Join(dir, file), objs...); err != nil {
@@ -167,11 +168,19 @@ func adapterPods(dir, repo string, v *values, cfg *config.Config) (kustomization
 	return k, nil
 }
 
+// toolsRetain is how long an adapter pod keeps run-pod tools after they stop
+// being current: past the longest a run lasts, limits.agent_timeout plus the
+// engine's grace, with room for a pod that waited to start, since a run
+// mounts the tools it pinned at launch.
+func toolsRetain(cfg *config.Config) time.Duration {
+	return time.Duration(cfg.Limits.AgentTimeout) + time.Hour
+}
+
 // adapterDeployment runs connection conn's adapter from its source ConfigMap,
 // with only conn's Secrets and token. A new source is a new pod spec: the new
 // pod turns ready only once its build and self-check pass, and until then the
 // old one keeps serving (maxUnavailable 0).
-func adapterDeployment(conn, adp, source string, secrets map[string]string, dataDir string, v *values) map[string]any {
+func adapterDeployment(conn, adp, source string, secrets map[string]string, dataDir string, retain time.Duration, v *values) map[string]any {
 	d, ok := pods[adp]
 	if !ok {
 		d = otherPod
@@ -186,6 +195,7 @@ func adapterDeployment(conn, adp, source string, secrets map[string]string, data
 	env := []any{
 		envVar("JINGLES_RUNTIME_ADAPTER", adp),
 		envVar("JINGLES_RUNTIME_CACHE", cache),
+		envVar("JINGLES_RUNTIME_TOOLS_RETAIN", retain.String()),
 		envVar("JINGLES_RUNTIME_SOURCE", sourceDir+"/source.tar.gz"),
 		envVar("JINGLES_ADAPTER_CONNECTION", conn),
 		envVar("JINGLES_ADAPTER_TOKEN_FILE", tokenDir+"/"+tokenKeyName),

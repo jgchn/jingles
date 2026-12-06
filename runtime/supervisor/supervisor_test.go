@@ -325,6 +325,7 @@ func toolAdapter(say string) []entry {
 
 func TestTools(t *testing.T) {
 	c := newConfig(t, nil)
+	c.ToolsRetain = time.Hour
 	root := filepath.Join(c.CacheDir, "tools")
 	prepare := func(say string) string {
 		t.Helper()
@@ -365,9 +366,36 @@ func TestTools(t *testing.T) {
 	if k2 == k1 || !slices.Equal(dirs(), slices.Sorted(slices.Values([]string{k1, k2}))) {
 		t.Errorf("after a change: dirs %v, want %s and %s", dirs(), k1, k2)
 	}
+	// A run that pinned k1 may still be running two swaps later.
 	k3 := prepare("three")
-	if got := dirs(); !slices.Equal(got, slices.Sorted(slices.Values([]string{k2, k3}))) {
-		t.Errorf("after two changes: dirs %v, want the previous %s and current %s", got, k2, k3)
+	if got := dirs(); !slices.Equal(got, slices.Sorted(slices.Values([]string{k1, k2, k3}))) {
+		t.Errorf("after two quick changes: dirs %v, want all of %s, %s, and %s", got, k1, k2, k3)
+	}
+	// Past the retention since it stopped being current, k1 goes; k2 stopped
+	// only at the last swap, so it stays.
+	old := time.Now().Add(-2 * c.ToolsRetain)
+	if err := os.Chtimes(filepath.Join(root, k1), old, old); err != nil {
+		t.Fatal(err)
+	}
+	k4 := prepare("four")
+	if got := dirs(); !slices.Equal(got, slices.Sorted(slices.Values([]string{k2, k3, k4}))) {
+		t.Errorf("after k1's retention: dirs %v, want %s, %s, and %s", got, k2, k3, k4)
+	}
+}
+
+func TestToolsRetainFromEnv(t *testing.T) {
+	t.Setenv(EnvAdapter, "fake")
+	t.Setenv(EnvCache, t.TempDir())
+	if c, err := FromEnv(); err != nil || c.ToolsRetain != DefaultToolsRetain {
+		t.Fatalf("unset: %v, %v", c.ToolsRetain, err)
+	}
+	t.Setenv(EnvToolsRetain, "75m")
+	if c, err := FromEnv(); err != nil || c.ToolsRetain != 75*time.Minute {
+		t.Fatalf("75m: %v, %v", c.ToolsRetain, err)
+	}
+	t.Setenv(EnvToolsRetain, "soon")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("a bad duration was accepted")
 	}
 }
 

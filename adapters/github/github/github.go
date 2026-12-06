@@ -37,7 +37,20 @@ func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.I
 		Reactions:    slices.Clone(ghclient.ReactionContents),
 		Pod:          Pod,
 		ScopeLabel:   "Repos",
+		Tools:        Tools,
 	}
+}
+
+// Tools are the run-pod tools (package runpod), each allowed with any
+// arguments: the API ones on every run with a grant on the connection, and the
+// git ones only where the connection holds the run's checkout.
+var Tools = []adapter.Tool{
+	{Name: "jingles-gh-get", Package: "./cmd/jingles-gh-get"},
+	{Name: "jingles-gh", Package: "./cmd/jingles-gh"},
+	{Name: "jingles-git", Package: "./cmd/jingles-git",
+		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutRead, core.CheckoutWrite}, Subject: true}},
+	{Name: "jingles-push", Package: "./cmd/jingles-push",
+		When: adapter.ToolWhen{Checkout: []core.Checkout{core.CheckoutWrite}, Subject: true}},
 }
 
 // Pod is what the adapter's pods get: room for a cold build of the adapter,

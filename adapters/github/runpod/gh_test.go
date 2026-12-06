@@ -1,4 +1,4 @@
-package github
+package runpod
 
 import (
 	"encoding/json"
