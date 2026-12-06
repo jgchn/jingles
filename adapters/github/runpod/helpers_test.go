@@ -85,7 +85,7 @@ func newTestMirror(t *testing.T) testMirror {
 
 // worktree prepares PR 7's worktree from the mirror as the engine's runner
 // does (a clone without symlinks, at the ref, detached, with the identity for a
-// write checkout); engine/adaptertests/e2e checks jingles-git takes the
+// write checkout); integration/e2e checks jingles-git takes the
 // runner's own.
 func (m testMirror) worktree(t *testing.T, identity bool) (string, string) {
 	t.Helper()

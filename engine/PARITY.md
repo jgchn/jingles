@@ -34,12 +34,12 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_codeowners_and_past_reviews_are_evidence` | covered | `tests/agents/test_assigner_script.py::test_codeowners_and_past_reviews_are_evidence` |
 | `test_commit_emails_resolve_once_through_the_api` | covered | `tests/agents/test_assigner_script.py::test_commit_emails_resolve_once_through_the_api_and_are_kept` (kept across PRs in the keyed record commit_emails) |
 | `test_an_email_github_cant_resolve_is_tried_once_per_decision` | covered | `tests/agents/test_assigner_script.py::test_an_email_github_cant_resolve_is_tried_once_per_decision` |
-| `test_candidates_leave_out_drafts_mine_requested_and_decided` | covered | `tests/agents/test_assigner_script.py::test_no_candidate_is_decided` (and the grant's subjects and pr-assigner.md's candidate trigger (engine/adaptertests/e2e/scenarios_test.go:TestAssignerRequestsMe)) |
+| `test_candidates_leave_out_drafts_mine_requested_and_decided` | covered | `tests/agents/test_assigner_script.py::test_no_candidate_is_decided` (and the grant's subjects and pr-assigner.md's candidate trigger (integration/e2e/scenarios_test.go:TestAssignerRequestsMe)) |
 | `test_a_pr_that_requested_me_before_is_no_candidate` | covered | `tests/agents/test_assigner_script.py::test_a_pr_that_requested_me_before_is_no_candidate` |
 | `test_bad_replies_record_an_error_after_three_tries` | covered | `tests/agents/test_assigner_script.py::test_bad_replies_record_an_error_after_three_tries` |
 | `test_llm_failure_alerts_and_skips_the_model_for_the_cycle` | covered | `tests/agents/test_assigner_script.py::test_a_model_failure_leaves_the_head_undecided` (the engine reruns it with backoff, then hourly while the head is unchanged, as each poll asked again: adapters/github/enginetest/scenarios/retry_test.go:TestRetries (a script keeps retrying hourly after the backoff); skipping the model for the rest of a cycle is a per-cycle cap, dropped) |
 | `test_a_refused_request_records_an_error` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
-| `test_poller_requests_and_the_next_poll_starts_the_reviewer` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestAssignerRequestsMe` (the request, then the reviewer's first_request run) |
+| `test_poller_requests_and_the_next_poll_starts_the_reviewer` | covered | `integration/e2e/scenarios_test.go:TestAssignerRequestsMe` (the request, then the reviewer's first_request run) |
 | `test_digest_says_why_i_was_self_assigned` | dropped | the digest goes with Chime (Decisions: alerts and Slack) |
 | `test_parse_reply_takes_the_last_line` | covered | `tests/agents/test_assigner_script.py::test_parse_reply_takes_the_last_line` |
 | `test_no_rule_skip_when_the_lookup_budget_runs_out` | covered | `tests/agents/test_assigner_script.py::test_no_rule_skip_when_the_lookup_budget_runs_out` |
@@ -201,7 +201,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_merging_the_base_branch_keeps_the_approval_without_the_model` | covered | `tests/agents/test_ci_approver_script.py::test_merging_the_base_branch_keeps_the_approval_without_the_model` |
 | `test_a_new_push_is_judged_on_what_changed_since_the_approval` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_push_is_judged_on_what_changed_since_the_approval` |
 | `test_a_new_push_that_touches_ci_escalates_again` | covered | `tests/agents/test_ci_approver_script.py::test_a_new_push_that_touches_ci_escalates_again` |
-| `test_candidates` | covered | `tests/agents/test_ci_approver_script.py::test_no_candidate_is_decided` (and pr-ci-approver.md's held trigger and the grant's subjects (engine/adaptertests/e2e/scenarios_test.go:TestCIApproverSuggests); the per-cycle cap is dropped) |
+| `test_candidates` | covered | `tests/agents/test_ci_approver_script.py::test_no_candidate_is_decided` (and pr-ci-approver.md's held trigger and the grant's subjects (integration/e2e/scenarios_test.go:TestCIApproverSuggests); the per-cycle cap is dropped) |
 | `test_runs_approved_on_github_are_recorded_as_someone_elses` | covered | `tests/agents/test_ci_approver_script.py::test_runs_i_approved_on_github_are_recorded_when_they_leave_the_hold` (the released trigger brings the script back: adapters/github/enginetest/scenarios/scripts_test.go:TestShippedScriptAgents) |
 | `test_a_push_before_the_approval_leaves_the_runs_held` | covered | `tests/agents/test_ci_approver_script.py::test_a_push_before_the_approval_leaves_the_runs_held` |
 | `test_a_token_without_actions_write_alerts_and_tells_me` | covered | `tests/agents/test_ci_approver_script.py::test_a_refused_approval_tells_me` (through the ci_approve_failed ping) |
@@ -209,7 +209,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_approve_command_approves_whatever_the_verdict` | dropped | /approveci goes with the control issue (Decisions); approve on GitHub, which the CI approver records |
 | `test_approve_command_on_an_undecided_head_records_my_decision` | dropped | /approveci goes with the control issue (Decisions) |
 | `test_parse_reply_reads_the_last_line` | covered | `tests/agents/test_ci_approver_script.py::test_parse_reply_reads_the_last_line` |
-| `test_the_poller_decides_and_refetches_held_prs` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestCIApproverSuggests` (held CI is re-snapshotted every cycle: adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (CI awaiting approval keeps the hold shut)) |
+| `test_the_poller_decides_and_refetches_held_prs` | covered | `integration/e2e/scenarios_test.go:TestCIApproverSuggests` (held CI is re-snapshotted every cycle: adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (CI awaiting approval keeps the hold shut)) |
 | `test_approveci_on_the_control_issue` | dropped | the control issue goes at cutover (Decisions) |
 | `test_the_digest_says_ci_waits_for_approval` | dropped | the digest goes with Chime (Decisions: alerts and Slack) |
 
@@ -263,7 +263,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_mergeable_mapping` | covered | `adapters/github/client/snapshot_test.go:TestPRStates` |
 | `test_get_pr_reads_pull_request_runs_awaiting_approval` | covered | `adapters/github/client/snapshot_test.go:TestCI` (held pull_request runs only) |
 | `test_get_pr_without_actions_read_has_no_held_runs` | covered | `adapters/github/client/snapshot_test.go:TestCI` (a 403 on Actions reads as no held runs) |
-| `test_approve_workflow_run_posts_to_the_run` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestCIApproverSuggests` (the CI approver posts actions/runs/{id}/approve through api-proxy, scope held-at-head; tests/agents/test_ci_approver_script.py::test_auto_mode_approves_what_the_model_finds_safe) |
+| `test_approve_workflow_run_posts_to_the_run` | covered | `integration/e2e/scenarios_test.go:TestCIApproverSuggests` (the CI approver posts actions/runs/{id}/approve through api-proxy, scope held-at-head; tests/agents/test_ci_approver_script.py::test_auto_mode_approves_what_the_model_finds_safe) |
 | `test_get_pr_ignores_superseded_runs_and_earlier_attempts` | covered | `adapters/github/client/snapshot_test.go:TestCI` |
 | `test_get_pr_keeps_same_named_checks_of_other_workflows` | covered | `adapters/github/client/snapshot_test.go:TestCI` |
 | `test_get_pr_without_actions_access_still_drops_earlier_attempts` | covered | `adapters/github/client/snapshot_test.go:TestCI` |
@@ -287,10 +287,10 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_delete_pending_review` | covered | `adapters/github/review/review_test.go:TestAnOlderAgentPendingReviewIsReplaced` |
 | `test_list_review_comments_falls_back_to_original_line` | covered | `adapters/github/review/review_test.go:TestFeedbackMatchesByPositionWithoutALine` |
 | `test_anonymous_client_sends_no_token_and_fails_fast_on_rate_limit` | covered | `adapters/github/client/client_test.go:TestRateLimitGivesUp` (anonymous with no wait allowed; no token: client_test.go:TestTokens) |
-| `test_reply_and_pr_comment` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestGrantsBindAgents` (the fixer's PR comment, at most one; replies in engine/adaptertests/e2e/scenarios_test.go:TestMyPRLoop) |
+| `test_reply_and_pr_comment` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestGrantsBindAgents` (the fixer's PR comment, at most one; replies in integration/e2e/scenarios_test.go:TestMyPRLoop) |
 | `test_failed_job_logs_follow_the_redirect_without_the_token` | covered | `adapters/github/enginetest/ghapitest/proxy_test.go:TestReads` (redirects only to declared hosts, without a token, the last 64 KiB) |
 | `test_rerun_failed_jobs_only_once_per_run` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeRerunAttemptsLeft` (now `ci_rerunner.max_reruns` per workflow run) |
-| `test_request_review_posts_the_login` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestAssignerRequestsMe` (scope me-once: adapters/github/enginetest/loadtest/script_grants_test.go) |
+| `test_request_review_posts_the_login` | covered | `integration/e2e/scenarios_test.go:TestAssignerRequestsMe` (scope me-once: adapters/github/enginetest/loadtest/script_grants_test.go) |
 | `test_request_review_raises_when_github_refuses` | covered | `tests/agents/test_assigner_script.py::test_a_refused_request_records_an_error` |
 | `test_commit_login` | covered | `tests/agents/test_assigner_script.py::test_commit_emails_resolve_once_through_the_api_and_are_kept` |
 | `test_get_discussion_collects_pr_participants` | covered | `tests/agents/test_assigner_script.py::test_linked_discussion_i_took_part_in_is_evidence` |
@@ -437,7 +437,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_team_request_to_submitted_pending_review` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestMyPRLoop` (the whole loop in one process; team requests in adapters/github/client/snapshot_test.go:TestReviewRequests, a submitted pending review in adapters/github/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback) |
+| `test_team_request_to_submitted_pending_review` | covered | `integration/e2e/scenarios_test.go:TestMyPRLoop` (the whole loop in one process; team requests in adapters/github/client/snapshot_test.go:TestReviewRequests, a submitted pending review in adapters/github/review/review_test.go:TestSubmittedPendingReviewIsPostedWithFeedback) |
 
 ## test_fixing.py
 
@@ -504,7 +504,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_assigning_me_starts_the_implementer_once` | covered | `adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` |
 | `test_an_old_assignment_doesnt_start_the_implementer` | covered | `adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` (the assigned trigger compares with the baseline, so an assignment from before first sight starts nothing) |
 | `test_an_answer_to_the_implementers_question_brings_it_back` | covered | `adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (the implementer starts when I'm assigned and comes back for an answer)` |
-| `test_a_thumbs_up_on_the_ask_assigns_them_without_a_run` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (the thumbs-up releases the held ask into a run that assigns them (scope consented), rather than the controller assigning) |
+| `test_a_thumbs_up_on_the_ask_assigns_them_without_a_run` | covered | `integration/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (the thumbs-up releases the held ask into a run that assigns them (scope consented), rather than the controller assigning) |
 | `test_a_declined_or_unanswered_ask_brings_the_reviewer_back` | covered | `adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (an unanswered ask lapses after the timeout, not at dormancy)` (a thumbs-down: (a thumbs-down on an ask releases it)) |
 | `test_context_says_what_jingles_did_and_skips_runs_no_longer_needed` | covered | `adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (the run context has the grant, posting mode, last head, and a crashed run's calls)` (what Jingles did is on the issue as marked comments the agent reads) |
 | `test_close_posts_the_evidence_then_closes` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeStale` (the close needs this run's comment first) |
@@ -516,7 +516,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_assigning_me_needs_an_unowned_issue` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeUnowned` |
 | `test_jingles_never_closes_an_issue_people_reopened_twice` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeStale` (reopened twice; Jingles' own reopens do not count) |
 | `test_a_reopen_request_reopens_what_jingles_closed` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeJinglesClosed` (the trigger: adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (a comment on an issue I closed in the last 14 days brings the reviewer back)) |
-| `test_implementer_pushes_a_new_branch_and_opens_a_draft_pr` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestImplementerOpensADraft` |
+| `test_implementer_pushes_a_new_branch_and_opens_a_draft_pr` | covered | `integration/e2e/scenarios_test.go:TestImplementerOpensADraft` |
 | `test_implementer_never_overwrites_a_branch_or_breaks_trailer_policy` | covered | `adapters/github/push/push_test.go:TestCreateRefIsRefused` (branch exists, trailer policy) |
 | `test_implementer_publishes_nothing_once_im_unassigned` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeIssueDraft` (unassigned since) |
 | `test_implementer_question_is_posted_and_blocked_pings_me` | covered | `adapters/github/enginetest/scenarios/shipped_test.go:TestShippedAgentScenarios (a blocked implementer pings)` (the question: (the implementer starts when I'm assigned and comes back for an answer)) |
@@ -542,14 +542,14 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_worktree_symlinks_are_plain_files` | covered | `engine/internal/runner/worktree_test.go:TestWorktreeSymlinksArePlainFiles` |
 | `test_jingles_git_accepts_a_prepared_worktree` | covered | `adapters/github/runpod/gitro_test.go:TestGitRunsReadOnlySubcommands` |
 | `test_write_token_files` | covered | `engine/internal/k8s/launcher_test.go:TestClaudeJobSpec` (the run token is a 0400 Secret mount; the read token stays in api-proxy) |
-| `test_main_end_to_end` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` (and engine/adaptertests/e2e) |
+| `test_main_end_to_end` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunEndToEnd` (and integration/e2e) |
 | `test_main_writes_result_on_failure` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunFailures` |
 | `test_main_writes_result_when_setup_fails` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunSetupFailures` |
 | `test_timeout_kills_claude` | covered | `engine/internal/runner/agentrun_test.go:TestAgentRunTimeoutKillsClaudeAndItsChildren` |
 | `test_main_fixer_bundles_its_commits` | covered | `adapters/github/runpod/push_test.go:TestPushBundlesTheNewCommits` (jingles-push bundles, not the run's end) |
 | `test_main_fixer_without_commits_has_no_bundle` | covered | `adapters/github/runpod/push_test.go:TestPushRefusesBeforeCallingTheProxy` |
 | `test_issue_runs_check_out_the_default_branch_tip` | covered | `engine/internal/runner/worktree_test.go:TestIssueRunsCheckOutTheDefaultBranchTip` |
-| `test_issue_runs_are_prompted_with_the_issue` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (an issue run's task names its issues/ URL; per-kind task text is gone) |
+| `test_issue_runs_are_prompted_with_the_issue` | covered | `integration/e2e/scenarios_test.go:TestIssueReviewerAsksThenAssigns` (an issue run's task names its issues/ URL; per-kind task text is gone) |
 
 ## test_jobs_claude_config.py
 
@@ -644,7 +644,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_reconcile_after_restart` | covered | `adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (startup adopts or finishes runs a crash left)` (an end a crash cut short: lifecycle_test.go:TestRunLifecycle (startup carries out an end a crash cut short, and only that)); stale caches and worktrees (#39): `engine/internal/k8s/launcher_test.go:TestReconcileAfterRestart` |
 | `test_missing_cost_alerts_once_per_day` | covered | `adapters/github/enginetest/scenarios/lifecycle_test.go:TestRunLifecycle (a claude run without a cost alerts once a day)` |
 | `test_on_finished_runs_without_the_queue_lock` | dropped | Python's launcher and poller threads could deadlock; one goroutine runs the engine's Step |
-| `test_fixer_run_gets_ci_logs_and_its_fix_applied_before_on_finished` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestMyPRLoop` (the fixer reads CI logs through actions.logs.read (proxy_test.go:TestReads) and pushes and replies during its run, so all of it lands before its end is acted on) |
+| `test_fixer_run_gets_ci_logs_and_its_fix_applied_before_on_finished` | covered | `integration/e2e/scenarios_test.go:TestMyPRLoop` (the fixer reads CI logs through actions.logs.read (proxy_test.go:TestReads) and pushes and replies during its run, so all of it lands before its end is acted on) |
 | `test_invalid_fix_json_fails_the_run_unapplied` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
 | `test_apply_crash_leaves_fix_pending_for_the_next_startup` | covered | `adapters/github/enginetest/ghapitest/proxy_test.go:TestReconcile` (calls a crash left unknown are settled by marker at startup; a rerun gets them as Earlier: scenarios_test.go (the run context has the grant, posting mode, last head, and a crashed run's calls)) |
 | `test_reviewer_run_never_reaches_apply_fix` | dropped | $REVIEW_OUT and $FIX_OUT go; the agent calls GitHub through api-proxy (Part 4), so there is no output to validate or apply after the run |
@@ -771,7 +771,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_a_token_without_issues_write_skips_comment_reactions` | dropped | the write token covers Issues write (deploy README, section 2); a reaction GitHub refuses is a refusal the agent sees |
 | `test_acknowledges_a_request_for_another_look_once_while_held` | covered | `adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (PTAL gets eyes once while held)` |
 | `test_no_acknowledgment_unless_held_in_auto_mode` | covered | `adapters/github/enginetest/scenarios/scenarios_test.go:TestScenarios (manual mode skips acks)` |
-| `test_ready_review_posts_as_the_approval` | covered | `engine/adaptertests/e2e/scenarios_test.go:TestOthersPRApproved` (the reviewer posts APPROVE bound to its head; scope when-green: adapters/github/enginetest/scopetest/scopes_test.go:TestScopeWhenGreen) |
+| `test_ready_review_posts_as_the_approval` | covered | `integration/e2e/scenarios_test.go:TestOthersPRApproved` (the reviewer posts APPROVE bound to its head; scope when-green: adapters/github/enginetest/scopetest/scopes_test.go:TestScopeWhenGreen) |
 | `test_resolving_the_last_open_thread_allows_the_approval` | covered | `adapters/github/enginetest/ghapitest/scope_test.go:TestScopeWhenGreen` (this run's resolves have happened before the approval's scope reads the threads) |
 | `test_anything_short_of_ready_posts_a_comment` | covered | `adapters/github/enginetest/scopetest/scopes_test.go:TestScopeWhenGreen` (a refused approval; the same review as a comment needs no scope) |
 | `test_an_unknown_mergeable_is_read_again_before_approving` | covered | `adapters/github/enginetest/ghapitest/scope_test.go:TestScopeWhenGreen` (retry_while mergeable is UNKNOWN) |

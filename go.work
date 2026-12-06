@@ -11,7 +11,7 @@ use (
 	./adapters/slack
 	./adapters/slack/enginetest
 	./engine
-	./engine/adaptertests
+	./integration
 	./deploy/configure
 	./runtime
 )

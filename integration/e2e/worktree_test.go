@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapters/github/runpod"
-	"github.com/jgchn/jingles/engine/internal/runner"
+	"github.com/jgchn/jingles/engine/podrun"
 )
 
-// jingles-git accepts the config the runner's Worktree.Prepare writes,
+// jingles-git accepts the config the run pod's Worktree.Prepare writes,
 // identity included.
 func TestPreparedWorktreeConfigIsSafe(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir()) // macOS temp dirs sit behind a symlink
@@ -35,7 +35,7 @@ func TestPreparedWorktreeConfigIsSafe(t *testing.T) {
 	git(src, "commit", "-qm", "init")
 	git(src, "update-ref", "refs/pull/7/head", "HEAD")
 	git(root, "clone", "-q", "--mirror", src, mirror)
-	w := runner.Worktree{Mirror: mirror, Dir: filepath.Join(root, "wt"), Ref: "refs/pull/7/head"}
+	w := podrun.Worktree{Mirror: mirror, Dir: filepath.Join(root, "wt"), Ref: "refs/pull/7/head"}
 	if _, err := w.Prepare("jgchn", "jgchn@users.noreply.github.com"); err != nil {
 		t.Fatal(err)
 	}

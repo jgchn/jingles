@@ -26,6 +26,7 @@ import (
 	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
 	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
+	"github.com/jgchn/jingles/engine/internal/alert"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/engine"
 	"github.com/jgchn/jingles/engine/internal/host"
@@ -62,6 +63,9 @@ type Options struct {
 	AgentSet string
 	// Now starts the fake clock; zero is T0.
 	Now time.Time
+	// Clock is the fake clock, for fakes made before New; nil is a new one
+	// at Now.
+	Clock *core.FakeClock
 	// Verifier and Judge are the Hosts'; nil gives none.
 	Verifier adapter.Verifier
 	Judge    interface {
@@ -76,7 +80,18 @@ type Options struct {
 	// config.yaml would refuse it at load (such a grant drops its agent once
 	// checked).
 	Unchecked bool
+	// Launcher, when set, launches the engine's runs in place of the
+	// Harness's Launcher, which then sees none: for a test that runs each
+	// run's pod itself.
+	Launcher PodLauncher
+	// Notify sends the engine's alerts and pings to config.yaml's alerts
+	// connection, as the controller does, in place of Alerts and Pings.
+	Notify bool
 }
+
+// PodLauncher launches the engine's runs and follows their Jobs, as the
+// controller's Kubernetes launcher does.
+type PodLauncher = engine.Launcher
 
 // Harness is the engine's pieces around a test's adapters. Its fakes are
 // exported for the test to drive and read; it is not safe for concurrent
@@ -112,8 +127,12 @@ func New(t testing.TB, o Options) *Harness {
 	if now.IsZero() {
 		now = T0
 	}
+	clock := o.Clock
+	if clock == nil {
+		clock = core.NewFakeClock(now)
+	}
 	h := &Harness{
-		T: t, Ctx: context.Background(), Clock: core.NewFakeClock(now),
+		T: t, Ctx: context.Background(), Clock: clock,
 		Launcher: NewLauncher(), Alerts: &Sink{}, Pings: &Sink{}, Gate: &Gate{Yes: true},
 		dataDir: t.TempDir(),
 	}
@@ -192,6 +211,13 @@ func New(t testing.TB, o Options) *Harness {
 		Store: st, Launcher: h.Launcher, Agents: h.Agents,
 		Sources: h.ads.Conns, Registry: h.ads.Registry, Config: h.Config,
 		Gate: h.Gate, Alerts: h.Alerts, Pings: h.Pings, Clock: h.Clock, Log: discard,
+	}
+	if o.Launcher != nil {
+		h.deps.Launcher = o.Launcher
+	}
+	if o.Notify {
+		sink := &alert.Sink{Config: h.Config, Notifier: h.ads.Conns.Notifier, Log: discard}
+		h.deps.Alerts, h.deps.Pings = sink, sink
 	}
 	h.e = engine.New(h.deps)
 	return h

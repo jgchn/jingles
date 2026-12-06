@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/adaptertests/all"
 	"github.com/jgchn/jingles/engine/harness"
+	"github.com/jgchn/jingles/integration/all"
 )
 
 const cluster = `

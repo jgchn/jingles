@@ -2,9 +2,10 @@
 # Check the module boundaries Go itself cannot: each adapter in adapters/ imports only
 # adapterkit, its own packages, the standard library, and third-party modules (never the
 # engine, another adapter, or a test module), tests included; each adapter's engine tests
-# (adapters/<name>/enginetest, a module of their own) import no other adapter; and the
-# engine's binaries, the controller's among them, link no adapter, so an adapter change
-# never rebuilds the engine image.
+# (adapters/<name>/enginetest, a module of their own) import no other adapter; and nothing
+# under engine/ (its binaries, the controller's among them, its exported packages, and its
+# tests) imports or requires an adapter, nor holds a module of its own that could, so an
+# adapter change never rebuilds the engine image or needs a change under engine/.
 # Usage: scripts/go-deps-check.sh, from anywhere. Needs only the module cache.
 set -euo pipefail
 
@@ -34,9 +35,13 @@ for dir in "$repo"/adapters/*/enginetest/; do
   fi
 done
 
-bad=$(cd "$repo/engine" && { go list -deps ./cmd/...; go list -m all; } | grep 'github.com/jgchn/jingles/adapters/' || true)
+bad=$(cd "$repo/engine" && { go list -deps -test -f '{{.ImportPath}}' ./...; go list -m all; } | grep 'github.com/jgchn/jingles/adapters/' || true)
 if [ -n "$bad" ]; then
-  echo "the engine's binaries link adapter code:"; echo "$bad"; status=1
+  echo "the engine imports or requires adapter code:"; echo "$bad"; status=1
+fi
+bad=$(cd "$repo/engine" && find . -name go.mod ! -path ./go.mod ! -path "*/testdata/*")
+if [ -n "$bad" ]; then
+  echo "modules under engine/ (move them out, as integration/ is):"; echo "$bad"; status=1
 fi
 
 [ "$status" = 0 ] && echo "module boundaries ok"

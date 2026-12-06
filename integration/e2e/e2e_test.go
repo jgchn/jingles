@@ -1,15 +1,17 @@
 // Package e2e runs the real engine, api-proxy and its built-ins, store, config
-// from the shipped grants, agent files from config/agents, and the in-pod runner
-// (jingles-agent-run's logic, with the GitHub adapter's real tools,
-// jingles-gh, jingles-gh-get, jingles-git, and jingles-push) together in one process. Only GitHub
-// (githubtest's fake, over a bare git repo), the Job launcher (it runs the pod's
-// runner in process), the LLM, and claude (a shell script that runs a plan of
-// helper calls) are fakes. It has no code of its own, only tests.
+// from the shipped grants, agent files from config/agents (engine/harness), and
+// the in-pod runner (engine/podrun, jingles-agent-run's logic, with the GitHub
+// adapter's real tools, jingles-gh, jingles-gh-get, jingles-git, and
+// jingles-push) together in one process. Only GitHub (githubtest's fake, over a
+// bare git repo), the Job launcher (it runs the pod's runner in process), the
+// LLM, and claude (a shell script that runs a plan of helper calls) are fakes.
+// It has no code of its own, only tests.
 package e2e
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -36,19 +38,10 @@ import (
 	"github.com/jgchn/jingles/adapters/github/review"
 	"github.com/jgchn/jingles/adapters/github/wire"
 	"github.com/jgchn/jingles/adapters/slack/slack"
-	"github.com/jgchn/jingles/engine/adaptertests/all"
-	"github.com/jgchn/jingles/engine/adaptertests/shipped"
-	"github.com/jgchn/jingles/engine/internal/adapter/localtest"
-	"github.com/jgchn/jingles/engine/internal/adapter/loopback"
-	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/alert"
-	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/engine"
-	"github.com/jgchn/jingles/engine/internal/host"
-	"github.com/jgchn/jingles/engine/internal/k8s"
-	"github.com/jgchn/jingles/engine/internal/proxy"
-	"github.com/jgchn/jingles/engine/internal/runner"
-	"github.com/jgchn/jingles/engine/internal/store"
+	"github.com/jgchn/jingles/engine/harness"
+	"github.com/jgchn/jingles/engine/podrun"
+	"github.com/jgchn/jingles/integration/all"
+	"github.com/jgchn/jingles/integration/shipped"
 )
 
 const (
@@ -58,7 +51,7 @@ const (
 )
 
 var (
-	agentsDir = filepath.Join("..", "..", "..", "config", "agents")
+	agentsDir = shipped.AgentsDir
 	binDir    string // the helpers, built once, and the fake claude
 )
 
@@ -95,7 +88,7 @@ func TestMain(m *testing.M) {
 			args = append(args, tool.Package)
 		}
 		build := exec.Command("go", args...)
-		build.Dir = filepath.Join("..", "..", "..", "adapters", "github")
+		build.Dir = filepath.Join(shipped.Root, "adapters", "github")
 		if out, err := build.CombinedOutput(); err != nil {
 			fmt.Fprintf(os.Stderr, "building the helpers: %v\n%s", err, out)
 			return 1
@@ -105,11 +98,6 @@ func TestMain(m *testing.M) {
 			return 1
 		}
 		binDir = dir
-		// Absolute: runs start in their own dirs.
-		if agentsDir, err = filepath.Abs(agentsDir); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
 		return m.Run()
 	}())
 }
@@ -130,7 +118,6 @@ connections:
 llm: { base_url: "http://litellm.invalid" }
 images: { agent: agent-img, sandbox: sandbox-img }
 alerts: { connection: github-alerts, to: "jgchn/jingles#1", quiet_hours: "" }
-cluster: { data_dir: DATADIR }
 # Deploy ships auto; suggest lets the CI approver's ping show what it decided.
 agent_settings: { ci_approver: { mode: suggest } }
 `
@@ -146,11 +133,9 @@ type world struct {
 	plans   string
 	work    string // a clone of the repo, for setting up branches
 	gh      *githubtest.Fake
-	st      *store.Store
-	cfg     *config.Config
-	ads     *localtest.Adapters // the connections, which check cfg
-	set     *agentfile.Set
-	eng     *engine.Engine
+	h       *harness.Harness // the engine, api-proxy, store, and connections
+	st      harness.Store
+	set     *harness.AgentSet
 	l       *launcher
 	digests digestPosts // what daily-digest posted to slack-digest
 }
@@ -164,9 +149,7 @@ func newWorld(t *testing.T) *world {
 	}
 	root := t.TempDir()
 	w := &world{t: t, ctx: context.Background(), clock: core.NewFakeClock(t0),
-		dataDir: filepath.Join(root, "data"), plans: filepath.Join(root, "plans"), work: filepath.Join(root, "work")}
-
-	os.MkdirAll(w.dataDir, 0o755)
+		plans: filepath.Join(root, "plans"), work: filepath.Join(root, "work")}
 
 	// The repo's code: main and a bare "GitHub" remote.
 	remotes := filepath.Join(root, "remotes")
@@ -180,27 +163,7 @@ func newWorld(t *testing.T) *world {
 	srv := httptest.NewServer(w.gh)
 	t.Cleanup(srv.Close)
 
-	// Config, as deploy renders it.
-	cfgYAML := shipped.Config(t, strings.ReplaceAll(clusterYAML, "DATADIR", w.dataDir))
-	cfgPath := filepath.Join(root, "config.yaml")
-	if err := os.WriteFile(cfgPath, cfgYAML, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.cfg = cfg
-
-	st, err := store.Open(w.ctx, filepath.Join(w.dataDir, "jingles.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	w.st = st
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	conf := func() *config.Config { return w.ads.Config() }
-
 	gh, err := ghclient.New(ghclient.Options{Owner: owner, BaseURL: srv.URL, Clock: w.clock,
 		Tokens: ghclient.Tokens{Write: "write-token", Read: "read-token"},
 		Sleep:  func(context.Context, time.Duration) error { return nil }})
@@ -212,24 +175,27 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentSets := func(string) (*agentfile.Set, error) { return w.set, nil }
-	// The adapters report what they read once w.ads starts them.
-	reads := func(conn string) []string { return host.RegistryReads(w.ads.Registry, conf)(conn) }
-	hosts := host.New(host.Deps{Store: st, Config: conf, Judge: fakeLLM{}, AgentSets: agentSets, DataDir: w.dataDir, Reads: reads})
-	mirrors := &mirror.Mirrors{DataDir: host.DataDir(w.dataDir, "github"), Remote: "file://" + remotes}
-	gd := ghadapter.Deps{Mirrors: mirrors, Clock: w.clock}
-	reviews := func(c adapter.Connection) *review.Delivery {
-		return &review.Delivery{Host: c.Host, GitHub: gh, Clock: w.clock, Log: log}
+	// The github connection's mirrors, in its own data dir, made when it first opens.
+	var mirrorsOnce sync.Once
+	var mirrors *mirror.Mirrors
+	agents, err := readDir(agentsDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	pusher := func(c adapter.Connection) *push.Pusher {
-		return &push.Pusher{Host: c.Host, GitHub: gh, Mirrors: mirrors, RunsDir: c.RunsDir, Token: "write-token", BranchPattern: wire.IssueBranch}
-	}
+	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, cfgPath: filepath.Join(root, "config.yaml")}
 	// Each connection's adapter runs as its pod would. It works through the
 	// test's client, which has the fake's tokens, and shares it with its API
-	// as the adapter does.
-	w.ads = localtest.New(t, func() *config.Config { return w.cfg }, &loopback.Adapters{
-		Infos: all.Infos,
-		Host:  func(conn string) adapter.Host { return hosts.For(conn) },
+	// as the adapter does. Alerts and pings go to the alerts connection, and
+	// each launched run's pod runs in process (launcher).
+	w.h = harness.New(t, harness.Options{
+		Infos:      all.Infos,
+		ConfigYAML: string(shipped.Config(t, clusterYAML)),
+		Files:      agents,
+		AgentSet:   "jingles-agents-e2e",
+		Clock:      w.clock,
+		Judge:      fakeLLM{},
+		Launcher:   w.l,
+		Notify:     true,
 		Open: func(_ context.Context, _ string, c adapter.Connection) (any, error) {
 			if c.Name == "slack-digest" {
 				c.Secrets = map[string][]byte{"digest": []byte(slack.WebhookPrefix + "services/test")}
@@ -238,10 +204,10 @@ func newWorld(t *testing.T) *world {
 			if c.Name == "github-alerts" {
 				return ghadapter.New(c, alertsGH, ghadapter.Deps{Clock: w.clock})
 			}
-			rd := reviews(c)
-			d := gd
-			d.Reviews = func(ghadapter.API) adapter.Upkeep { return rd }
-			conn, err := ghadapter.New(c, gh, d)
+			mirrorsOnce.Do(func() { mirrors = &mirror.Mirrors{DataDir: c.DataDir, Remote: "file://" + remotes} })
+			rd := &review.Delivery{Host: c.Host, GitHub: gh, Clock: w.clock, Log: log}
+			conn, err := ghadapter.New(c, gh, ghadapter.Deps{Mirrors: mirrors, Clock: w.clock,
+				Reviews: func(ghadapter.API) adapter.Upkeep { return rd }})
 			if err != nil {
 				return nil, err
 			}
@@ -249,42 +215,30 @@ func newWorld(t *testing.T) *world {
 			if err != nil {
 				return nil, err
 			}
+			pusher := &push.Pusher{Host: c.Host, GitHub: gh, Mirrors: mirrors, RunsDir: c.RunsDir, Token: "write-token", BranchPattern: wire.IssueBranch}
 			return ghapi.NewConn(conn, c, ghapi.Deps{
 				GitHub: gh, Snapshots: &ghapi.StoredSnapshots{Host: c.Host, GitHub: gh, IncludeTeams: set.Review.IncludeTeamRequests},
-				Reviews: rd, Pusher: pusher(c), Mirrors: mirrors, Clock: w.clock, Log: log,
+				Reviews: rd, Pusher: pusher, Mirrors: mirrors, Clock: w.clock, Log: log,
 			})
 		},
-	}, hosts.Connection)
-	st.Schemas = w.ads.Registry.Schema
-	set, err := agentfile.LoadDir(agentsDir, w.ads.Registry)
-	if err != nil || len(set.Problems) > 0 {
-		t.Fatalf("agents: %v %v", err, set.Problems)
-	}
-	w.set = set
-	conns := w.ads.Conns
-	sink := &alert.Sink{Config: conf, Notifier: conns.Notifier, Log: log}
-	px := proxy.New(proxy.Deps{
-		Store: st, Config: conf, AgentSets: agentSets, Clock: w.clock, Log: log,
-		API: func(ctx context.Context, conn string) (adapter.API, error) {
-			h, err := conns.Handle(ctx, conn)
-			if err != nil {
-				return nil, err
-			}
-			api, _ := adapter.As[adapter.API](h)
-			return api, nil
-		},
 	})
-	proxySrv := httptest.NewServer(px)
-	t.Cleanup(proxySrv.Close)
+	w.h.Gate.Yes, w.h.Gate.Err = false, errors.New("no LLM in the e2e test")
+	w.dataDir, w.st = w.h.DataDir(), w.h.Store()
+	_, w.set = w.h.Agents.Current()
 
-	w.l = &launcher{w: w, phase: map[int64]core.JobPhase{}, proxyURL: proxySrv.URL, cfgPath: cfgPath}
-	w.eng = engine.New(engine.Deps{
-		Store: st, Launcher: w.l, Agents: sets{w}, Config: conf,
-		Sources: conns, Registry: w.ads.Registry,
-		Gate: fakeLLM{}, ReconcileProxy: px.Reconcile,
-		Alerts: sink, Pings: sink, Clock: w.clock, Log: log,
-	})
-	if err := w.eng.Start(w.ctx); err != nil {
+	// config.yaml, as deploy renders it, for the run pods.
+	cfgYAML := shipped.Config(t, clusterYAML, "cluster: { data_dir: "+w.dataDir+" }")
+	if err := os.WriteFile(w.l.cfgPath, cfgYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proxySrv := httptest.NewServer(w.h.Proxy())
+	t.Cleanup(proxySrv.Close)
+	w.l.proxyURL = proxySrv.URL
+
+	if err := w.h.ReconcileProxy(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.h.Start(); err != nil {
 		t.Fatal(err)
 	}
 	for agent, line := range map[string]string{"pr-reviewer": "VERDICT: CLOSED", "pr-fixer": "STATUS: DONE",
@@ -292,6 +246,26 @@ func newWorld(t *testing.T) *world {
 		w.writePlanFile(agent, "default", line)
 	}
 	return w
+}
+
+// readDir is the agent files in dir, as the agents ConfigMap holds them.
+func readDir(dir string) (map[string]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), ".") || !ent.Type().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			return nil, err
+		}
+		files[ent.Name()] = string(b)
+	}
+	return files, nil
 }
 
 // digestPosts is the digest's Slack webhook: it keeps each message's text.
@@ -371,8 +345,7 @@ func (w *world) expect(agent string, n int, p plan) {
 // runner to the end, so one pass starts, and the next collects, a run.
 func (w *world) step() {
 	w.t.Helper()
-	w.clock.Advance(time.Minute)
-	w.eng.Step(w.ctx)
+	w.h.Step()
 }
 
 // runs is the subject's runs, oldest first, as "agent/trigger/status/end".
@@ -436,7 +409,7 @@ func (w *world) audit(n int, agent string) []string {
 	var out []string
 	for i := len(es) - 1; i >= 0; i-- {
 		e := es[i]
-		read := w.ads.Config().Actions("github")[e.Action].Read || e.Action == proxy.ActionStateRead
+		read := w.h.Config().Actions("github")[e.Action].Read || e.Action == harness.ActionStateRead
 		if !read || e.Outcome == core.AuditRefused {
 			out = append(out, e.Action+"/"+string(e.Outcome))
 		}
@@ -456,7 +429,7 @@ type launcher struct {
 func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	w := l.w
 	id := spec.Run.ID
-	dir := k8s.RunDir(w.dataDir, id)
+	dir := w.h.RunDir(id)
 	home := filepath.Join(w.t.TempDir(), "home")
 	os.MkdirAll(home, 0o755)
 	tokenFile := filepath.Join(home, "token")
@@ -464,11 +437,11 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 		return err
 	}
 	// A write checkout commits as the GitHub connection reports its owner.
-	if want := w.cfg.Owner + "@users.noreply.github.com"; spec.Checkout == core.CheckoutWrite && spec.Env[core.EnvCommitEmail] != want {
+	if want := w.h.Raw().Owner + "@users.noreply.github.com"; spec.Checkout == core.CheckoutWrite && spec.Env[core.EnvCommitEmail] != want {
 		return fmt.Errorf("commit email %q, want %q", spec.Env[core.EnvCommitEmail], want)
 	}
-	ar := &runner.AgentRun{
-		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
+	ar := &podrun.AgentRun{
+		Config: w.h.Raw(), ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
 		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
 		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[core.EnvCheckoutSource], CheckoutRef: spec.Env[core.EnvCheckoutRef],
 		Identity: core.Identity{Name: spec.Env[core.EnvCommitName], Email: spec.Env[core.EnvCommitEmail]},
@@ -488,7 +461,7 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 		return err
 	}
 	res := ar.Run(ctx)
-	if err := runner.WriteResult(dir, res); err != nil {
+	if err := podrun.WriteResult(dir, res); err != nil {
 		return err
 	}
 	l.mu.Lock()
@@ -526,24 +499,10 @@ func (l *launcher) AgentJobs(context.Context) (map[int64]core.JobPhase, error) {
 }
 func (l *launcher) Reconcile(context.Context, map[int64]core.SubjectKey) error { return nil }
 
-// sets is the agents ConfigMap: config/agents as shipped.
-type sets struct{ w *world }
-
-func (s sets) Current() (string, *agentfile.Set) { return "jingles-agents-e2e", s.w.set }
-func (s sets) Lookup(string) (*agentfile.Set, bool) {
-	return s.w.set, true
-}
-func (s sets) Prune(context.Context, int, func(context.Context) (map[string]bool, error)) ([]string, error) {
-	return nil, nil
-}
-
-// fakeLLM is the gate and the judge: no scenario here needs either, so any call
-// is a failure the test sees as a refusal.
+// fakeLLM is the judge, as the gate is: no scenario here needs either, so
+// any call is a failure the test sees as a refusal.
 type fakeLLM struct{}
 
-func (fakeLLM) Gate(context.Context, string, map[string]any) (bool, error) {
-	return false, fmt.Errorf("no LLM in the e2e test")
-}
 func (fakeLLM) Judge(context.Context, string, []string) (bool, error) {
 	return false, fmt.Errorf("no LLM in the e2e test")
 }

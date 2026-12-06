@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
@@ -41,6 +42,17 @@ func (s Store) GetSubject(ctx context.Context, key core.SubjectKey) (core.Snapsh
 
 func (s Store) GetAgentSubject(ctx context.Context, agent string, key core.SubjectKey) (*AgentSubject, error) {
 	return s.s.GetAgentSubject(ctx, agent, key)
+}
+
+// SubjectAudit is the audit on subject key, newest first; agent and action
+// filter it unless "".
+func (s Store) SubjectAudit(ctx context.Context, key core.SubjectKey, agent, action string) ([]*core.AuditEntry, error) {
+	return s.s.SubjectAudit(ctx, key, agent, action)
+}
+
+// GetScriptKey is script agent agent's stored state key.
+func (s Store) GetScriptKey(ctx context.Context, agent, key string) (json.RawMessage, time.Time, error) {
+	return s.s.GetScriptKey(ctx, agent, key)
 }
 
 func (s Store) PendingPings(ctx context.Context) ([]PendingPing, error) { return s.s.PendingPings(ctx) }

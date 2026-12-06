@@ -12,13 +12,13 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/jgchn/jingles/engine/adaptertests/all"
+	"github.com/jgchn/jingles/integration/all"
 )
 
 // Root is the repo root.
 var Root = func() string {
 	_, file, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "..")
+	return filepath.Join(filepath.Dir(file), "..", "..")
 }()
 
 // AgentsDir holds the shipped agent files and grants.

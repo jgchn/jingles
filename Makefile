@@ -31,16 +31,17 @@ fmt: venv
 
 # Every Go module: adapterkit/, what the engine and adapters share; each adapter in
 # adapters/, with its tests behind the engine (adapters/<name>/enginetest, on
-# engine/harness); the engine in engine/, with its tests that run adapters (engine/adaptertests);
-# the renderer, which checks config.yaml with every adapter (deploy/configure); and the
-# adapter runtime's supervisor in runtime/. Each is checked against its own go.mod
-# (GOWORK=off), as its image builds it; the root go.work is for editors.
+# engine/harness); the engine in engine/; the tests that run the engine with every
+# adapter (integration/); the renderer, which checks config.yaml with every adapter
+# (deploy/configure); and the adapter runtime's supervisor in runtime/. Each is checked
+# against its own go.mod (GOWORK=off), as its image builds it; the root go.work is for
+# editors.
 GO_MODULES := adapterkit adapters/github adapters/jingles adapters/schedule adapters/slack \
 	adapters/github/enginetest adapters/jingles/enginetest adapters/schedule/enginetest adapters/slack/enginetest \
-	engine engine/adaptertests deploy/configure runtime
+	engine integration deploy/configure runtime
 
 # go-test also checks the boundaries between modules (scripts/go-deps-check.sh): an
-# adapter imports only adapterkit, and the engine's binaries link no adapter.
+# adapter imports only adapterkit, and nothing under engine/ imports or requires one.
 go-test: go-deps-check
 	@set -e; for m in $(GO_MODULES); do echo "== $$m"; (cd $$m && GOWORK=off go test ./...); done
 

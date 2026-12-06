@@ -1,4 +1,4 @@
-module github.com/jgchn/jingles/engine/adaptertests
+module github.com/jgchn/jingles/integration
 
 go 1.27
 
@@ -78,10 +78,10 @@ require (
 )
 
 replace (
-	github.com/jgchn/jingles/adapterkit => ../../adapterkit
-	github.com/jgchn/jingles/adapters/github => ../../adapters/github
-	github.com/jgchn/jingles/adapters/jingles => ../../adapters/jingles
-	github.com/jgchn/jingles/adapters/schedule => ../../adapters/schedule
-	github.com/jgchn/jingles/adapters/slack => ../../adapters/slack
-	github.com/jgchn/jingles/engine => ..
+	github.com/jgchn/jingles/adapterkit => ../adapterkit
+	github.com/jgchn/jingles/adapters/github => ../adapters/github
+	github.com/jgchn/jingles/adapters/jingles => ../adapters/jingles
+	github.com/jgchn/jingles/adapters/schedule => ../adapters/schedule
+	github.com/jgchn/jingles/adapters/slack => ../adapters/slack
+	github.com/jgchn/jingles/engine => ../engine
 )

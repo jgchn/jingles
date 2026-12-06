@@ -32,7 +32,7 @@ Agents never hold a GitHub token: they reach GitHub only through api-proxy in th
 | `adapters/` | The adapters, each its own Go module (`github`, `slack`, `schedule`, `jingles`) that runs in its own pod; the engine links none |
 | `engine/internal/proxy`, `adapters/github/ghapi`, `review`, `push` | api-proxy (the core's front half, and the GitHub half), and its two built-ins: review delivery and push |
 | `adapters/github/client`, `engine/internal/store`, `k8s`, `sandbox`, `runner` | The GitHub client and snapshots, SQLite on the PVC, run Jobs, the sandbox API, the in-pod runner |
-| `engine/adaptertests/` | The tests that run the engine with the real adapters, each over the RPC (a Go module of its own) |
+| `integration/` | The tests that run the engine with every real adapter, each over the RPC, on the engine's exported `harness` and `podrun` (a Go module of its own) |
 | `engine/deploy/` | Manifests, the renderer (`make engine-deploy-config`, which also packs each adapter's source and renders its pods), settings, verify Jobs, `transcript.sh <run-id>` |
 | `engine/deploy/kind/` | The kind end-to-end deploy `scripts/kind-e2e.sh` applies: its `jingles.env`, the mock connections, and a script agent that needs no LLM |
 | `engine/Dockerfile` | One image for the controller, run pods, and sandbox, deps, and verify Jobs |
@@ -58,7 +58,7 @@ make test          # go-test and test-agents
 make adapter-test ADAPTER=github   # one adapter: its unit tests and the conformance suite against its mock connection
 ```
 
-The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `engine/adaptertests/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `adapters/github/enginetest/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
+The engine's tests use fakes for GitHub, Kubernetes, LiteLLM, and claude; `integration/e2e` runs the real engine, api-proxy, store, shipped agent files and grants, and the in-pod helpers together. `adapters/github/enginetest/scopetest` runs the shipped grants and scopes through the real api-proxy against recorded GitHub answers.
 
 The controller only runs in-cluster; `make engine-deploy-config` renders the manifests to deploy it, and `make engine-image-check` builds the image and checks it as the cluster runs pods, as described in [engine/deploy/README.md](engine/deploy/README.md).
 
