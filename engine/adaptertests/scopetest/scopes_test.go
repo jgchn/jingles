@@ -422,7 +422,7 @@ func TestGrantsBindAgents(t *testing.T) {
 	wantRefused(t, "the reviewer on a skipped label", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "b"}), "outside issue-reviewer's grant")
 }
 
-// The fixer lists a run's artifacts and reads one (jingles-gh-get --artifact), on
+// The fixer lists a run's artifacts and reads one (for /artifact-file), on
 // my PR; the reviewer, which commits nothing, reads none.
 func TestFixerReadsArtifacts(t *testing.T) {
 	h := newHarness(t)

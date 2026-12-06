@@ -24,7 +24,7 @@ import (
 // search, on any repo (api-proxy decides which public reads it allows).
 
 // GhGetUsage is printed with every rejection.
-const GhGetUsage = "usage: jingles-gh-get [--connection NAME] repos/OWNER/REPO/(pulls|issues|commits|check-runs|contents)/...[?page=N]; a PR run with a write checkout also: jingles-gh-get --artifact ARTIFACT_ID FILE_IN_ZIP DEST_IN_WORKTREE [--gzip]"
+const GhGetUsage = "usage: jingles-gh-get [--connection NAME] repos/OWNER/REPO/(pulls|issues|commits|check-runs|contents)/...[?page=N]"
 
 const (
 	reName   = `[A-Za-z0-9_.-]+`
@@ -191,14 +191,6 @@ func readRunContext() (core.RunContext, error) {
 // GhGetMain is jingles-gh-get; it returns the exit code.
 func GhGetMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flag, args, err := connectionFlag(args)
-	if err == nil && len(args) > 0 && args[0] == "--artifact" {
-		conn, err := connection(flag)
-		if err != nil {
-			fmt.Fprintf(stderr, "jingles-gh-get: %v\n", err)
-			return runner.ExitUsage
-		}
-		return artifactMain(ctx, conn, args[1:], stdout, stderr)
-	}
 	if err != nil || len(args) != 1 {
 		fmt.Fprintln(stderr, GhGetUsage)
 		return runner.ExitUsage

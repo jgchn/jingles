@@ -222,6 +222,8 @@ func (p *API) Handle(ctx context.Context, ac adapter.Call, grant adapter.Grant) 
 		p.serveGitHub(ctx, w, r, c, true)
 	case ac.Path == core.PushPath:
 		p.servePush(ctx, w, r, c)
+	case ac.Path == ArtifactFilePath:
+		p.serveArtifactFile(ctx, w, r, c)
 	default:
 		p.serveGitHub(ctx, w, r, c, false)
 	}

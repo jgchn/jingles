@@ -144,7 +144,8 @@ connections:
            pipelines.actions.githubusercontent.com, results-receiver.actions.githubusercontent.com]
       # A run's artifacts, listed, and one downloaded as its zip, which redirects to
       # the same signed blob URLs as logs; the proxy passes it whole, up to 8 MiB.
-      # jingles-gh-get --artifact checks it is from the run's head before using it.
+      # /artifact-file uses the zip's route: it checks the artifact is from the
+      # run's head, not a fork, and answers with one file out of the zip.
       actions.artifacts.read:
         rest:
           - { method: GET, path: "/repos/{repo}/actions/runs/{id}/artifacts" }

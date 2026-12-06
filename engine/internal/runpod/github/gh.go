@@ -29,10 +29,12 @@ import (
 // to the run's own connection unless --connection names another.
 //
 //	jingles-gh [--connection NAME] api METHOD PATH [--input FILE|-]
+//	jingles-gh [--connection NAME] api GET PATH --output DEST [--gzip]
 //	jingles-gh [--connection NAME] graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...
 
 // GhUsage is printed on any argument jingles-gh does not accept.
 const GhUsage = `usage: jingles-gh [--connection NAME] api METHOD /repos/OWNER/REPO/... [--input FILE|-]
+       jingles-gh [--connection NAME] api GET PATH --output DEST_IN_WORKTREE [--gzip]
        jingles-gh [--connection NAME] graphql --query QUERY|@FILE [-f NAME=STRING]... [-F NAME=VALUE]...`
 
 var (
@@ -46,12 +48,15 @@ var (
 const ghGraphQLPath = "/graphql"
 
 // GhRequest is one parsed jingles-gh call: the connection ("" for the run's own),
-// the method and path under it, and the body.
+// the method and path under it, the body, and where to save the answer (see
+// save.go), "" to print it.
 type GhRequest struct {
 	Conn   string
 	Method string
 	Path   string
 	Body   []byte
+	Output string
+	Gzip   bool
 }
 
 // ParseGhArgs parses jingles-gh's arguments. stdin is read for --input -.
@@ -104,7 +109,7 @@ func connection(conn string) (string, error) {
 }
 
 func parseGhAPI(args []string, stdin io.Reader) (GhRequest, error) {
-	if len(args) != 2 && len(args) != 4 {
+	if len(args) < 2 {
 		return GhRequest{}, errGhUsage
 	}
 	method, path := strings.ToUpper(args[0]), args[1]
@@ -115,11 +120,32 @@ func parseGhAPI(args []string, stdin io.Reader) (GhRequest, error) {
 		return GhRequest{}, err
 	}
 	req := GhRequest{Method: method, Path: "/" + strings.TrimPrefix(path, "/")}
-	if len(args) == 4 {
-		if args[2] != "--input" {
+	var input string
+	for rest := args[2:]; len(rest) > 0; rest = rest[1:] {
+		switch flag := rest[0]; {
+		case flag == "--gzip" && !req.Gzip:
+			req.Gzip = true
+		case (flag == "--input" && input == "" || flag == "--output" && req.Output == "") && len(rest) > 1 && rest[1] != "":
+			if flag == "--input" {
+				input = rest[1]
+			} else {
+				req.Output = rest[1]
+			}
+			rest = rest[1:]
+		default:
 			return GhRequest{}, errGhUsage
 		}
-		body, err := readInput(args[3], stdin)
+	}
+	switch {
+	case req.Output != "" && (method != "GET" || input != ""):
+		return GhRequest{}, errors.New("--output saves a GET's answer")
+	case req.Gzip && req.Output == "":
+		return GhRequest{}, errors.New("--gzip goes with --output")
+	case req.Gzip && !strings.HasSuffix(req.Output, ".gz"):
+		return GhRequest{}, errors.New("with --gzip the destination ends in .gz")
+	}
+	if input != "" {
+		body, err := readInput(input, stdin)
 		if err != nil {
 			return GhRequest{}, err
 		}
@@ -301,6 +327,13 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		return runner.ExitUsage
 	}
+	var dest string
+	if req.Output != "" {
+		if dest, err = saveDest(req.Output); err != nil {
+			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
+			return runner.ExitUsage
+		}
+	}
 	c, err := runner.NewProxyClientFromEnv()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
@@ -310,6 +343,15 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		return runner.ExitFailed
+	}
+	if dest != "" && resp.OK() && resp.Refusal() == nil {
+		msg, err := save(dest, req.Output, resp.Body, req.Gzip)
+		if err != nil {
+			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
+			return runner.ExitFailed
+		}
+		fmt.Fprintln(stdout, msg)
+		return 0
 	}
 	code := runner.Report("jingles-gh", resp, stdout, stderr)
 	if code == 0 && req.Path == ghGraphQLPath && graphQLErrors(resp.Body) {
