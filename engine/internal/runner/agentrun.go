@@ -60,11 +60,14 @@ type AgentRun struct {
 	WorktreeDir string
 	Mirror      string
 	CheckoutRef string
-	Model       string // alias-translated; "" to pick it from config
-	Home        string
-	TokenFile   string // the run token, from the run's Secret; only the helpers read it
-	ProxyURL    string
-	SandboxURL  string
+	// Identity is who a write checkout's commits are authored as, as the
+	// controller resolved it; zero means config.yaml's commit: or the owner.
+	Identity   core.Identity
+	Model      string // alias-translated; "" to pick it from config
+	Home       string
+	TokenFile  string // the run token, from the run's Secret; only the helpers read it
+	ProxyURL   string
+	SandboxURL string
 	// Tools and ToolsPath are the adapters' tools the launcher gave the run
 	// (core.EnvTools) and their directories, which go first on the children's
 	// PATH (core.EnvToolsPath).
@@ -91,6 +94,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		WorktreeDir: os.Getenv(core.EnvWorktree),
 		Mirror:      os.Getenv(core.EnvCheckoutSource),
 		CheckoutRef: os.Getenv(core.EnvCheckoutRef),
+		Identity:    core.Identity{Name: os.Getenv(core.EnvCommitName), Email: os.Getenv(core.EnvCommitEmail)},
 		Model:       os.Getenv(core.EnvModel),
 		Home:        os.Getenv("HOME"),
 		TokenFile:   os.Getenv(core.EnvTokenFile),
@@ -230,11 +234,11 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no worktree ($%s) or ref ($%s)", core.EnvWorktree, core.EnvCheckoutRef)
 		}
 		wt := Worktree{Mirror: r.Mirror, Dir: r.WorktreeDir, Ref: r.CheckoutRef, Requested: r.Context.Version}
-		var name, email string
+		var id core.Identity
 		if a.Checkout == core.CheckoutWrite {
-			name, email = r.Config.CommitIdentity()
+			id = r.Config.CommitIdentity(&r.Identity)
 		}
-		start, err := wt.Prepare(name, email)
+		start, err := wt.Prepare(id.Name, id.Email)
 		if err != nil {
 			return core.RunResult{}, fmt.Errorf("preparing the worktree: %w", err)
 		}

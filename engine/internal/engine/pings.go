@@ -50,10 +50,10 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	if err != nil {
 		return err
 	}
-	if isOpen(shared.CEL()) && p.RunVersion != "" && shared.Version() == p.RunVersion {
+	if shared.Open() && p.RunVersion != "" && shared.Version() == p.RunVersion {
 		return nil // the run pushed p.Version, which the watch has not seen yet
 	}
-	if !isOpen(shared.CEL()) || shared.Version() != p.Version {
+	if !shared.Open() || shared.Version() != p.Version {
 		// Closed, or moved on: the ping is about a state that is gone.
 		return e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject)
 	}
@@ -108,7 +108,7 @@ func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.Pendin
 	if err != nil {
 		return false, err
 	}
-	cur := e.forAgent(ctx, cfg, a, shared).CEL()
+	cur := e.forAgent(ctx, a, shared).CEL()
 	return e.truth(ctx, a.Name+" ends until", &end.Until, e.watchVars(ctx, cfg, cur, cur, shared.Scope(), st)), nil
 }
 
@@ -130,7 +130,7 @@ func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) strin
 	case PingRejected:
 		return fmt.Sprintf(":x: %s recommends rejecting %s%s.", p.Agent, what, detail)
 	}
-	if a := author(snap); a != "" && !strings.EqualFold(a, cfg.Owner) {
+	if a := snap.Author(); a != "" && !strings.EqualFold(a, cfg.Owner) {
 		what += " (@" + a + ")"
 	}
 	return fmt.Sprintf(":bell: %s (%s) on %s%s", p.Kind, p.Agent, what, detail)

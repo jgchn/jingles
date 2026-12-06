@@ -140,9 +140,9 @@ type Info struct {
 	// has neither.
 	Actions func(d Definitions) (Vocabulary, error)
 	// Options, when set, means an agent file's source: on the adapter takes
-	// options of its own: its keys other than connection, kind, every,
-	// ignore_checks, and closed_within, as plain JSON data (the schedule's
-	// schedule, tz, and catch_up). It checks them when the file loads, for a
+	// options of its own: its keys other than connection, kind, every, and
+	// closed_within, as plain JSON data (the schedule's schedule, tz, and
+	// catch_up; GitHub's ignore_checks). It checks them when the file loads, for a
 	// source of kind polled every every, and returns them resolved (defaults
 	// filled in) as Watch.Options carries them for the agent; they cross the
 	// wire, so they are plain JSON data too. An error fails the file, each part

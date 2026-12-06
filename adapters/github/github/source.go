@@ -32,6 +32,7 @@ type Source struct {
 	client Client
 	origin string
 	set    Settings
+	values map[string]any // CEL's config, where ignore_checks keys point
 	clock  core.Clock
 
 	mu       sync.Mutex
@@ -53,7 +54,7 @@ func NewSource(client Client, c adapter.Connection, clock core.Clock) (*Source, 
 	if clock == nil {
 		clock = core.SystemClock{}
 	}
-	return &Source{client: client, origin: c.Name, set: set, clock: clock}, nil
+	return &Source{client: client, origin: c.Name, set: set, values: c.Values, clock: clock}, nil
 }
 
 func (s *Source) teamsFailed(err error) {
@@ -105,12 +106,42 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 	return out, errors.Join(errs...)
 }
 
-// View leaves the agent's ignore_checks (a list of check names, as plain JSON
-// data) out of a PR's CI.
+// OptIgnoreChecks is the source option naming a config key (such as
+// review.ignore_checks) that lists checks to leave out of a PR's CI.
+const OptIgnoreChecks = "ignore_checks"
+
+// Options is Info.Options: a source takes ignore_checks only, a config key that
+// View looks up in the connection's config.
+func Options(_ core.SubjectKind, _ time.Duration, o map[string]any) (map[string]any, error) {
+	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(o)) {
+		if k != OptIgnoreChecks {
+			errs = append(errs, fmt.Errorf("%s: a github source takes no %s", k, k))
+		}
+	}
+	if v, ok := o[OptIgnoreChecks]; ok {
+		if key, isStr := v.(string); !isStr || !policy.ConfigKey(key) {
+			errs = append(errs, fmt.Errorf("ignore_checks must be a config.yaml key, got %v", v))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return o, nil
+}
+
+// View leaves the checks the agent's ignore_checks key lists in the
+// connection's config (its review.ignore_checks, say) out of a PR's CI. A key
+// that holds no list of strings ignores nothing, so CI never reads greener than
+// it is.
 func (s *Source) View(snap core.Snapshot, options map[string]any) core.Snapshot {
 	pr, ok := snap.(*ghclient.PR)
-	ignore, _ := policy.StringList(options, "ignore_checks")
-	if !ok || len(ignore) == 0 {
+	key, _ := options[OptIgnoreChecks].(string)
+	if !ok || key == "" {
+		return snap
+	}
+	ignore, err := policy.StringList(s.values, key)
+	if err != nil || len(ignore) == 0 {
 		return snap
 	}
 	cp := *pr

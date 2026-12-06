@@ -93,8 +93,8 @@ agent_settings:
     repos: {}                      # per repo: { owner/name: { skip_labels: [...] } }
 
 commit:                            # the author of agents' commits (checkout: write)
-  name: ""                         # empty means the owner login
-  email: ""                        # empty means <owner>@users.noreply.github.com
+  name: ""                         # empty means the subject's connection's choice, else the owner login
+  email: ""                        # empty means the subject's connection's choice (GitHub's noreply), else <owner>@localhost
 
 limits:
   agent_jobs: 16

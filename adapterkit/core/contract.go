@@ -66,6 +66,10 @@ const (
 	// subject's connection sets both when the run checks out code.
 	EnvCheckoutSource = "JINGLES_MIRROR"
 	EnvCheckoutRef    = "JINGLES_CHECKOUT_REF"
+	// EnvCommitName and EnvCommitEmail are who a write checkout's commits are
+	// authored as, which the controller resolves.
+	EnvCommitName  = "JINGLES_COMMIT_NAME"
+	EnvCommitEmail = "JINGLES_COMMIT_EMAIL"
 	// Set by jingles-agent-run for the agent's children (the tools).
 	EnvCheckout  = "JINGLES_CHECKOUT"   // none, read, or write
 	EnvStartHead = "JINGLES_START_HEAD" // the commit the worktree was checked out at

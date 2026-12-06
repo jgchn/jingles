@@ -251,7 +251,7 @@ func (e *Engine) ended(ctx context.Context, cfg *config.Config, p pinned, a *age
 	if err != nil {
 		return err
 	}
-	snap := e.forAgent(ctx, cfg, a, shared)
+	snap := e.forAgent(ctx, a, shared)
 	if st.Snapshot == nil {
 		st.Snapshot = snap
 	}
@@ -415,7 +415,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 	case err != nil:
 		e.d.Log.Warn("a queued run's subject", "run", r.ID, "err", err)
 		return false, false
-	case !e.watched(a, snap.CEL()):
+	case !e.watched(a, snap):
 		e.cancel(ctx, r, "the subject is no longer open")
 		return false, false
 	}
@@ -435,6 +435,14 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 			failed[scope] = true
 			return false, false
 		}
+	}
+	if a.Checkout == core.CheckoutWrite {
+		id := cfg.CommitIdentity(patch.Identity)
+		patch.Env = maps.Clone(patch.Env)
+		if patch.Env == nil {
+			patch.Env = map[string]string{}
+		}
+		patch.Env[core.EnvCommitName], patch.Env[core.EnvCommitEmail] = id.Name, id.Email
 	}
 	token, err := e.d.NewToken()
 	if err != nil {
@@ -634,7 +642,7 @@ func (e *Engine) writeContext(ctx context.Context, cfg *config.Config, a *agentf
 	rc := core.RunContext{
 		RunID: r.ID, Agent: r.Agent, Subject: r.Subject, Kind: r.Subject.Kind, Trigger: r.Trigger, Version: r.Version, URL: snap.URL(),
 		Grant: RenderGrant(cfg, a.Name, r.Subject.Origin), Vars: e.runVars(ctx, snap),
-		Config: cfg.JSONValues(r.Subject.Origin), Snapshot: e.forAgent(ctx, cfg, a, snap).CEL(),
+		Config: cfg.JSONValues(r.Subject.Origin), Snapshot: e.forAgent(ctx, a, snap).CEL(),
 	}
 	if st != nil {
 		rc.LastVersion = st.LastVersion

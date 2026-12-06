@@ -16,6 +16,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapterkit/policy"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 )
@@ -122,8 +124,9 @@ type LLM struct {
 	LiteLLMAliases map[string]string `yaml:"litellm_aliases"`
 }
 
-// Commit is the author of the commits agents with checkout: write make; empty
-// means the owner and its noreply email.
+// Commit is the author of the commits agents with checkout: write make; an
+// empty field means the one the subject's connection reports (GitHub's noreply
+// address), else the owner and <owner>@localhost.
 type Commit struct {
 	Name  string `yaml:"name"`
 	Email string `yaml:"email"`
@@ -406,16 +409,17 @@ func (c *Config) ModelFor(agent, fileModel string) string {
 	return m
 }
 
-// CommitIdentity is the (name, email) agents' commits are authored with.
-func (c *Config) CommitIdentity() (string, string) {
-	name, email := c.Commit.Name, c.Commit.Email
-	if name == "" {
-		name = c.Owner
+// CommitIdentity is who agents' commits are authored as: commit: where it says,
+// else reported (the subject connection's, nil for none), else the owner at
+// localhost.
+func (c *Config) CommitIdentity(reported *core.Identity) core.Identity {
+	id := core.Identity{Name: c.Commit.Name, Email: c.Commit.Email}
+	if reported == nil {
+		reported = &core.Identity{}
 	}
-	if email == "" {
-		email = c.Owner + "@users.noreply.github.com"
-	}
-	return name, email
+	id.Name = cmp.Or(id.Name, reported.Name, c.Owner)
+	id.Email = cmp.Or(id.Email, reported.Email, c.Owner+"@localhost")
+	return id
 }
 
 // GrantRepos is the repos an agent's watch on conn runs over: its grant's, or

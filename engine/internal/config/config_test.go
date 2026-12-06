@@ -346,3 +346,24 @@ func TestConnections(t *testing.T) {
 		t.Errorf("a grant's target is its entries' default: %+v", g)
 	}
 }
+
+// commit: wins field by field, then the identity the subject's connection
+// reports, then the owner at localhost.
+func TestCommitIdentity(t *testing.T) {
+	reported := &core.Identity{Name: "bot", Email: "bot@example.com"}
+	for _, tc := range []struct {
+		commit   Commit
+		reported *core.Identity
+		want     core.Identity
+	}{
+		{Commit{}, nil, core.Identity{Name: "jgchn", Email: "jgchn@localhost"}},
+		{Commit{}, reported, *reported},
+		{Commit{Email: "me@example.com"}, reported, core.Identity{Name: "bot", Email: "me@example.com"}},
+		{Commit{Name: "Me", Email: "me@example.com"}, reported, core.Identity{Name: "Me", Email: "me@example.com"}},
+	} {
+		c := &Config{Owner: "jgchn", Commit: tc.commit}
+		if got := c.CommitIdentity(tc.reported); got != tc.want {
+			t.Errorf("%+v, %+v: got %+v, want %+v", tc.commit, tc.reported, got, tc.want)
+		}
+	}
+}

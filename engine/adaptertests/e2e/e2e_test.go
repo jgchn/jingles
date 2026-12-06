@@ -461,11 +461,16 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	if err := os.WriteFile(tokenFile, []byte(spec.Token), 0o400); err != nil {
 		return err
 	}
+	// A write checkout commits as the GitHub connection reports its owner.
+	if want := w.cfg.Owner + "@users.noreply.github.com"; spec.Checkout == core.CheckoutWrite && spec.Env[core.EnvCommitEmail] != want {
+		return fmt.Errorf("commit email %q, want %q", spec.Env[core.EnvCommitEmail], want)
+	}
 	ar := &runner.AgentRun{
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
 		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
 		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[core.EnvCheckoutSource], CheckoutRef: spec.Env[core.EnvCheckoutRef],
-		Model: spec.Model, Home: home, Tools: runTools(spec.Tools),
+		Identity: core.Identity{Name: spec.Env[core.EnvCommitName], Email: spec.Env[core.EnvCommitEmail]},
+		Model:    spec.Model, Home: home, Tools: runTools(spec.Tools),
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),

@@ -58,10 +58,9 @@ type Source struct {
 	// Adapter is the connection's adapter, implied by its name (github-jgchn is a
 	// github connection), so a file loads without config.yaml; config.CheckAgent
 	// confirms it against connections:. "" when the file loaded without adapters.
-	Adapter      string
-	Kind         core.SubjectKind
-	Every        time.Duration
-	IgnoreChecks string // a config.yaml key listing checks to leave out of ci
+	Adapter string
+	Kind    core.SubjectKind
+	Every   time.Duration
 	// ClosedWithin also watches subjects closed this recently: their triggers run
 	// on them (a reopen request, say). Zero means open subjects only.
 	ClosedWithin time.Duration
@@ -177,7 +176,6 @@ type sourceYAML struct {
 	Connection   string             `yaml:"connection"`
 	Kind         string             `yaml:"kind"`
 	Every        *yamlutil.Duration `yaml:"every"`
-	IgnoreChecks string             `yaml:"ignore_checks"`
 	ClosedWithin yamlutil.Duration  `yaml:"closed_within"`
 	// Options are its other keys, which its adapter checks (Info.Options).
 	Options map[string]any `yaml:",inline"`
@@ -252,10 +250,8 @@ var (
 	triggerRE        = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	stateRE          = regexp.MustCompile(`^[A-Z][A-Z_]*$`)
 	pingRE           = regexp.MustCompile(`^[a-z][a-z_]*$`)
-	keyRE            = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)*$`)
 	imageKeyRE       = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	importRE         = regexp.MustCompile(`(?m)^[ \t]*@\S`) // Claude Code's import syntax
-	reactions        = []string{"+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"}
 	ErrNoFrontmatter = errors.New("no frontmatter")
 	frontPrefix      = "---\n"
 	frontEnd         = "\n---\n"
@@ -310,7 +306,7 @@ func Parse(file, text string, adapters Adapters) (*Agent, error) {
 		if k := m.Content[i].Value; slices.Contains(grantKeys, k) {
 			return nil, fmt.Errorf("%s: grants live in config.yaml, not in an agent file", k)
 		} else if k == "watch" {
-			return nil, errors.New("watch: is now source: { connection: github, kind: pr or issue, every: ... }")
+			return nil, fmt.Errorf("watch: is now source: { connection: <connection>, kind: %s, every: ... }", allKinds(adapters))
 		}
 	}
 	var fm frontmatter
@@ -444,9 +440,7 @@ func Parse(file, text string, adapters Adapters) (*Agent, error) {
 			if err != nil || ack.Match == "" {
 				bad("hold.ack.match: want a regular expression, got %q", ack.Match)
 			}
-			if !slices.Contains(reactions, ack.Reaction) {
-				bad("hold.ack.reaction must be one of %s", strings.Join(reactions, " "))
-			}
+			a.checkReaction(ack.Reaction, adapters, bad)
 			a.Hold.Ack = &Ack{Match: re, Reaction: ack.Reaction}
 		}
 	}
@@ -523,10 +517,10 @@ func (a *Agent) parseSource(fm frontmatter, adapters Adapters, bad func(string, 
 		every = w.Every.D()
 	}
 	a.Source = &Source{Connection: w.Connection, Kind: core.SubjectKind(w.Kind),
-		Every: every, IgnoreChecks: w.IgnoreChecks, ClosedWithin: w.ClosedWithin.D()}
+		Every: every, ClosedWithin: w.ClosedWithin.D()}
 	if b := builtinSource(opts); b != "" {
-		if w.Connection != "" || w.Kind != "" || w.IgnoreChecks != "" || w.ClosedWithin != 0 {
-			bad("source.%s takes no connection, kind, ignore_checks, or closed_within", b)
+		if w.Connection != "" || w.Kind != "" || w.ClosedWithin != 0 {
+			bad("source.%s takes no connection, kind, or closed_within", b)
 		}
 		a.Source = &Source{Connection: b, Adapter: b, Every: every}
 		if len(fm.Triggers) > 0 || !fm.FirstSight.IsZero() {
@@ -545,9 +539,6 @@ func (a *Agent) parseSource(fm frontmatter, adapters Adapters, bad func(string, 
 				bad("source.connection %s is named after no adapter that reported (%s): a connection is named <adapter> or <adapter>-<suffix>",
 					w.Connection, strings.Join(adapters.Names(), ", "))
 			}
-		}
-		if w.IgnoreChecks != "" && !keyRE.MatchString(w.IgnoreChecks) {
-			bad("source.ignore_checks must be a config.yaml key, got %q", w.IgnoreChecks)
 		}
 		if w.ClosedWithin < 0 || w.ClosedWithin.D() > MaxClosedWithin {
 			bad("source.closed_within must be between 0 and %s", MaxClosedWithin)
@@ -598,6 +589,51 @@ func (a *Agent) parseSource(fm frontmatter, adapters Adapters, bad func(string, 
 	}
 	t := schema.Type()
 	return map[string]adapter.Type{policy.VarOld: t, policy.VarNew: t, policy.VarSubject: t}
+}
+
+// checkReaction checks hold.ack.reaction against the reactions the source's
+// adapter can leave. Without adapters (a run pod) any reaction passes.
+func (a *Agent) checkReaction(r string, adapters Adapters, bad func(string, ...any)) {
+	if r == "" {
+		bad("hold.ack.reaction is required")
+		return
+	}
+	if adapters == nil || a.Source == nil || a.Source.Adapter == "" {
+		return
+	}
+	info, err := adapters.Adapter(a.Source.Adapter)
+	switch {
+	case err != nil:
+		return // parseSource reported it
+	case len(info.Reactions) == 0:
+		bad("hold.ack: a %s source leaves no reactions", info.Name)
+	case !slices.Contains(info.Reactions, r):
+		bad("hold.ack.reaction must be one of %s", strings.Join(info.Reactions, " "))
+	}
+}
+
+// allKinds lists the kinds of every adapter that reported but the built-in
+// ones, for a message: "pr or issue".
+func allKinds(adapters Adapters) string {
+	if adapters == nil {
+		return "<kind>"
+	}
+	var kinds []string
+	for _, name := range adapters.Names() {
+		info, err := adapters.Adapter(name)
+		if err != nil || info.Builtin {
+			continue
+		}
+		for _, k := range info.Kinds {
+			if !slices.Contains(kinds, string(k.Kind)) {
+				kinds = append(kinds, string(k.Kind))
+			}
+		}
+	}
+	if len(kinds) == 0 {
+		return "<kind>"
+	}
+	return strings.Join(kinds, " or ")
 }
 
 // builtinSource is the built-in source an option names, if any.

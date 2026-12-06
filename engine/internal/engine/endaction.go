@@ -31,7 +31,7 @@ func (e *Engine) endAction(ctx context.Context, cfg *config.Config, a *agentfile
 			e.alert(ctx, "config", fmt.Sprintf("%s: ends.%s.do: %s needs %s in its grant; skipped on %s", a.Name, state, end.Do, act.Grant, key), &key)
 			return nil
 		}
-		if key.Kind != act.Kind || !isOpen(snap.CEL()) {
+		if key.Kind != act.Kind || !snap.Open() {
 			return nil
 		}
 		h, err := e.d.Sources.Handle(ctx, key.Origin)

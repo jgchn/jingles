@@ -33,6 +33,7 @@ func Info(open func(context.Context, adapter.Connection) (any, error)) adapter.I
 		Open:         open,
 		EndActions:   EndActions,
 		Settings:     CheckSettings,
+		Options:      Options,
 		Actions:      ghconf.Check,
 		AlertTo:      CheckAlertTo,
 		Reactions:    slices.Clone(ghclient.ReactionContents),

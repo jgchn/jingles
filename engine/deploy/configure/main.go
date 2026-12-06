@@ -147,11 +147,6 @@ func checkAgents(set *agentfile.Set, cfg *config.Config, log io.Writer) error {
 			// subject's connection.
 			conn, adp, kind = a.Source.Conn(), a.Source.Adapter, a.Source.Kind
 		}
-		if a.Source != nil && a.Source.IgnoreChecks != "" {
-			if _, err := cfg.StringList(conn, a.Source.IgnoreChecks); err != nil {
-				errs = append(errs, fmt.Errorf("%s: source.ignore_checks: %w", a.File, err))
-			}
-		}
 		if cfg.Agents[name] == nil {
 			fmt.Fprintf(log, "configure: %s has no grant, so it stays off\n", name)
 			if name == digestAgent && cfg.Connections[digestConn] == nil {

@@ -190,7 +190,7 @@ func (e *Engine) adapterAlerts(ctx context.Context, conn string, key *core.Subje
 func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *agentfile.Agent, shared core.Snapshot) error {
 	key := shared.Key()
 	now := e.now()
-	snap := e.forAgent(ctx, cfg, a, shared)
+	snap := e.forAgent(ctx, a, shared)
 	cur := snap.CEL()
 	st, err := e.d.Store.GetAgentSubject(ctx, a.Name, key)
 	first := errors.Is(err, store.ErrNotFound)
@@ -201,7 +201,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if err != nil {
 		return err
 	}
-	inGrant := e.watched(a, cur) && e.inGrant(ctx, cfg, a.Name, key.Origin, cur)
+	inGrant := e.watched(a, snap) && e.inGrant(ctx, cfg, a.Name, key.Origin, cur)
 	if first {
 		st = &store.AgentSubject{Agent: a.Name, Subject: key, FirstSeen: now}
 		marks.ActiveAt = now
@@ -209,9 +209,10 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 			st.LastVersion = e.lastActed(ctx, a.Name, key)
 		}
 	}
+	prev := st.Snapshot
 	var old map[string]any
-	if st.Snapshot != nil {
-		old = st.Snapshot.CEL()
+	if prev != nil {
+		old = prev.CEL()
 	}
 	save := func() error {
 		st.Snapshot, st.UpdatedAt = snap, now
@@ -232,7 +233,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 	if old == nil {
 		// A subject first seen closed gets its baseline only: it closed before
 		// the agent knew it.
-		if !a.FirstSight.IsZero() && isOpen(cur) && e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
+		if !a.FirstSight.IsZero() && snap.Open() && e.truth(ctx, a.Name+" first_sight", &a.FirstSight, vars) {
 			fired = append(fired, agentfile.FirstSight)
 		}
 	} else {
@@ -245,7 +246,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 		// A subject that just entered the grant (an issue losing a skipped label, a
 		// PR that comes into scope) gets the first sight it never had inside it,
 		// unless a transition trigger already says why it entered.
-		if entered := !(e.watched(a, old) && e.inGrant(ctx, cfg, a.Name, key.Origin, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && isOpen(cur) {
+		if entered := !(e.watched(a, prev) && e.inGrant(ctx, cfg, a.Name, key.Origin, old)); entered && len(fired) == 0 && !a.FirstSight.IsZero() && snap.Open() {
 			if st.LastVersion == "" {
 				st.LastVersion = e.lastActed(ctx, a.Name, key)
 				vars = e.watchVars(ctx, cfg, old, cur, snap.Scope(), st)
@@ -254,7 +255,7 @@ func (e *Engine) evaluate(ctx context.Context, cfg *config.Config, p pinned, a *
 				fired = append(fired, agentfile.FirstSight)
 			}
 		}
-		woke, err := e.woke(ctx, key, old, cur)
+		woke, err := e.woke(ctx, key, prev, snap)
 		if err != nil {
 			return err
 		}
@@ -311,7 +312,7 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	now := e.now()
 	// The agent file changed under the hold, or the subject closed: a hold waits
 	// on an open subject only, even for a watch that sees closed ones.
-	if a.Hold == nil || !isOpen(snap.CEL()) {
+	if a.Hold == nil || !snap.Open() {
 		dropHold(st)
 		return nil
 	}
@@ -353,18 +354,16 @@ func (e *Engine) held(ctx context.Context, cfg *config.Config, p pinned, a *agen
 	return nil
 }
 
-// woke reports whether a person woke the subject between old and cur: a push that
-// is not Jingles' own, an unmarked comment or review, or a review request. CI
-// failures and conflicts alone do not, so a fix that keeps breaking CI stays
-// capped.
-func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur map[string]any) (bool, error) {
-	for _, f := range []string{"activity_at", "last_requested_at"} {
-		if timeField(cur, f).After(timeField(old, f)) {
-			return true, nil
-		}
+// woke reports whether a person woke the subject between old and cur: newer
+// activity as its source counts it (an unmarked comment, review, or review
+// request on GitHub), or a new version that is not Jingles' own push. CI failures
+// and conflicts alone do not, so a fix that keeps breaking CI stays capped.
+func (e *Engine) woke(ctx context.Context, key core.SubjectKey, old, cur core.Snapshot) (bool, error) {
+	if cur.ActivityAt().After(old.ActivityAt()) {
+		return true, nil
 	}
-	head, _ := cur["version"].(string)
-	if prev, _ := old["version"].(string); head == "" || head == prev {
+	head := cur.Version()
+	if head == "" || head == old.Version() {
 		return false, nil
 	}
 	ours, err := e.d.Store.Produced(ctx, key, head)
@@ -444,7 +443,7 @@ func (e *Engine) ack(ctx context.Context, cfg *config.Config, a *agentfile.Agent
 	if runs, err := e.d.Store.SubjectRuns(ctx, key, a.Name, 1); err == nil && len(runs) > 0 {
 		since = later(since, runs[0].CreatedAt)
 	}
-	if !timeField(snap.CEL(), "activity_at").After(since) {
+	if !snap.ActivityAt().After(since) {
 		return // nothing new from a person: no read needed
 	}
 	h, err := e.d.Sources.Handle(ctx, key.Origin)

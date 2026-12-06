@@ -26,7 +26,6 @@ source:
   connection: fake
   kind: item
   every: 1m
-  ignore_checks: review.ignore_checks    # a key of config.yaml
 triggers:
   new_code: old.version != new.version || old.state != new.state || old.draft != new.draft
   requested: new.last_requested_at > old.last_requested_at
@@ -145,7 +144,7 @@ func TestParseErrors(t *testing.T) {
 		{"schedule option", "source: { connection: fake, kind: item }", "source: { schedule: '0 8 * * *', tz: UTC, at: noon }", "source: at: not an option of the schedule"},
 		{"options without a source", "source: { connection: fake, kind: item }", "source: { tz: UTC }", "source.connection must name"},
 		{"schedule as a connection", "connection: fake", "connection: schedule", "schedule is built in"},
-		{"old watch key", "source: { connection: fake, kind: item }", "watch: { subject: pr }", "watch: is now source:"},
+		{"old watch key", "source: { connection: fake, kind: item }", "watch: { subject: pr }", "watch: is now source: { connection: <connection>, kind: item or note,"},
 		{"trigger syntax", `old.ci.state != "failure"`, `old.ci.state !=`, "triggers.ci_failed"},
 		{"trigger uses request", `old.ci.state != "failure"`, `request.body == null`, "undeclared reference to 'request'"},
 		{"trigger not bool", `new.ci.state == "failure" && old.ci.state != "failure"`, `new.ci.state + "x"`, "must be a bool"},
@@ -180,6 +179,22 @@ func TestParseErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want it to mention %q", tt.name, err, tt.want)
 		}
+	}
+}
+
+// A run pod parses with no adapters, so any hold.ack.reaction passes there; the
+// controller checks it against the source's adapter.
+func TestReactionWithoutAdapters(t *testing.T) {
+	text := strings.Replace(fixer, "result_line: STATUS", "hold: { for: [ci_failed], until: 'true', ack: { match: x, reaction: wave } }\nresult_line: STATUS", 1)
+	a, err := Parse("pr-fixer.md", text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Hold.Ack.Reaction != "wave" {
+		t.Errorf("reaction = %q", a.Hold.Ack.Reaction)
+	}
+	if _, err := Parse("pr-fixer.md", text, testAdapters()); err == nil || !strings.Contains(err.Error(), "hold.ack.reaction must be one of eyes +1") {
+		t.Errorf("with adapters: err = %v", err)
 	}
 }
 

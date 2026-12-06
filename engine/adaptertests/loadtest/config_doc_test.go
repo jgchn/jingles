@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	ghadapter "github.com/jgchn/jingles/adapters/github/github"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
 
@@ -193,9 +194,11 @@ func TestDefaultsAndHelpers(t *testing.T) {
 	if got := cfg.ModelFor("pr-reviewer", "inherit"); got != "claude-opus-5-5" {
 		t.Errorf("ModelFor = %q", got)
 	}
-	name, email := cfg.CommitIdentity()
-	if name != "jgchn" || email != "jgchn@users.noreply.github.com" {
-		t.Errorf("CommitIdentity = %q %q", name, email)
+	if id := cfg.CommitIdentity(nil); id.Name != "jgchn" || id.Email != "jgchn@localhost" {
+		t.Errorf("CommitIdentity(nil) = %+v", id)
+	}
+	if id := cfg.CommitIdentity(ghadapter.Identity("jgchn")); id.Name != "jgchn" || id.Email != "jgchn@users.noreply.github.com" {
+		t.Errorf("CommitIdentity(github's) = %+v", id)
 	}
 	if got := cfg.GrantRepos("pr-reviewer", "github"); len(got) != 2 {
 		t.Errorf("GrantRepos = %v", got)

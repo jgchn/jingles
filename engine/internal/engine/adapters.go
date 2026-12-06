@@ -94,7 +94,7 @@ func (e *Engine) applyWaitingEnds(ctx context.Context, cfg *config.Config) {
 			continue
 		}
 		e.d.Log.Info("carrying out an end action that waited", "run", r.ID, "agent", r.Agent, "subject", r.Subject, "end", states[i])
-		if !e.endAction(ctx, cfg, a, r, states[i], e.forAgent(ctx, cfg, a, snap)) {
+		if !e.endAction(ctx, cfg, a, r, states[i], e.forAgent(ctx, a, snap)) {
 			e.endActionDone(ctx, r.ID)
 		}
 	}

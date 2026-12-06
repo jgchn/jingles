@@ -51,6 +51,7 @@ func Info() adapter.Info {
 		},
 		EndActions: map[string]adapter.EndAction{EndClose: {Kind: KindItem, Grant: "item.close"}},
 		Actions:    checkActions,
+		Reactions:  []string{"eyes", "+1"},
 	}
 }
 
