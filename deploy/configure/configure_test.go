@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +144,66 @@ func TestRenderGitHubAlerts(t *testing.T) {
 	}
 }
 
+// Each name in GITHUB_CONNECTIONS is a connection github-<name> like github,
+// with its own repos, tokens, pod, and (with AGENTS) agents.
+func TestRenderGitHubConnections(t *testing.T) {
+	out, log, err := run(t, env(t, map[string]string{"GITHUB_CONNECTIONS": "jgchn, my-org",
+		"GITHUB_JGCHN_REPOS": "jgchn/jingles", "GITHUB_JGCHN_TOKEN": "jgchn-secret", "GITHUB_JGCHN_READ_TOKEN": "jgchn-read-secret",
+		"GITHUB_JGCHN_AGENTS": "pr-reviewer", "GITHUB_MY_ORG_REPOS": "my-org/a,my-org/b",
+		"GITHUB_MY_ORG_TOKEN": "org-secret", "GITHUB_MY_ORG_READ_TOKEN": "org-read-secret"}), "../../config/agents")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	if strings.Contains(log, "secret") {
+		t.Errorf("the log shows a secret: %s", log)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := check.ParseConfig(b)
+	if err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
+	if cfg, err = checkConfig(t, cfg); err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
+	jg, org := cfg.Connections["github-jgchn"], cfg.Connections["github-my-org"]
+	if jg == nil || org == nil {
+		t.Fatalf("connections: %v", slices.Sorted(maps.Keys(cfg.Connections)))
+	}
+	if jg.Like != "github" || jg.Adapter != "github" || !slices.Equal(jg.Scope, []string{"jgchn/jingles"}) ||
+		jg.Secrets["write"] != "jingles-github-jgchn" || jg.Secrets["read"] != "jingles-github-jgchn-read" || len(jg.Secrets) != 2 {
+		t.Errorf("github-jgchn = %+v", jg)
+	}
+	if !slices.Equal(org.Scope, []string{"my-org/a", "my-org/b"}) || len(org.Agents) != 0 {
+		t.Errorf("github-my-org = %+v", org)
+	}
+	if cfg.Grant("pr-reviewer", "github-jgchn") == nil || cfg.Grant("pr-fixer", "github-jgchn") != nil ||
+		cfg.Grant("pr-fixer", "github-my-org") == nil {
+		t.Errorf("grants: %v", cfg.Agents)
+	}
+	if got := cfg.SourceConnections("pr-reviewer", "github"); !slices.Equal(got, []string{"github", "github-jgchn", "github-my-org"}) {
+		t.Errorf("pr-reviewer watches %v", got)
+	}
+	for conn, secrets := range map[string][]string{
+		"github-jgchn":  {"jingles-adapter-github-jgchn", "jingles-github-jgchn", "jingles-github-jgchn-read"},
+		"github-my-org": {"jingles-adapter-github-my-org", "jingles-github-my-org", "jingles-github-my-org-read"},
+	} {
+		dep := find(t, readObjects(t, filepath.Join(out, "adapters", conn+".yaml")), "Deployment", adapterPrefix+conn)
+		if got := secretsOf(get(dep, "spec", "template", "spec")); !slices.Equal(got, secrets) {
+			t.Errorf("%s mounts Secrets %v, want %v", conn, got, secrets)
+		}
+	}
+	for file, want := range map[string]string{"jingles-github-jgchn/GITHUB_JGCHN_TOKEN": "jgchn-secret",
+		"jingles-github-my-org-read/GITHUB_MY_ORG_READ_TOKEN": "org-read-secret"} {
+		if b, err := os.ReadFile(filepath.Join(out, "secrets", file)); err != nil || string(b) != want {
+			t.Errorf("secret %s: %v", file, err)
+		}
+	}
+	kustomize(t, out)
+}
+
 func TestRenderRefuses(t *testing.T) {
 	for name, c := range map[string]struct {
 		env, want string
@@ -160,6 +221,12 @@ func TestRenderRefuses(t *testing.T) {
 		"bad memory":       {env(t, map[string]string{"ADAPTER_MEMORY": "github=1G"}), "ADAPTER_MEMORY"},
 		"bad adapter cidr": {env(t, map[string]string{"ADAPTER_EGRESS_CIDRS": "10.0.0.1"}), "ADAPTER_EGRESS_CIDRS"},
 		"grant in env key": {env(t, map[string]string{"POSTING": "sometimes"}), "POSTING must be one of"},
+		"connection keys":  {env(t, map[string]string{"GITHUB_CONNECTIONS": "jgchn", "GITHUB_JGCHN_REPOS": "jgchn/jingles"}), "GITHUB_JGCHN_TOKEN"},
+		"connection name":  {env(t, map[string]string{"GITHUB_CONNECTIONS": "JG_chn"}), "not lowercase words"},
+		"connection clash": {env(t, map[string]string{"GITHUB_CONNECTIONS": "read"}), "clash"},
+		"unlisted keys":    {env(t, nil) + "\nGITHUB_JGCHN_TOKEN=x\n", `unknown key "GITHUB_JGCHN_TOKEN"`},
+		"connection agent": {env(t, map[string]string{"GITHUB_CONNECTIONS": "jgchn", "GITHUB_JGCHN_REPOS": "jgchn/jingles",
+			"GITHUB_JGCHN_TOKEN": "t-secret", "GITHUB_JGCHN_READ_TOKEN": "r-secret", "GITHUB_JGCHN_AGENTS": "pr-nobody"}), "pr-nobody has no grant on github"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := run(t, c.env, "testdata/agents")

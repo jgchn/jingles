@@ -104,6 +104,26 @@ type Connection struct {
 	Scopes  Definitions `yaml:"scopes"`
 	// Vocabulary is what the adapter's check returned for them (Checked).
 	Vocabulary adapter.Vocabulary `yaml:"-"`
+	// Like makes this connection another use of connection Like's adapter, such
+	// as a second organization with tokens of its own. Load gives it
+	// Like's actions, scopes, and settings where it sets none, and each agent's
+	// grant on Like (without the grant's scope:) where the agent has none here.
+	// Agents, when set, limits the copied grants to those agents. An agent whose
+	// source is Like watches this connection too, under its grant here.
+	Like   string   `yaml:"like"`
+	Agents []string `yaml:"agents"`
+}
+
+// SourceConnections are the connections an agent with source connection conn
+// watches: conn, and each connection like conn that the agent has a grant on.
+func (c *Config) SourceConnections(agent, conn string) []string {
+	out := []string{conn}
+	for _, name := range sortedKeys(c.Connections) {
+		if c.Connections[name].Like == conn && c.Grant(agent, name) != nil {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // AgentGrants is one agent's grant, by connection name.

@@ -72,12 +72,11 @@ func (v *values) get(k string) string { return v.env[k] }
 func parseEnv(text string, ads []*adapterDir) (map[string]string, []string, error) {
 	env := map[string]string{}
 	var notes []string
-	known := slices.Concat(requiredKeys, optionalKeys)
 	retired := maps.Clone(retiredKeys)
 	for _, a := range ads {
-		known = slices.AppendSeq(known, maps.Keys(a.deploy.Keys))
 		maps.Copy(retired, a.deploy.Retired)
 	}
+	lines := map[string]int{} // each key's line, checked once the instances' keys are known
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -96,15 +95,31 @@ func parseEnv(text string, ads []*adapterDir) (map[string]string, []string, erro
 			return nil, nil, fmt.Errorf("line %d: %s is gone: an agent runs when config/agents/grants/ grants it; "+
 				"to keep %s off, list it in DISABLE_AGENTS", n, k, agent)
 		}
-		if !slices.Contains(known, k) {
-			return nil, nil, fmt.Errorf("line %d: unknown key %q", n, k)
-		}
+		lines[k] = n
 		if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
 			val = val[1 : len(val)-1]
 		}
 		env[k] = val
 	}
-	return env, notes, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, nil, err
+	}
+	known := slices.Concat(requiredKeys, optionalKeys)
+	var errs []error
+	for _, a := range ads {
+		d, err := a.deploy.withInstances(env)
+		errs = append(errs, err)
+		known = slices.AppendSeq(known, maps.Keys(d.Keys))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, nil, err
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(lines), func(a, b string) int { return lines[a] - lines[b] }) {
+		if !slices.Contains(known, k) {
+			return nil, nil, fmt.Errorf("line %d: unknown key %q", lines[k], k)
+		}
+	}
+	return env, notes, nil
 }
 
 var (
@@ -128,7 +143,7 @@ func checkEnv(env map[string]string, ads []*adapterDir) (*values, error) {
 		}
 	}
 	for _, a := range ads {
-		for k, kd := range a.deploy.Keys {
+		for k, kd := range a.decl(env).Keys {
 			if kd.Required && env[k] == "" {
 				missing = append(missing, k)
 			}
@@ -250,8 +265,9 @@ func (v *values) sink() *adapterDir {
 // Errors never include a value.
 func (a *adapterDir) checkKeys(env map[string]string) error {
 	var errs []error
-	for _, k := range slices.Sorted(maps.Keys(a.deploy.Keys)) {
-		kd := a.deploy.Keys[k]
+	keys := a.decl(env).Keys
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		kd := keys[k]
 		if env[k] == "" {
 			if kd.Default != "" {
 				env[k] = kd.Default

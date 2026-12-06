@@ -238,7 +238,7 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) (_ []byte
 		{"images.sandbox", v.get("IMAGE")},
 	}
 	for _, ad := range v.adapters {
-		sets = append(sets, ad.settings(ad.deploy.Config, v.env)...)
+		sets = append(sets, ad.settings(ad.decl(v.env).Config, v.env)...)
 	}
 	if ad := v.sink(); ad != nil {
 		sets = append(sets, ad.settings(ad.deploy.Alerts.Config, v.env)...)

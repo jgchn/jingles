@@ -93,6 +93,7 @@ func (c *Config) validate() error {
 	if len(c.Connections) == 0 {
 		e.add("connections", "configure at least one")
 	}
+	c.resolveLike(&e)
 	for _, name := range sortedKeys(c.Connections) {
 		c.validateConnection("connections."+name, name, &e)
 	}
@@ -154,6 +155,64 @@ func (c *Config) validateConnection(path, name string, e *errs) {
 	c.connValues[name] = c.valuesOn(cn)
 }
 
+// resolveLike fills in each connection with like: from the connection it names
+// (Connection.Like), before either is validated.
+func (c *Config) resolveLike(e *errs) {
+	for _, name := range sortedKeys(c.Connections) {
+		cn := c.Connections[name]
+		if cn == nil || cn.Like == "" {
+			if cn != nil && len(cn.Agents) > 0 {
+				e.add("connections."+name+".agents", "only a connection with like: takes agents:")
+			}
+			continue
+		}
+		path := "connections." + name + ".like"
+		base := c.Connections[cn.Like]
+		switch {
+		case cn.Like == name:
+			e.add(path, "a connection cannot be like itself")
+			continue
+		case base == nil:
+			e.add(path, "no connection %s in connections:", cn.Like)
+			continue
+		case base.Like != "":
+			e.add(path, "%s is itself like %s; name %s", cn.Like, base.Like, base.Like)
+			continue
+		case cn.Adapter == "":
+			cn.Adapter = base.Adapter
+		case cn.Adapter != base.Adapter:
+			e.add(path, "%s is a %s connection, not %s", cn.Like, base.Adapter, cn.Adapter)
+			continue
+		}
+		if len(cn.Actions) == 0 {
+			cn.Actions = maps.Clone(base.Actions)
+		}
+		if len(cn.Scopes) == 0 {
+			cn.Scopes = maps.Clone(base.Scopes)
+		}
+		if cn.Settings == nil {
+			cn.Settings = maps.Clone(base.Settings)
+		}
+		for _, agent := range cn.Agents {
+			if c.Grant(agent, cn.Like) == nil {
+				e.add("connections."+name+".agents", "%s has no grant on %s to take", agent, cn.Like)
+			}
+		}
+		for _, agent := range sortedKeys(c.Agents) {
+			g := c.Agents[agent][cn.Like]
+			if g == nil || c.Agents[agent][name] != nil || (len(cn.Agents) > 0 && !slices.Contains(cn.Agents, agent)) {
+				continue
+			}
+			// A copy, since validateGrant fills in its entries; scope: names part
+			// of Like's scope, so it stays there.
+			cp := *g
+			cp.Scope, cp.Repos = nil, nil
+			cp.Read, cp.Act = slices.Clone(g.Read), slices.Clone(g.Act)
+			c.Agents[agent][name] = &cp
+		}
+	}
+}
+
 // scopeAlias is scope, or the deprecated repos: in its place, which it clears;
 // both is an error.
 func scopeAlias(path string, scope []string, repos *[]string, e *errs) []string {
@@ -186,7 +245,9 @@ func unjoin(err error) []error {
 func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) error {
 	var e errs
 	grants := c.Agents[agent]
+	var sources []string // conn and the connections like it the agent watches
 	if conn != "" {
+		sources = []string{conn}
 		cn := c.Connections[conn]
 		switch {
 		case cn == nil:
@@ -194,19 +255,22 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 		case cn.Adapter != adp:
 			e.add(agent, "source.connection %s is a %s connection, not %s", conn, cn.Adapter, adp)
 		default:
-			if g := grants[conn]; g != nil && !g.Subjects.IsZero() {
-				if schema, ok := c.schema(conn, kind); ok {
-					// A copy, so the shared, compiled program stays the one load made.
-					x := g.Subjects
-					e.wrap(fmt.Sprintf("agents.%s.%s.subjects", agent, conn),
-						x.CompileFields(policy.MustEnv(policy.SubjectVars...), true, map[string]adapter.Type{policy.VarSubject: schema.Type()}))
-				}
+			sources = c.SourceConnections(agent, conn)
+		}
+	}
+	for _, src := range sources {
+		if g := grants[src]; g != nil && !g.Subjects.IsZero() {
+			if schema, ok := c.schema(src, kind); ok {
+				// A copy, so the shared, compiled program stays the one load made.
+				x := g.Subjects
+				e.wrap(fmt.Sprintf("agents.%s.%s.subjects", agent, src),
+					x.CompileFields(policy.MustEnv(policy.SubjectVars...), true, map[string]adapter.Type{policy.VarSubject: schema.Type()}))
 			}
 		}
 	}
 	for _, other := range sortedKeys(grants) {
 		g := grants[other]
-		if other == conn || g == nil {
+		if slices.Contains(sources, other) || g == nil {
 			continue
 		}
 		path := fmt.Sprintf("agents.%s.%s", agent, other)

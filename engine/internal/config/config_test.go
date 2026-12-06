@@ -393,6 +393,84 @@ func TestConnections(t *testing.T) {
 	}
 }
 
+// likeExample is a second fake organization: fake-org takes fake's actions,
+// scopes, settings, and grants, and only pr-reviewer's.
+const likeExample = `
+owner: jgchn
+llm: { base_url: http://llm }
+images: { agent: a, sandbox: s }
+connections:
+  fake:
+    adapter: fake
+    scope: [inference-sim/blis]
+    settings: { review: { approve: true } }
+    actions:
+      pr.read: { read: true }
+      pr.review: {}
+  fake-org:
+    like: fake
+    agents: [pr-reviewer]
+    scope: [jgchn/jingles]
+agents:
+  pr-reviewer:
+    fake:
+      subjects: subject.requested_ever
+      scope: [inference-sim/blis]
+      read: [pr.read]
+      act: [pr.review]
+  pr-fixer:
+    fake: { read: [pr.read] }
+`
+
+// A connection with like: takes its namesake's actions, scopes, settings, and
+// grants (only its agents:'), and its agents watch it as a source.
+func TestLikeConnections(t *testing.T) {
+	cfg := mustParse(t, []byte(likeExample))
+	cn := cfg.Connections["fake-org"]
+	if cn.Adapter != "fake" || len(cn.Actions) != 2 {
+		t.Errorf("fake-org = adapter %q, actions %v", cn.Adapter, cn.Actions)
+	}
+	if v, _ := cfg.Lookup("fake-org", "review.approve"); v != true {
+		t.Errorf("config.review.approve on fake-org = %v", v)
+	}
+	g := cfg.Grant("pr-reviewer", "fake-org")
+	if g == nil || len(g.Act) != 1 || g.Scope != nil || g.Subjects.Source != "subject.requested_ever" {
+		t.Fatalf("pr-reviewer's grant on fake-org = %+v", g)
+	}
+	if cfg.Grant("pr-reviewer", "fake").Scope == nil {
+		t.Error("the copy cleared the original grant's scope")
+	}
+	if cfg.Grant("pr-fixer", "fake-org") != nil {
+		t.Error("pr-fixer, not in agents:, has a grant on fake-org")
+	}
+	if got := cfg.SourceConnections("pr-reviewer", "fake"); strings.Join(got, ",") != "fake,fake-org" {
+		t.Errorf("pr-reviewer's source connections = %v", got)
+	}
+	if got := cfg.SourceConnections("pr-fixer", "fake"); strings.Join(got, ",") != "fake" {
+		t.Errorf("pr-fixer's source connections = %v", got)
+	}
+	// Its subjects: is checked on fake-org as the source's, not refused there.
+	if err := cfg.CheckAgent("pr-reviewer", "fake", adaptertest.Name, adaptertest.KindItem); err != nil {
+		t.Error(err)
+	}
+
+	for _, tt := range []struct{ old, new, want string }{
+		{"like: fake\n", "like: fake-other\n", "connections.fake-org.like: no connection fake-other"},
+		{"like: fake\n", "like: fake-org\n", "cannot be like itself"},
+		{"like: fake\n", "like: fake\n    adapter: chat\n", "fake is a fake connection, not chat"},
+		{"agents: [pr-reviewer]", "agents: [pr-handoff]", "pr-handoff has no grant on fake to take"},
+		{"    scope: [inference-sim/blis]\n    settings", "    agents: [pr-fixer]\n    scope: [inference-sim/blis]\n    settings", "only a connection with like: takes agents:"},
+	} {
+		y := strings.Replace(likeExample, tt.old, tt.new, 1)
+		if y == likeExample {
+			t.Fatalf("%q is not in the example", tt.old)
+		}
+		if _, err := Parse([]byte(y)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", tt.new, err, tt.want)
+		}
+	}
+}
+
 // commit: wins field by field, then the identity the subject's connection
 // reports, then the owner at localhost.
 func TestCommitIdentity(t *testing.T) {
