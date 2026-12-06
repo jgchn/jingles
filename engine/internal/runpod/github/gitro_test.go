@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
@@ -20,12 +21,12 @@ func gitRepo(t *testing.T, write bool) (wt string, m testMirror) {
 	m = newTestMirror(t)
 	wt, _ = m.worktree(t, write)
 	t.Setenv(core.EnvWorktree, wt)
-	t.Setenv(runner.EnvMirror, m.mirror)
+	t.Setenv(core.EnvCheckoutSource, m.mirror)
 	checkout := core.CheckoutRead
 	if write {
 		checkout = core.CheckoutWrite
 	}
-	t.Setenv(runner.EnvCheckout, string(checkout))
+	t.Setenv(core.EnvCheckout, string(checkout))
 	return wt, m
 }
 
@@ -121,8 +122,8 @@ func TestGitRefusesUnsafeRepoConfig(t *testing.T) {
 			writeFile(t, filepath.Join(wt, ".gitattributes"), "* filter=x diff=x\n")
 			gitT(t, wt, "config", tc.key, strings.ReplaceAll(tc.value, "{m}", marker))
 			dirtyStat(t, wt)
-			if code, _, _ := runGitMain("diff"); code != runner.ExitUsage {
-				t.Errorf("diff = %d, want %d", code, runner.ExitUsage)
+			if code, _, _ := runGitMain("diff"); code != podkit.ExitUsage {
+				t.Errorf("diff = %d, want %d", code, podkit.ExitUsage)
 			}
 			if exists(marker) {
 				t.Error("a configured program ran")
@@ -152,25 +153,25 @@ func TestGitRefusesConfigPrepareDoesNotWrite(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			wt, _ := gitRepo(t, true)
 			gitT(t, wt, append([]string{"config"}, args...)...)
-			if code, out, _ := runGitMain("log", "-1"); code != runner.ExitUsage || out != "" {
-				t.Errorf("log = %d %q, want %d and no output", code, out, runner.ExitUsage)
+			if code, out, _ := runGitMain("log", "-1"); code != podkit.ExitUsage || out != "" {
+				t.Errorf("log = %d %q, want %d and no output", code, out, podkit.ExitUsage)
 			}
 		})
 	}
 }
 
 func TestGitRefusesWithoutItsEnv(t *testing.T) {
-	for _, unset := range []string{core.EnvWorktree, runner.EnvMirror} {
+	for _, unset := range []string{core.EnvWorktree, core.EnvCheckoutSource} {
 		gitRepo(t, false)
 		t.Setenv(unset, "")
-		if code, _, _ := runGitMain("log", "-1"); code != runner.ExitUsage {
+		if code, _, _ := runGitMain("log", "-1"); code != podkit.ExitUsage {
 			t.Errorf("without $%s: %d", unset, code)
 		}
 	}
 	// A mirror other than the worktree's origin is a config mismatch.
 	gitRepo(t, false)
-	t.Setenv(runner.EnvMirror, "/elsewhere")
-	if code, _, _ := runGitMain("log", "-1"); code != runner.ExitUsage {
+	t.Setenv(core.EnvCheckoutSource, "/elsewhere")
+	if code, _, _ := runGitMain("log", "-1"); code != podkit.ExitUsage {
 		t.Errorf("with another mirror: %d", code)
 	}
 }
@@ -244,12 +245,12 @@ var forbiddenGitArgs = []string{
 func TestGitRejectsForbiddenOptionsInEveryPosition(t *testing.T) {
 	// No env at all: a rejected option must fail before git could run.
 	t.Setenv(core.EnvWorktree, "")
-	t.Setenv(runner.EnvCheckout, string(core.CheckoutWrite))
+	t.Setenv(core.EnvCheckout, string(core.CheckoutWrite))
 	for _, sub := range append(slices.Clone(GitReadSubcommands), GitWriteSubcommands...) {
 		for _, bad := range forbiddenGitArgs {
 			for _, args := range [][]string{{bad}, {bad, "HEAD"}, {"HEAD", bad}, {"HEAD", "--", bad}, {"-p", bad, "a.go"}} {
 				code, _, errs := runGitMain(append([]string{sub}, args...)...)
-				if code != runner.ExitUsage || !strings.Contains(errs, "not allowed") {
+				if code != podkit.ExitUsage || !strings.Contains(errs, "not allowed") {
 					t.Errorf("%s %v = %d %q", sub, args, code, errs)
 				}
 			}
@@ -259,7 +260,7 @@ func TestGitRejectsForbiddenOptionsInEveryPosition(t *testing.T) {
 
 func TestGitRejectsOtherSubcommands(t *testing.T) {
 	for _, argv := range [][]string{{}, {"push"}, {"fetch"}, {"config", "core.pager"}, {"-c", "x=y", "log"}, {"--git-dir=/x"}} {
-		if code, _, errs := runGitMain(argv...); code != runner.ExitUsage || !strings.Contains(errs, "usage") {
+		if code, _, errs := runGitMain(argv...); code != podkit.ExitUsage || !strings.Contains(errs, "usage") {
 			t.Errorf("%v = %d", argv, code)
 		}
 	}
@@ -277,10 +278,10 @@ func TestGitBlameRevsFileRejected(t *testing.T) {
 func TestGitWritesNeedAWriteCheckout(t *testing.T) {
 	for _, checkout := range []string{string(core.CheckoutRead), string(core.CheckoutNone), ""} {
 		wt, _ := gitRepo(t, false)
-		t.Setenv(runner.EnvCheckout, checkout)
+		t.Setenv(core.EnvCheckout, checkout)
 		writeFile(t, filepath.Join(wt, "a.go"), "package a // x\n")
 		for _, args := range [][]string{{"add", "a.go"}, {"commit", "-am", "x"}} {
-			if code, _, _ := runGitMain(args...); code != runner.ExitUsage {
+			if code, _, _ := runGitMain(args...); code != podkit.ExitUsage {
 				t.Errorf("checkout %q: %v = %d", checkout, args, code)
 			}
 		}
@@ -344,7 +345,7 @@ func TestGitWriteOptionsThatReadFilesOrRunProgramsAreRefused(t *testing.T) {
 		{"add", "--pathspec-from-file=/etc/passwd"},
 		{"rm", "--pathspec-from=/etc/passwd"},
 	} {
-		if code, _, _ := runGitMain(argv...); code != runner.ExitUsage {
+		if code, _, _ := runGitMain(argv...); code != podkit.ExitUsage {
 			t.Errorf("%v = %d", argv, code)
 		}
 	}

@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	// MirrorPath is where the script finds the source, as in the design's example.
-	MirrorPath = "/mirror"
+	// SourcePath is where the script finds the source the adapter names, read-only.
+	SourcePath = "/mirror"
 	// Deadline bounds one verify Job; a check of git ancestry takes seconds.
 	Deadline = 2 * time.Minute
 	// waitGrace covers scheduling beyond the Job's own deadline.
@@ -111,7 +111,7 @@ func BuildJob(cfg *config.Config, req adapter.VerifyRequest, name string) (*batc
 	if err != nil {
 		return nil, fmt.Errorf("cluster.sandbox_resources: %w", err)
 	}
-	m, err := k8s.PVCMount(c.DataDir, req.Source, MirrorPath, true)
+	m, err := k8s.PVCMount(c.DataDir, req.Source, SourcePath, true)
 	if err != nil {
 		return nil, err
 	}

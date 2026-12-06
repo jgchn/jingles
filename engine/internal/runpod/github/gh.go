@@ -3,8 +3,8 @@
 // (git in the worktree), and jingles-push (a bundle api-proxy pushes). None of
 // them holds a GitHub token. They are no adapter code: they run in run pods,
 // from the engine image, and reach the GitHub adapter only through api-proxy.
-// The generic parts (the proxy client, the worktree checkout, exit codes) are
-// in runner.
+// The generic parts are in adapterkit/podkit (the proxy client, exit codes) and
+// runner (the worktree checkout).
 package github
 
 import (
@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,7 +22,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/internal/runner"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 )
 
 // jingles-gh: GitHub's REST and GraphQL APIs through api-proxy, which decides per
@@ -320,43 +321,43 @@ func GhMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
 		}
 		fmt.Fprintln(stderr, GhUsage)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	conn, err := connection(req.Conn)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	var dest string
 	if req.Output != "" {
 		if dest, err = saveDest(req.Output); err != nil {
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-			return runner.ExitUsage
+			return podkit.ExitUsage
 		}
 	}
-	c, err := runner.NewProxyClientFromEnv()
+	c, err := newProxyClient()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	resp, err := c.Do(ctx, req.Method, "/"+conn+req.Path, req.Body)
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-		return runner.ExitFailed
+		return podkit.ExitFailed
 	}
 	if dest != "" && resp.OK() && resp.Refusal() == nil {
 		msg, err := save(dest, req.Output, resp.Body, req.Gzip)
 		if err != nil {
 			fmt.Fprintf(stderr, "jingles-gh: %v\n", err)
-			return runner.ExitFailed
+			return podkit.ExitFailed
 		}
 		fmt.Fprintln(stdout, msg)
 		return 0
 	}
-	code := runner.Report("jingles-gh", resp, stdout, stderr)
+	code := podkit.Report("jingles-gh", resp, stdout, stderr)
 	if code == 0 && req.Path == ghGraphQLPath && graphQLErrors(resp.Body) {
 		fmt.Fprintln(stderr, "jingles-gh: the GraphQL response has errors")
-		return runner.ExitFailed
+		return podkit.ExitFailed
 	}
 	return code
 }
@@ -366,4 +367,14 @@ func graphQLErrors(body []byte) bool {
 		Errors []json.RawMessage `json:"errors"`
 	}
 	return json.Unmarshal(body, &doc) == nil && len(doc.Errors) > 0
+}
+
+// newProxyClient is podkit's client with the headers GitHub's API asks for.
+func newProxyClient() (*podkit.ProxyClient, error) {
+	c, err := podkit.NewProxyClientFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	c.Header = http.Header{"Accept": {"application/vnd.github+json"}, "X-Github-Api-Version": {"2022-11-28"}}
+	return c, nil
 }

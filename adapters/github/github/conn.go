@@ -298,12 +298,6 @@ func short(sha string) string {
 	return sha
 }
 
-// Env the Workspace sets for jingles-agent-run.
-const (
-	EnvMirror      = "JINGLES_MIRROR"       // the subject repo's read-only mirror
-	EnvCheckoutRef = "JINGLES_CHECKOUT_REF" // the mirror ref the worktree checks out
-)
-
 // mirrorFresh is how long a fetched mirror serves further runs, so the runs one
 // engine pass starts on a repo share one fetch.
 const mirrorFresh = 10 * time.Second
@@ -325,7 +319,7 @@ func (c *Conn) Prepare(ctx context.Context, run adapter.Run) (adapter.PodPatch, 
 		checkout = fmt.Sprintf("refs/pull/%d/head", ref.Number)
 	}
 	p := adapter.PodPatch{
-		Env:    map[string]string{EnvMirror: dir, EnvCheckoutRef: checkout},
+		Env:    map[string]string{core.EnvCheckoutSource: dir, core.EnvCheckoutRef: checkout},
 		Mounts: []adapter.Mount{{Source: dir, ReadOnly: true}},
 	}
 	if run.Worktree != "" {

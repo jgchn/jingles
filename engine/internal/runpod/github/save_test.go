@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/internal/runner"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 )
 
 const (
@@ -25,7 +25,7 @@ func saveRun(t *testing.T) (*fakeProxy, string) {
 	p.respond = func(recorded) (int, string) { return 200, saveData }
 	wt := t.TempDir()
 	t.Setenv(core.EnvWorktree, wt)
-	t.Setenv(runner.EnvCheckout, string(core.CheckoutWrite))
+	t.Setenv(core.EnvCheckout, string(core.CheckoutWrite))
 	return p, wt
 }
 
@@ -82,10 +82,10 @@ func TestOutputStaysInTheWorktree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, wt := saveRun(t)
 			if tc.checkout != "" {
-				t.Setenv(runner.EnvCheckout, string(tc.checkout))
+				t.Setenv(core.EnvCheckout, string(tc.checkout))
 			}
 			r := runMain(ghMain, append([]string{"api", "GET", savePath}, tc.args...)...)
-			if r.code != runner.ExitUsage || !strings.Contains(r.stderr, tc.want) {
+			if r.code != podkit.ExitUsage || !strings.Contains(r.stderr, tc.want) {
 				t.Errorf("%+v, want %q", r, tc.want)
 			}
 			if len(p.sent()) != 0 {
@@ -111,7 +111,7 @@ func TestOutputDoesNotFollowALinkOutOfTheWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dest := range []string{"out/a.json", "link.json"} {
-		if r := runMain(ghMain, "api", "GET", savePath, "--output", dest); r.code != runner.ExitUsage {
+		if r := runMain(ghMain, "api", "GET", savePath, "--output", dest); r.code != podkit.ExitUsage {
 			t.Errorf("%s: %+v", dest, r)
 		}
 	}
@@ -123,7 +123,7 @@ func TestOutputDoesNotFollowALinkOutOfTheWorktree(t *testing.T) {
 func TestOutputWritesNothingOnARefusal(t *testing.T) {
 	p, wt := saveRun(t)
 	p.respond = refuse(403, "artifact 42 is from a fork's run")
-	if r := runMain(ghMain, "api", "GET", savePath, "--output", "a.json"); r.code != runner.ExitRefused || !strings.Contains(r.stderr, "fork's run") {
+	if r := runMain(ghMain, "api", "GET", savePath, "--output", "a.json"); r.code != podkit.ExitRefused || !strings.Contains(r.stderr, "fork's run") {
 		t.Errorf("%+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(wt, "a.json")); err == nil {

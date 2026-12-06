@@ -130,7 +130,7 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 	ns := first.Namespace
-	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
+	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(core.EnvLiteLLMKey)}
 	// Each connection is opened once, with its Host: what its adapter may ask of
 	// the controller. sets is made below; nothing opens a connection before.
 	// The host API serves the same Hosts to adapter pods; an adapter reaches the

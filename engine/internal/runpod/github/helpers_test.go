@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
@@ -158,10 +159,10 @@ func TestProxyClientNeedsTheTokenFile(t *testing.T) {
 	setRunKind(t, core.KindPR)
 	for _, path := range []string{"", "/nonexistent/token", writeEmpty(t)} {
 		t.Setenv(core.EnvTokenFile, path)
-		if r := runMain(GhGetMain, "repos/"+testRepo+"/pulls/7"); r.code != runner.ExitUsage || !strings.Contains(r.stderr, "run token") {
+		if r := runMain(GhGetMain, "repos/"+testRepo+"/pulls/7"); r.code != podkit.ExitUsage || !strings.Contains(r.stderr, "run token") {
 			t.Errorf("token file %q: %+v", path, r)
 		}
-		if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != runner.ExitUsage {
+		if r := runMain(ghMain, "api", "GET", "/repos/"+testRepo+"/pulls/7"); r.code != podkit.ExitUsage {
 			t.Errorf("token file %q: %+v", path, r)
 		}
 	}

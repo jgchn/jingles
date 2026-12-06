@@ -50,12 +50,12 @@ func GitEnv(worktree string) []string {
 
 // Worktree says where a run's code comes from and goes.
 type Worktree struct {
-	Mirror string // read-only; never written
+	Mirror string // the checkout source, a read-only git repository; never written
 	Dir    string
-	Ref    string // the mirror's ref for the subject: refs/pull/<n>/head, or HEAD
+	Ref    string // the source's ref for the subject, as its connection names it
 	// Requested is the run's version. The checkout is at it when it descends from
-	// Ref: GitHub moves refs/pull/<n>/head a moment after a push, so a review
-	// started right after the fixer's push would get the commit before it.
+	// Ref: a source may move Ref a moment after a push, so a review started right
+	// after the push would otherwise get the commit before it.
 	Requested string
 }
 

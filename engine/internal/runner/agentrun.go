@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 )
@@ -75,17 +76,17 @@ func AgentRunFromEnv() (*AgentRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	vals, err := RequireEnv(core.EnvRunContext, core.EnvRunDir)
+	vals, err := podkit.RequireEnv(core.EnvRunContext, core.EnvRunDir)
 	if err != nil {
 		return nil, err
 	}
 	r := &AgentRun{
 		Config: cfg, ContextFile: vals[0], RunDir: vals[1],
-		AgentsDir:   os.Getenv(EnvAgentsDir),
+		AgentsDir:   os.Getenv(core.EnvAgentsDir),
 		WorktreeDir: os.Getenv(core.EnvWorktree),
-		Mirror:      os.Getenv(EnvMirror),
-		CheckoutRef: os.Getenv(EnvCheckoutRef),
-		Model:       os.Getenv(EnvModel),
+		Mirror:      os.Getenv(core.EnvCheckoutSource),
+		CheckoutRef: os.Getenv(core.EnvCheckoutRef),
+		Model:       os.Getenv(core.EnvModel),
 		Home:        os.Getenv("HOME"),
 		TokenFile:   os.Getenv(core.EnvTokenFile),
 		ProxyURL:    os.Getenv(core.EnvProxyURL),
@@ -108,7 +109,7 @@ func AgentRunFromEnv() (*AgentRun, error) {
 		r.Home = "/tmp"
 	}
 	// Fail before the agent starts, not at its first call.
-	if _, err := ReadToken(r.TokenFile); err != nil {
+	if _, err := podkit.ReadToken(r.TokenFile); err != nil {
 		return nil, fmt.Errorf("no run token ($%s): %w", core.EnvTokenFile, err)
 	}
 	return r, nil
@@ -187,7 +188,7 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		core.EnvConnection: os.Getenv(core.EnvConnection),
 		core.EnvSandboxURL: r.SandboxURL,
 		core.EnvTokenFile:  r.TokenFile,
-		EnvCheckout:        string(a.Checkout),
+		core.EnvCheckout:   string(a.Checkout),
 		// claude, and scripts that call the model, reach LiteLLM only through the sidecar.
 		"ANTHROPIC_BASE_URL":             sidecarURL,
 		"ANTHROPIC_AUTH_TOKEN":           sidecarToken,
@@ -195,13 +196,12 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 		"ANTHROPIC_DEFAULT_OPUS_MODEL":   model,
 		"ANTHROPIC_DEFAULT_SONNET_MODEL": model,
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  model,
-		"GH_TOKEN":                       "",
 	}
 	if a.Checkout != core.CheckoutNone {
 		if r.Mirror == "" {
-			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no mirror ($%s)", EnvMirror)
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no mirror ($%s)", core.EnvCheckoutSource)
 		}
-		env[EnvMirror] = r.Mirror
+		env[core.EnvCheckoutSource] = r.Mirror
 	}
 	if a.Runtime == core.RuntimeScript {
 		// A script reads the mirror itself; it gets no worktree.
@@ -210,7 +210,7 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 	cwd := r.RunDir
 	if a.Checkout != core.CheckoutNone {
 		if r.WorktreeDir == "" || r.CheckoutRef == "" {
-			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no worktree ($%s) or ref ($%s)", core.EnvWorktree, EnvCheckoutRef)
+			return core.RunResult{}, fmt.Errorf("the agent checks out code, but the pod has no worktree ($%s) or ref ($%s)", core.EnvWorktree, core.EnvCheckoutRef)
 		}
 		wt := Worktree{Mirror: r.Mirror, Dir: r.WorktreeDir, Ref: r.CheckoutRef, Requested: r.Context.Version}
 		var name, email string
@@ -222,7 +222,7 @@ func (r *AgentRun) run(ctx context.Context) (core.RunResult, error) {
 			return core.RunResult{}, fmt.Errorf("preparing the worktree: %w", err)
 		}
 		paths.Worktree, cwd = wt.Dir, wt.Dir
-		env[core.EnvWorktree], env[EnvStartHead] = wt.Dir, start
+		env[core.EnvWorktree], env[core.EnvStartHead] = wt.Dir, start
 	}
 	return r.runClaude(ctx, set, a, model, paths, env, ChildEnv(r.BaseEnv, env), cwd)
 }
@@ -233,7 +233,7 @@ func ChildEnv(base []string, set map[string]string) []string {
 	var out []string
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
-		if _, ok := set[k]; !ok && !slices.Contains(secretEnv, k) {
+		if _, ok := set[k]; !ok && !isSecretEnv(k) {
 			out = append(out, kv)
 		}
 	}
@@ -271,7 +271,7 @@ func (r *AgentRun) PromptValues(a *agentfile.Agent, env map[string]string) map[s
 	for k, val := range c.Vars {
 		v["JINGLES_"+strings.ToUpper(k)] = val
 	}
-	for _, k := range []string{core.EnvRunContext, core.EnvRunDir, core.EnvWorktree, EnvStartHead} {
+	for _, k := range []string{core.EnvRunContext, core.EnvRunDir, core.EnvWorktree, core.EnvStartHead} {
 		if env[k] != "" {
 			v[k] = env[k]
 		}

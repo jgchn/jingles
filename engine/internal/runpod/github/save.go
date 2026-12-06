@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
-	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
 // jingles-gh api GET PATH --output DEST [--gzip] saves the answer's body into the
@@ -22,7 +21,7 @@ import (
 
 // saveDest is dest as a path inside the worktree, out of .git, never a link.
 func saveDest(dest string) (string, error) {
-	if os.Getenv(runner.EnvCheckout) != string(core.CheckoutWrite) {
+	if os.Getenv(core.EnvCheckout) != string(core.CheckoutWrite) {
 		return "", fmt.Errorf("--output writes into the worktree, so it needs a write checkout")
 	}
 	wt := os.Getenv(core.EnvWorktree)

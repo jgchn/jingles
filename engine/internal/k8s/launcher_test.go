@@ -187,9 +187,9 @@ func TestClaudeJobSpec(t *testing.T) {
 		core.EnvProxyURL:   "http://jingles-controller-internal:8082",
 		core.EnvSandboxURL: "http://jingles-controller-internal:8081",
 		core.EnvTokenFile:  "/var/run/jingles/token",
-		EnvAgentsDir:       AgentsDir,
+		core.EnvAgentsDir:  AgentsDir,
 		"JINGLES_MIRROR":   filepath.Join(dataDir, "mirrors", repo+".git"),
-		EnvModel:           "opus-internal",
+		core.EnvModel:      "opus-internal",
 		"HOME":             AgentHome,
 		"GOPROXY":          "off",
 	}
@@ -249,7 +249,7 @@ func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
 			t.Errorf("%s has envFrom", c.Name)
 		}
 		for _, e := range c.Env {
-			if e.ValueFrom != nil && (c.Name != llmProxyName || e.Name != config.EnvLiteLLMKey) {
+			if e.ValueFrom != nil && (c.Name != llmProxyName || e.Name != core.EnvLiteLLMKey) {
 				t.Errorf("%s env %s comes from %+v", c.Name, e.Name, e.ValueFrom)
 			}
 		}
@@ -322,7 +322,7 @@ func TestLiteLLMKeyIsOnlyInTheSidecar(t *testing.T) {
 			t.Errorf("sidecar resources = %+v", p.Resources)
 		}
 		env := envOf(p)
-		if env[EnvLLMUpstream].Value != "http://llm.example" || env["LITELLM_KEY"].ValueFrom.SecretKeyRef.Name != "jingles-litellm" {
+		if env[core.EnvLLMUpstream].Value != "http://llm.example" || env["LITELLM_KEY"].ValueFrom.SecretKeyRef.Name != "jingles-litellm" {
 			t.Errorf("sidecar env = %v", env)
 		}
 		b, _ := json.Marshal(pod.Containers[0])

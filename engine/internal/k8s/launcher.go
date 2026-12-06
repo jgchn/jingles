@@ -39,19 +39,11 @@ const (
 	tokenKey  = "token"
 )
 
-// Environment variables beyond core's contract; see the report on moving them to core.
-const (
-	EnvAgentsDir = "JINGLES_AGENTS_DIR"
-	EnvModel     = "JINGLES_MODEL" // already alias-translated
-)
-
 // The LLM sidecar: the only container with the LiteLLM key.
 const (
 	LiteLLMSecret = "jingles-litellm"
 	llmProxyName  = "llm-proxy"
 	llmProxyPort  = 4000
-	// EnvLLMUpstream is the sidecar's upstream, llm.base_url.
-	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM"
 	// LLMURL is the sidecar as the pod's containers reach it.
 	LLMURL = "http://127.0.0.1:4000"
 )
@@ -364,12 +356,12 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		core.EnvProxyURL:   proxyURL,
 		core.EnvConnection: run.Subject.Origin,
 		core.EnvTokenFile:  TokenFile,
-		EnvAgentsDir:       AgentsDir,
+		core.EnvAgentsDir:  AgentsDir,
 		config.EnvConfig:   filepath.Join(ConfigDir, "config.yaml"),
 		"HOME":             AgentHome,
 	}
 	if spec.Model != "" {
-		env[EnvModel] = spec.Model
+		env[core.EnvModel] = spec.Model
 	}
 	paths := map[string]core.Mount{runDir: {Source: runDir}} // by pod path
 	for _, m := range spec.Mounts {
@@ -485,9 +477,9 @@ func llmSidecar(image, upstream string) corev1.Container {
 		Command:         []string{"jingles-llm-proxy"},
 		RestartPolicy:   ptr(corev1.ContainerRestartPolicyAlways),
 		Env: []corev1.EnvVar{
-			{Name: EnvLLMUpstream, Value: upstream},
-			{Name: config.EnvLiteLLMKey, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: LiteLLMSecret}, Key: config.EnvLiteLLMKey}}},
+			{Name: core.EnvLLMUpstream, Value: upstream},
+			{Name: core.EnvLiteLLMKey, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: LiteLLMSecret}, Key: core.EnvLiteLLMKey}}},
 		},
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: llmProxyProbe}},

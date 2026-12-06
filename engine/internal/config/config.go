@@ -38,7 +38,6 @@ import (
 const (
 	EnvConfig         = "JINGLES_CONFIG" // path to config.yaml
 	DefaultConfigPath = "/etc/jingles/config.yaml"
-	EnvLiteLLMKey     = "LITELLM_KEY"
 	// AdapterTokensDir holds each connection's adapter token in the controller:
 	// <dir>/<connection>/token, the key of its Secret jingles-adapter-<connection>.
 	// The token is how the host API tells which connection calls it.

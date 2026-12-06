@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
@@ -73,54 +74,54 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		req.Create, req.Branch = true, args[1]
 	default:
 		fmt.Fprintln(stderr, PushUsage)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
-	if os.Getenv(runner.EnvCheckout) != string(core.CheckoutWrite) {
-		return fail(runner.ExitUsage, "only agents with checkout: write may push")
+	if os.Getenv(core.EnvCheckout) != string(core.CheckoutWrite) {
+		return fail(podkit.ExitUsage, "only agents with checkout: write may push")
 	}
 	worktree, _, err := checkWorktree()
 	if err != nil {
-		return fail(runner.ExitUsage, "%v", err)
+		return fail(podkit.ExitUsage, "%v", err)
 	}
-	vals, err := runner.RequireEnv(core.EnvRunDir)
+	vals, err := podkit.RequireEnv(core.EnvRunDir)
 	if err != nil {
-		return fail(runner.ExitUsage, "%v", err)
+		return fail(podkit.ExitUsage, "%v", err)
 	}
 	base := defaultTip
 	if !req.Create {
-		if base = os.Getenv(runner.EnvStartHead); base == "" {
-			return fail(runner.ExitUsage, "$%s is not set", runner.EnvStartHead)
+		if base = os.Getenv(core.EnvStartHead); base == "" {
+			return fail(podkit.ExitUsage, "$%s is not set", core.EnvStartHead)
 		}
 	}
-	c, err := runner.NewProxyClientFromEnv()
+	c, err := newProxyClient()
 	if err != nil {
-		return fail(runner.ExitUsage, "%v", err)
+		return fail(podkit.ExitUsage, "%v", err)
 	}
 	// A push goes to the run's own connection, whose adapter owns the checkout.
 	conn, err := connection("")
 	if err != nil {
-		return fail(runner.ExitUsage, "%v", err)
+		return fail(podkit.ExitUsage, "%v", err)
 	}
 	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], core.BundleFile)); err != nil {
-		return fail(runner.ExitFailed, "%v", err)
+		return fail(podkit.ExitFailed, "%v", err)
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return fail(runner.ExitFailed, "%v", err)
+		return fail(podkit.ExitFailed, "%v", err)
 	}
 	resp, err := c.Do(ctx, http.MethodPost, "/"+conn+core.PushPath, body)
 	if err != nil {
-		return fail(runner.ExitFailed, "%v", err)
+		return fail(podkit.ExitFailed, "%v", err)
 	}
-	if code := runner.Report("jingles-push", resp, io.Discard, stderr); code != 0 {
-		if code == runner.ExitFailed {
+	if code := podkit.Report("jingles-push", resp, io.Discard, stderr); code != 0 {
+		if code == podkit.ExitFailed {
 			stdout.Write(resp.Body)
 		}
 		return code
 	}
 	var res core.PushResult
 	if err := json.Unmarshal(resp.Body, &res); err != nil || res.Pushed == "" {
-		return fail(runner.ExitFailed, "unexpected answer from api-proxy: %s", strings.TrimSpace(string(resp.Body)))
+		return fail(podkit.ExitFailed, "unexpected answer from api-proxy: %s", strings.TrimSpace(string(resp.Body)))
 	}
 	fmt.Fprintf(stdout, "Pushed %s to %s.\n", res.Pushed, res.Branch)
 	return 0

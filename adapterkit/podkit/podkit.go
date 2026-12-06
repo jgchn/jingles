@@ -1,9 +1,13 @@
-package runner
+// Package podkit is what every tool in a run's pod shares: the api-proxy client,
+// the run token, and the exit codes. It holds no credential beyond the run token
+// and names no adapter; a tool sets the headers its adapter wants.
+package podkit
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,16 +18,25 @@ import (
 	"github.com/jgchn/jingles/adapterkit/core"
 )
 
+// Exit codes the tools share, so an agent can tell a refusal from a failure.
+const (
+	ExitFailed  = 1 // an HTTP error or a git failure
+	ExitUsage   = 2 // arguments or environment the tool does not accept
+	ExitRefused = 3 // api-proxy refused the call (core.Refusal)
+)
+
+// Timeout covers the slowest call, a push, which fetches into the mirror and pushes.
+const Timeout = 10 * time.Minute
+
 // ProxyClient calls api-proxy with the run token. The token comes only from the
 // file agent-run wrote, never from the environment.
 type ProxyClient struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+	// Header is sent with every request, under the run token and Content-Type.
+	Header http.Header
 }
-
-// proxyTimeout covers the built-in push, which fetches into the mirror and pushes.
-const proxyTimeout = 10 * time.Minute
 
 // NewProxyClientFromEnv reads $JINGLES_PROXY_URL and the run token file.
 func NewProxyClientFromEnv() (*ProxyClient, error) {
@@ -35,17 +48,18 @@ func NewProxyClientFromEnv() (*ProxyClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no run token ($%s): %w", core.EnvTokenFile, err)
 	}
-	return &ProxyClient{BaseURL: strings.TrimRight(base, "/"), Token: tok, HTTP: &http.Client{Timeout: proxyTimeout}}, nil
+	return &ProxyClient{BaseURL: strings.TrimRight(base, "/"), Token: tok, HTTP: &http.Client{Timeout: Timeout}}, nil
 }
 
-// ProxyResponse is api-proxy's answer: GitHub's own for a forwarded call.
+// ProxyResponse is api-proxy's answer: the upstream's own for a forwarded call.
 type ProxyResponse struct {
 	Status int
 	Body   []byte
 }
 
-// Refusal is the proxy's refusal, or nil when the answer is not one. GitHub's own
-// 403s (rate limits, say) have no "refused" field, so they are not refusals.
+// Refusal is the proxy's refusal, or nil when the answer is not one. An
+// upstream's own 403s (rate limits, say) have no "refused" field, so they are
+// not refusals.
 func (r *ProxyResponse) Refusal() *core.Refusal {
 	if r.Status != http.StatusForbidden && r.Status != http.StatusConflict {
 		return nil
@@ -70,9 +84,10 @@ func (c *ProxyClient) Do(ctx context.Context, method, path string, body []byte) 
 	if err != nil {
 		return nil, err
 	}
+	for k, vs := range c.Header {
+		req.Header[k] = append([]string(nil), vs...)
+	}
 	req.Header.Set(core.RunTokenHeader, "Bearer "+c.Token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -88,7 +103,7 @@ func (c *ProxyClient) Do(ctx context.Context, method, path string, body []byte) 
 	return &ProxyResponse{Status: resp.StatusCode, Body: b}, nil
 }
 
-// Report prints a proxy answer the way every helper does and returns the exit
+// Report prints a proxy answer the way every tool does and returns the exit
 // code: the body on stdout; a refusal's reason, or the HTTP status, on stderr.
 func Report(prog string, resp *ProxyResponse, stdout, stderr io.Writer) int {
 	if ref := resp.Refusal(); ref != nil {
@@ -104,4 +119,32 @@ func Report(prog string, resp *ProxyResponse, stdout, stderr io.Writer) int {
 		return ExitFailed
 	}
 	return 0
+}
+
+// ReadToken reads a run token file; an empty file is an error, so a tool never
+// sends an empty bearer token.
+func ReadToken(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("$%s is not set", core.EnvTokenFile)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" {
+		return "", errors.New("the run token file is empty")
+	}
+	return tok, nil
+}
+
+// RequireEnv returns the named variables, or an error naming the first unset one.
+func RequireEnv(names ...string) ([]string, error) {
+	out := make([]string, len(names))
+	for i, n := range names {
+		if out[i] = os.Getenv(n); out[i] == "" {
+			return nil, fmt.Errorf("$%s is not set", n)
+		}
+	}
+	return out, nil
 }

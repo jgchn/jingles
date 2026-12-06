@@ -81,6 +81,22 @@ const (
 	EnvConnection = "JINGLES_CONNECTION"
 	EnvSandboxURL = "JINGLES_SANDBOX_URL" // base URL of the sandbox API
 	EnvTokenFile  = "JINGLES_RUN_TOKEN_FILE"
+	EnvAgentsDir  = "JINGLES_AGENTS_DIR" // the pinned agents ConfigMap
+	EnvModel      = "JINGLES_MODEL"      // already alias-translated
+	// EnvCheckoutSource is a read-only git repository the worktree is cloned
+	// from, and EnvCheckoutRef the ref in it the worktree checks out. The
+	// subject's connection sets both when the run checks out code.
+	EnvCheckoutSource = "JINGLES_MIRROR"
+	EnvCheckoutRef    = "JINGLES_CHECKOUT_REF"
+	// Set by jingles-agent-run for the agent's children (the tools).
+	EnvCheckout  = "JINGLES_CHECKOUT"   // none, read, or write
+	EnvStartHead = "JINGLES_START_HEAD" // the commit the worktree was checked out at
+)
+
+// The LLM sidecar's environment. EnvLiteLLMKey is in no other container's.
+const (
+	EnvLiteLLMKey  = "LITELLM_KEY"
+	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM" // llm.base_url
 )
 
 // RunContext is what the controller tells a run before it starts. It replaces

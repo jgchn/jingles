@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 	"github.com/jgchn/jingles/engine/internal/runner"
 )
 
@@ -175,7 +176,7 @@ func expectedGitConfig(key, value, mirror string) bool {
 
 // checkWorktree is what every helper that runs git checks first.
 func checkWorktree() (worktree, mirror string, err error) {
-	vals, err := runner.RequireEnv(core.EnvWorktree, runner.EnvMirror)
+	vals, err := podkit.RequireEnv(core.EnvWorktree, core.EnvCheckoutSource)
 	if err != nil {
 		return "", "", err
 	}
@@ -195,22 +196,22 @@ func GitMain(args []string, stdout, stderr io.Writer) int {
 	subcommands := append(slices.Clone(GitReadSubcommands), GitWriteSubcommands...)
 	if len(args) == 0 || !slices.Contains(subcommands, args[0]) {
 		fmt.Fprintf(stderr, "usage: jingles-git {%s} [ARGS...]\n", strings.Join(subcommands, ","))
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	sub, rest := args[0], args[1:]
 	if bad := GitRejected(sub, rest); bad != "" {
 		fmt.Fprintf(stderr, "jingles-git: option not allowed: %s (pass values separately)\n", bad)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	write := slices.Contains(GitWriteSubcommands, sub)
-	if write && os.Getenv(runner.EnvCheckout) != string(core.CheckoutWrite) {
+	if write && os.Getenv(core.EnvCheckout) != string(core.CheckoutWrite) {
 		fmt.Fprintf(stderr, "jingles-git: %s is only for agents with checkout: write\n", sub)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	worktree, _, err := checkWorktree()
 	if err != nil {
 		fmt.Fprintf(stderr, "jingles-git: %v\n", err)
-		return runner.ExitUsage
+		return podkit.ExitUsage
 	}
 	argv := GitArgv(sub, rest, write)
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -228,5 +229,5 @@ func exitCode(err error, stderr io.Writer, prog string) int {
 		return ee.ExitCode()
 	}
 	fmt.Fprintf(stderr, "%s: %v\n", prog, err)
-	return runner.ExitFailed
+	return podkit.ExitFailed
 }

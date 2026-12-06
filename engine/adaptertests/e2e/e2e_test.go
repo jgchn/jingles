@@ -459,13 +459,13 @@ func (l *launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	ar := &runner.AgentRun{
 		Config: w.cfg, ContextFile: filepath.Join(dir, core.RunContextFile), RunDir: dir, AgentsDir: agentsDir,
 		// What the GitHub adapter's Workspace gave the run, as the pod gets it.
-		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[runner.EnvMirror], CheckoutRef: spec.Env[runner.EnvCheckoutRef],
+		WorktreeDir: spec.Env[core.EnvWorktree], Mirror: spec.Env[core.EnvCheckoutSource], CheckoutRef: spec.Env[core.EnvCheckoutRef],
 		Model: spec.Model, Home: home,
 		TokenFile: tokenFile, ProxyURL: l.proxyURL, Claude: filepath.Join(binDir, "claude"), Timeout: 2 * time.Minute,
 		BaseEnv: []string{
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			"JINGLES_CONFIG=" + l.cfgPath, "E2E_PLANS=" + w.plans,
-			runner.EnvAgentsDir + "=" + agentsDir, "GIT_CONFIG_GLOBAL=/dev/null",
+			core.EnvAgentsDir + "=" + agentsDir, "GIT_CONFIG_GLOBAL=/dev/null",
 		},
 	}
 	b, err := os.ReadFile(ar.ContextFile)
