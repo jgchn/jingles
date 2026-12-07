@@ -127,3 +127,16 @@ func TestStringsAndNative(t *testing.T) {
 		t.Errorf("Native = %#v, %v", n, err)
 	}
 }
+
+// Uses names the variables an expression reads, not the functions it calls.
+func TestUses(t *testing.T) {
+	p, err := MustEnv(WatchVars...).CompileBool(`last_end != "" && now - last_run_at >= duration("24h")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[string]bool{VarLastRunAt: true, VarNow: true, VarLastEnd: true, VarNew: false, "duration": false} {
+		if p.Uses(v) != want {
+			t.Errorf("Uses(%q) = %v, want %v", v, !want, want)
+		}
+	}
+}

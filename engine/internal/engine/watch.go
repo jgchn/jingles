@@ -8,6 +8,8 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
 	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/policy"
+	"github.com/jgchn/jingles/adapterkit/yamlutil"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
@@ -137,7 +139,9 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 			e.refresh[g.key] = append(e.refresh[g.key], k)
 		}
 	}
+	changed := map[core.SubjectKey]bool{}
 	for _, c := range changes {
+		changed[c.Key] = true
 		if err := e.d.Store.PutSubject(ctx, c.New, e.now()); err != nil {
 			again(c.Key)
 			e.d.Log.Error("storing a snapshot", "subject", c.Key, "err", err)
@@ -155,6 +159,50 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 			}
 		}
 	}
+	// A timed trigger can come due on a subject that did not change.
+	for k, snap := range w.Last {
+		if changed[k] {
+			continue
+		}
+		for _, a := range g.agents {
+			if !e.due(ctx, cfg, a, snap) {
+				continue
+			}
+			if err := e.evaluate(ctx, cfg, p, a, snap); err != nil && !errors.Is(err, errGate) {
+				e.d.Log.Error("evaluating", "agent", a.Name, "subject", k, "err", err)
+			}
+		}
+	}
+}
+
+// due reports whether one of a's timed triggers (those that read last_run_at)
+// holds on a subject the agent has seen, as it was last polled.
+func (e *Engine) due(ctx context.Context, cfg *config.Config, a *agentfile.Agent, shared core.Snapshot) bool {
+	var timed []*yamlutil.Item[policy.Expr]
+	for i := range a.Triggers {
+		if a.Triggers[i].Value.Program().Uses(policy.VarLastRunAt) {
+			timed = append(timed, &a.Triggers[i])
+		}
+	}
+	if len(timed) == 0 {
+		return false
+	}
+	st, err := e.d.Store.GetAgentSubject(ctx, a.Name, shared.Key())
+	if err != nil || st.Snapshot == nil {
+		return false
+	}
+	snap := e.forAgent(ctx, a, shared)
+	cur := snap.CEL()
+	if !e.watched(a, snap) || !e.inGrant(ctx, cfg, a.Name, shared.Key().Origin, cur) {
+		return false
+	}
+	vars := e.watchVars(ctx, cfg, st.Snapshot.CEL(), cur, snap.Scope(), st)
+	for _, t := range timed {
+		if e.truth(ctx, a.Name+" triggers."+t.Name, &t.Value, vars) {
+			return true
+		}
+	}
+	return false
 }
 
 // pollAlerts alerts each failure a Poll reported, by its alert kind, else by the
