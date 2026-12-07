@@ -573,6 +573,14 @@ func TestPush(t *testing.T) {
 	if res.status != 403 || !strings.Contains(res.refused(), "full sha") {
 		t.Errorf("short sha: %d %s", res.status, res.body)
 	}
+	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2, Base: "abc"})
+	if res.status != 403 || !strings.Contains(res.refused(), "base must be a full sha") {
+		t.Errorf("short base: %d %s", res.status, res.body)
+	}
+	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2, Base: head})
+	if res.status != 403 || !strings.Contains(res.refused(), "takes no branch or base") {
+		t.Errorf("pr.push with a base: %d %s", res.status, res.body)
+	}
 	res = h.do(token, "POST", "/github"+ghcore.PushPath, ghcore.PushRequest{Commit: head2})
 	var pr ghcore.PushResult
 	if res.status != 200 || json.Unmarshal(res.body, &pr) != nil || pr.Pushed != head2 || len(h.pusher.got) != 1 {

@@ -126,7 +126,7 @@ func TestPushCreatesABranchFromTheDefaultTip(t *testing.T) {
 	}
 	var req ghcore.PushRequest
 	json.Unmarshal(p.sent()[0].Body, &req)
-	if req != (ghcore.PushRequest{Commit: head, Branch: "jingles/issue-2819", Create: true}) {
+	if req != (ghcore.PushRequest{Commit: head, Branch: "jingles/issue-2819", Create: true, Base: m.head}) {
 		t.Errorf("request = %+v", req)
 	}
 	if got := gitT(t, wt, "rev-parse", defaultTip); got != m.head {
