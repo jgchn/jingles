@@ -8,8 +8,12 @@
 agents:
   pr-branch-cleanup:
     github:
-      # Anyone's merged or closed PR from a branch in the repo itself (forks are out of reach).
-      subjects: subject.head_repo == subject.repo && subject.state != "open"
+      # Anyone's merged or closed PR from a branch in the repo itself (forks are out of reach),
+      # in a repo of agent_settings.branch_cleanup.repos (settings.yaml), or any when it is empty.
+      subjects: >
+        subject.head_repo == subject.repo && subject.state != "open" &&
+        (config.branch_cleanup.repos.size() == 0 ||
+         config.branch_cleanup.repos.exists(r, r.lowerAscii() == subject.repo.lowerAscii()))
       read:
         - pr.read
         - repo.read                       # the default branch

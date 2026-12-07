@@ -66,6 +66,13 @@ agent_settings:
   ci_rerunner:                     # pr-ci-rerunner
     max_reruns: 3                  # reruns of one workflow run before its failure goes to pr-fixer; 0 sends every failure there
 
+  branch_cleanup:                  # pr-branch-cleanup
+    # owner/name; the only repos whose branches it deletes, or every watched repo when empty
+    repos:
+      - jgchn/jingles
+      - inference-sim/accuracy-dashboard
+      - inference-sim/blis-config-search
+
   ci_approver:                     # pr-ci-approver (config/agents/ci_approver.py)
     mode: auto                     # auto: approve safe ones quietly; suggest (CI_APPROVER_MODE=suggest): ping me
     scope: reviewed                # reviewed: PRs that requested my review; all: every PR
