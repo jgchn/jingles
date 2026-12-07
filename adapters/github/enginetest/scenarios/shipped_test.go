@@ -184,6 +184,21 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
+			// A run that said nothing still leaves the issue watched: the next
+			// person's comment brings the reviewer back.
+			name: "a comment after a silent run brings the reviewer back",
+			run: func(t *testing.T, h *ghHarness) {
+				h.gh.setIssue(issue(121))
+				h.step()
+				h.finish(121, "NOTHING", "")
+				h.step()
+				h.wantRuns(121, "issue-reviewer/first_sight/succeeded/-")
+				h.gh.setIssue(issue(121, commentAt(h.Clock.Now())))
+				h.step()
+				h.wantRuns(121, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/human/running/-")
+			},
+		},
+		{
 			// test_new_issue_and_human_comments_start_the_reviewer_but_jingles_comments_dont,
 			// without backfill: only the first watch's backlog waits.
 			name:  "without backfill a new issue is still reviewed",
