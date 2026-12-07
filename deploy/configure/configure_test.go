@@ -204,6 +204,27 @@ func TestRenderGitHubConnections(t *testing.T) {
 	kustomize(t, out)
 }
 
+// An agent DISABLE_AGENTS names stays off a connection whose AGENTS lists it.
+func TestRenderGitHubConnectionDisabledAgent(t *testing.T) {
+	out, log, err := run(t, env(t, map[string]string{"GITHUB_CONNECTIONS": "jgchn", "GITHUB_JGCHN_REPOS": "jgchn/jingles",
+		"GITHUB_JGCHN_TOKEN": "t-secret", "GITHUB_JGCHN_READ_TOKEN": "r-secret",
+		"GITHUB_JGCHN_AGENTS": "pr-reviewer,pr-fixer", "DISABLE_AGENTS": "pr-fixer"}), "../../config/agents")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := check.ParseConfig(b)
+	if err != nil {
+		t.Fatalf("config.yaml: %v", err)
+	}
+	if cfg.Grant("pr-reviewer", "github-jgchn") == nil || cfg.Grant("pr-fixer", "github-jgchn") != nil {
+		t.Errorf("grants: %v", cfg.Agents)
+	}
+}
+
 func TestRenderRefuses(t *testing.T) {
 	for name, c := range map[string]struct {
 		env, want string
@@ -226,7 +247,7 @@ func TestRenderRefuses(t *testing.T) {
 		"connection clash": {env(t, map[string]string{"GITHUB_CONNECTIONS": "read"}), "clash"},
 		"unlisted keys":    {env(t, nil) + "\nGITHUB_JGCHN_TOKEN=x\n", `unknown key "GITHUB_JGCHN_TOKEN"`},
 		"connection agent": {env(t, map[string]string{"GITHUB_CONNECTIONS": "jgchn", "GITHUB_JGCHN_REPOS": "jgchn/jingles",
-			"GITHUB_JGCHN_TOKEN": "t-secret", "GITHUB_JGCHN_READ_TOKEN": "r-secret", "GITHUB_JGCHN_AGENTS": "pr-nobody"}), "pr-nobody has no grant on github"},
+			"GITHUB_JGCHN_TOKEN": "t-secret", "GITHUB_JGCHN_READ_TOKEN": "r-secret", "GITHUB_JGCHN_AGENTS": "pr-nobody"}), "no grant for pr-nobody on github"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := run(t, c.env, "testdata/agents")

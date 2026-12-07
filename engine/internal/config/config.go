@@ -108,8 +108,9 @@ type Connection struct {
 	// as a second organization with tokens of its own. Load gives it
 	// Like's actions, scopes, and settings where it sets none, and each agent's
 	// grant on Like (without the grant's scope:) where the agent has none here.
-	// Agents, when set, limits the copied grants to those agents. An agent whose
-	// source is Like watches this connection too, under its grant here.
+	// Agents, when set, limits the copied grants to those agents; one with no
+	// grant on Like gets none. An agent whose source is Like watches this
+	// connection too, under its grant here.
 	Like   string   `yaml:"like"`
 	Agents []string `yaml:"agents"`
 }

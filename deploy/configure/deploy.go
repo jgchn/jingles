@@ -113,7 +113,7 @@ func (d *deployDecl) withInstances(env map[string]string) (*deployDecl, error) {
 				return "${" + key(k) + cut + "}"
 			})
 		}
-		if k := slices.IndexFunc(slices.Sorted(maps.Keys(in.Keys)), func(k string) bool { _, ok := out.Keys[key(k)]; return ok }); k >= 0 {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(in.Keys)), func(k string) bool { _, ok := out.Keys[key(k)]; return ok }) {
 			errs = append(errs, fmt.Errorf("%s: %s's keys clash with keys already declared; rename it", in.List, name))
 			continue
 		}

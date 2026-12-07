@@ -443,6 +443,10 @@ func TestLikeConnections(t *testing.T) {
 	if cfg.Grant("pr-fixer", "fake-org") != nil {
 		t.Error("pr-fixer, not in agents:, has a grant on fake-org")
 	}
+	// A listed agent with no grant on fake, as a disabled one, gets none.
+	if cfg := mustParse(t, []byte(strings.Replace(likeExample, "agents: [pr-reviewer]", "agents: [pr-reviewer, pr-handoff]", 1))); cfg.Grant("pr-handoff", "fake-org") != nil {
+		t.Error("pr-handoff, with no grant on fake, has one on fake-org")
+	}
 	if got := cfg.SourceConnections("pr-reviewer", "fake"); strings.Join(got, ",") != "fake,fake-org" {
 		t.Errorf("pr-reviewer's source connections = %v", got)
 	}
@@ -458,7 +462,6 @@ func TestLikeConnections(t *testing.T) {
 		{"like: fake\n", "like: fake-other\n", "connections.fake-org.like: no connection fake-other"},
 		{"like: fake\n", "like: fake-org\n", "cannot be like itself"},
 		{"like: fake\n", "like: fake\n    adapter: chat\n", "fake is a fake connection, not chat"},
-		{"agents: [pr-reviewer]", "agents: [pr-handoff]", "pr-handoff has no grant on fake to take"},
 		{"    scope: [inference-sim/blis]\n    settings", "    agents: [pr-fixer]\n    scope: [inference-sim/blis]\n    settings", "only a connection with like: takes agents:"},
 	} {
 		y := strings.Replace(likeExample, tt.old, tt.new, 1)

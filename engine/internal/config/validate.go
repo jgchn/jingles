@@ -193,11 +193,6 @@ func (c *Config) resolveLike(e *errs) {
 		if cn.Settings == nil {
 			cn.Settings = maps.Clone(base.Settings)
 		}
-		for _, agent := range cn.Agents {
-			if c.Grant(agent, cn.Like) == nil {
-				e.add("connections."+name+".agents", "%s has no grant on %s to take", agent, cn.Like)
-			}
-		}
 		for _, agent := range sortedKeys(c.Agents) {
 			g := c.Agents[agent][cn.Like]
 			if g == nil || c.Agents[agent][name] != nil || (len(cn.Agents) > 0 && !slices.Contains(cn.Agents, agent)) {
