@@ -82,6 +82,7 @@ type Subject struct {
 	Updated, ClosedAt    time.Time
 	HeldRuns             []int64
 	Association          string
+	Conflicting          bool   // a PR's mergeable reads false
 	Head                 string // a PR's head without Remotes
 }
 
@@ -187,6 +188,14 @@ func (f *Fake) Change(n int, edit func(s *Subject)) {
 // Close closes subject n now.
 func (f *Fake) Close(n int) {
 	f.Change(n, func(s *Subject) { s.State, s.ClosedAt = "closed", f.o.Now() })
+}
+
+// SetConflicting makes PR n conflict with its base or not, as a base that moves
+// does: its updated_at stays.
+func (f *Fake) SetConflicting(n int, conflicting bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subs[n].Conflicting = conflicting
 }
 
 // Subject is a copy of subject n, nil when there is none.
@@ -545,12 +554,12 @@ func (f *Fake) list(pulls bool, state string, since time.Time) (int, any) {
 		if (pulls && !s.PR) || s.State != state || s.Updated.Before(since) {
 			continue
 		}
-		it := map[string]any{"number": s.Number, "updated_at": s.Updated.Format(time.RFC3339)}
-		if s.PR {
+		it := map[string]any{"number": s.Number, "updated_at": s.Updated.Format(time.RFC3339), "closed_at": closedAt(s)}
+		switch {
+		case s.PR && pulls:
 			it["head"] = map[string]any{"sha": f.head(s)}
-			if !pulls {
-				it["pull_request"] = map[string]any{"url": "u"}
-			}
+		case s.PR:
+			it["pull_request"] = map[string]any{"url": "u"} // the issues endpoint gives no head
 		}
 		out = append(out, it)
 	}
@@ -573,7 +582,7 @@ func (f *Fake) pullJSON(s *Subject) map[string]any {
 	return map[string]any{
 		"number": s.Number, "node_id": fmt.Sprintf("PR_%d", s.Number), "title": s.Title, "body": s.Body,
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, s.Number),
-		"user":     usr(s.Author), "state": s.State, "draft": s.Draft, "mergeable": true, "merged_at": nil,
+		"user":     usr(s.Author), "state": s.State, "draft": s.Draft, "mergeable": !s.Conflicting, "merged_at": nil,
 		"closed_at":             closedAt(s),
 		"head":                  map[string]any{"sha": f.head(s), "ref": s.Branch, "repo": map[string]any{"full_name": repo}},
 		"base":                  map[string]any{"ref": s.Base, "repo": map[string]any{"full_name": repo, "default_branch": "main"}},

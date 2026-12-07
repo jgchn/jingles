@@ -587,3 +587,33 @@ func TestSnapshotCostsNothingWhenUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestPRMoved(t *testing.T) {
+	p := map[string]any{"number": 7, "state": "open", "updated_at": at(2), "head": map[string]any{"sha": "a1"}, "mergeable": true}
+	f := newFake(t, map[string]any{"/repos/" + repo + "/pulls/7": p})
+	c := newClient(t, f)
+	prev := &PR{Repo: repo, Number: 7, HeadSHA: "a1", UpdatedAt: hours(2), Mergeable: "MERGEABLE"}
+	for _, tc := range []struct {
+		name  string
+		field string
+		value any
+		want  bool
+	}{
+		{"as stored", "", nil, false},
+		{"mergeable unknown", "mergeable", nil, false},
+		{"base moved into a conflict", "mergeable", false, true},
+		{"pushed", "head", map[string]any{"sha": "a2"}, true},
+		{"edited", "updated_at", at(3), true},
+	} {
+		old := p[tc.field]
+		if tc.field != "" {
+			p[tc.field] = tc.value
+		}
+		if got, err := c.PRMoved(context.Background(), prev); err != nil || got != tc.want {
+			t.Errorf("%s: PRMoved = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+		if tc.field != "" {
+			p[tc.field] = old
+		}
+	}
+}

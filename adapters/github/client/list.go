@@ -31,29 +31,34 @@ type listEntry struct {
 
 // ListPRs lists the repo's open PRs, ETag-cached page by page.
 func (c *Client) ListPRs(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, ghcore.KindPR, repo, "open", "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, ghcore.KindPR, repo, "/repos/"+repo+"/pulls?state=open&sort=updated&direction=desc&per_page=100", time.Time{})
 }
 
 // ListIssues lists the repo's open issues (not PRs), ETag-cached page by page.
 func (c *Client) ListIssues(ctx context.Context, repo string) (*Listing, error) {
-	return c.list(ctx, ghcore.KindIssue, repo, "open", "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100")
+	return c.list(ctx, ghcore.KindIssue, repo, "/repos/"+repo+"/issues?state=open&sort=updated&direction=desc&per_page=100", time.Time{})
 }
 
-// ListClosed lists the repo's closed subjects of kind updated since the day of
-// since, which includes every one closed since then; its Open are those closed
-// ones. The day keeps the URL, and so its ETag, the same all day.
+// ListClosed lists the repo's subjects of kind closed since the day of since;
+// its Open are those closed ones. It reads those updated since that day, which
+// includes every one closed since then, and leaves out those closed before it
+// that an edit since touched. The day keeps the URL, and so its ETag, the same
+// all day.
 func (c *Client) ListClosed(ctx context.Context, kind core.SubjectKind, repo string, since time.Time) (*Listing, error) {
-	day := since.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
-	return c.list(ctx, kind, repo, "closed", "/repos/"+repo+"/issues?state=closed&sort=updated&direction=desc&per_page=100&since="+day)
+	day := since.UTC().Truncate(24 * time.Hour)
+	return c.list(ctx, kind, repo, "/repos/"+repo+"/issues?state=closed&sort=updated&direction=desc&per_page=100&since="+day.Format(time.RFC3339), day)
 }
 
-func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, path string) (*Listing, error) {
+// list lists path's subjects; a zero closedSince lists open ones, else those
+// closed since it.
+func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, path string, closedSince time.Time) (*Listing, error) {
 	if !core.ValidRepo(repo) {
 		return nil, fmt.Errorf("github: bad repo %q", repo)
 	}
 	type item struct {
-		Number    int       `json:"number"`
-		UpdatedAt time.Time `json:"updated_at"`
+		Number    int        `json:"number"`
+		UpdatedAt time.Time  `json:"updated_at"`
+		ClosedAt  *time.Time `json:"closed_at"`
 		Head      struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
@@ -72,6 +77,9 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 			if fromIssues && (it.PullRequest != nil) != (kind == ghcore.KindPR) {
 				continue
 			}
+			if !closedSince.IsZero() && it.ClosedAt != nil && it.ClosedAt.Before(closedSince) {
+				continue
+			}
 			if _, dup := now[it.Number]; dup {
 				continue // moved between pages while we read them
 			}
@@ -85,6 +93,10 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 	}
 	out.NotModified = allCached
 
+	state := "open"
+	if !closedSince.IsZero() {
+		state = "closed"
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	stateKey := string(kind) + " " + state + " " + repo
