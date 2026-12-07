@@ -88,6 +88,7 @@ repos:
 	for _, repo := range s.repos(w, agents) {
 		refs, err := s.toSnapshot(ctx, w, repo)
 		if outOfTime(ctx, err) {
+			s.recheckRefresh(w, out)
 			break
 		}
 		if err != nil {
@@ -113,6 +114,7 @@ repos:
 					for _, r := range refs[i+1:] {
 						s.client.Recheck(w.Kind, r)
 					}
+					s.recheckRefresh(w, out)
 					break repos
 				}
 				errs = append(errs, alert("Snapshotting "+key.String(), err))
@@ -123,6 +125,17 @@ repos:
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// recheckRefresh rechecks the w.Refresh keys of this connection and kind that
+// out does not hold, so the next Poll snapshots them even in repos this one
+// never reached: the engine forgets w.Refresh after each Poll.
+func (s *Source) recheckRefresh(w adapter.Watch, out []adapter.Change) {
+	for _, k := range w.Refresh {
+		if k.Origin == s.origin && k.Kind == w.Kind && !slices.ContainsFunc(out, func(c adapter.Change) bool { return c.Key == k }) {
+			s.client.Recheck(w.Kind, ghclient.RefOf(k))
+		}
+	}
 }
 
 // outOfTime reports whether err is Poll running out of time rather than a

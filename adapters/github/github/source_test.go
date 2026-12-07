@@ -233,3 +233,66 @@ func TestPollOutOfTimeGoesOnNextPoll(t *testing.T) {
 		})
 	}
 }
+
+// A Poll that runs out of time before a repo still has the next Poll snapshot
+// what w.Refresh names there, since the engine forgets w.Refresh after a Poll.
+func TestPollOutOfTimeKeepsRefresh(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item := func(n int) map[string]any {
+		return map[string]any{"number": n, "updated_at": t0, "state": "open", "user": map[string]any{"login": "x"}}
+	}
+	listed := map[string][]any{"/repos/o/a/issues": {item(1)}, "/repos/o/b/issues": {item(5)}}
+	var cancel context.CancelFunc
+	stalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body any = []any{}
+		switch {
+		case listed[r.URL.Path] != nil:
+			body = listed[r.URL.Path]
+		case !strings.HasSuffix(r.URL.Path, "/comments"):
+			if !stalled && r.URL.Path == "/repos/o/a/issues/1" {
+				stalled = true
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			n, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+			body = item(n)
+		}
+		json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+	client, err := ghclient.New(ghclient.Options{Owner: "jgchn", BaseURL: srv.URL, Tokens: ghclient.Tokens{Read: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := ghadapter.NewSource(client, adapter.Connection{Name: ghclient.DefaultOrigin, Owner: "jgchn", Scope: []string{"o/a", "o/b"}}, core.NewFakeClock(t0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b5 := &ghclient.Issue{Origin: ghclient.DefaultOrigin, Repo: "o/b", Number: 5, State: "open", UpdatedAt: t0}
+	w := adapter.Watch{Kind: ghcore.KindIssue, Agents: map[string]adapter.Grant{"a": {}},
+		Last: map[core.SubjectKey]core.Snapshot{b5.Key(): b5}, Refresh: []core.SubjectKey{b5.Key()}}
+	poll := func() []int {
+		t.Helper()
+		var ctx context.Context
+		ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		changes, err := src.Poll(ctx, w)
+		if err != nil {
+			t.Fatalf("Poll: %v", err)
+		}
+		var got []int
+		for _, c := range changes {
+			got = append(got, ghclient.RefOf(c.Key).Number)
+		}
+		return got
+	}
+	if got := poll(); len(got) != 0 {
+		t.Errorf("first Poll's changes = %v, want none", got)
+	}
+	w.Refresh = nil // as the engine does after each Poll
+	if got := poll(); !slices.Equal(got, []int{1, 5}) {
+		t.Errorf("second Poll's changes = %v, want [1 5]", got)
+	}
+}
