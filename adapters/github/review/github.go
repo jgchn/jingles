@@ -33,6 +33,23 @@ func (d *Delivery) reviews(ctx context.Context, k core.SubjectKey) ([]ghReview, 
 	return ghclient.GetAll[ghReview](ctx, d.GitHub, ghcore.TokenWrite, reviewsPath(ghclient.RefOf(k))+"?per_page=100", "")
 }
 
+// prFiles is the set of paths in the PR's diff, the only ones an inline comment
+// may name.
+func (d *Delivery) prFiles(ctx context.Context, k core.SubjectKey) (map[string]bool, error) {
+	ref := ghclient.RefOf(k)
+	files, err := ghclient.GetAll[struct {
+		Filename string `json:"filename"`
+	}](ctx, d.GitHub, ghcore.TokenRead, fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100", ref.Repo, ref.Number), "")
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(files))
+	for _, f := range files {
+		set[f.Filename] = true
+	}
+	return set, nil
+}
+
 func (d *Delivery) mine(r *ghReview) bool {
 	return r.User != nil && strings.EqualFold(r.User.Login, d.GitHub.Owner())
 }

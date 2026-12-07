@@ -188,6 +188,48 @@ func TestRefusedReviewIsReportedAndAlertedOnce(t *testing.T) {
 	}
 }
 
+// Found on the cluster: one comment on a path outside the PR's diff made GitHub
+// refuse the whole review with "Path could not be resolved", and the valid
+// comment went with it.
+func TestCommentsOutsideTheDiffMoveIntoTheBody(t *testing.T) {
+	for _, mode := range []ghadapter.Mode{ghadapter.ModeAuto, ghadapter.ModeManual} {
+		t.Run(string(mode), func(t *testing.T) {
+			e := newEnv(t)
+			ranged := comment("README.md", 56, "Keep the go-vet line.")
+			ranged["start_line"] = int64(55)
+			resp, m, err := e.deliver(t, mode, "COMMENT", "Body.", comment("a.go", 3, "Off by one."), ranged)
+			if err != nil || resp.Status != http.StatusOK {
+				t.Fatalf("Deliver = %+v, %v", resp, err)
+			}
+			sent := e.hub.payloads[0]
+			want := "Body.\n\nOn `README.md` lines 55-56, outside this PR's diff:\n\nKeep the go-vet line.\n\n" + m.String()
+			if sent["body"] != want {
+				t.Errorf("body = %q", sent["body"])
+			}
+			cs := sent["comments"].([]any)
+			if len(cs) != 1 || cs[0].(map[string]any)["path"] != "a.go" {
+				t.Errorf("comments = %v", cs)
+			}
+			var stored []inline
+			if err := json.Unmarshal(e.drafts(t)[0].Comments, &stored); err != nil || len(stored) != 1 {
+				t.Errorf("stored comments = %+v, %v", stored, err)
+			}
+		})
+	}
+}
+
+func TestCommentsGoAsSentWhenTheFilesCannotBeListed(t *testing.T) {
+	e := newEnv(t)
+	e.hub.filesFail = true
+	resp, _, err := e.deliver(t, ghadapter.ModeAuto, "COMMENT", "Body.", comment("a.go", 3, "Off by one."))
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("Deliver = %+v, %v", resp, err)
+	}
+	if cs := e.hub.payloads[0]["comments"].([]any); len(cs) != 1 {
+		t.Errorf("comments = %v", cs)
+	}
+}
+
 func TestUnknownOutcomeIsSettledByMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

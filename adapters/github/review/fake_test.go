@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +73,8 @@ type fakeHub struct {
 	nextID    int64
 	onCreate  []string // one entry per create, then createOK
 	listFails bool
+	files     []string // the PR's diff
+	filesFail bool
 	calls     []string
 	payloads  []map[string]any
 }
@@ -82,7 +85,7 @@ var (
 )
 
 func newHub(t *testing.T) *fakeHub {
-	h := &fakeHub{t: t, prState: "open", nextID: 1}
+	h := &fakeHub{t: t, prState: "open", nextID: 1, files: []string{"a.go", "b.go", "c.go"}}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -160,6 +163,16 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch p := r.URL.Path; {
 	case p == "/repos/"+repo+"/pulls/7" && r.Method == http.MethodGet:
 		reply(w, http.StatusOK, map[string]any{"state": h.prState})
+	case p == "/repos/"+repo+"/pulls/7/files" && r.Method == http.MethodGet:
+		if h.filesFail {
+			reply(w, http.StatusInternalServerError, map[string]any{"message": "down"})
+			return
+		}
+		out := []any{}
+		for _, f := range h.files {
+			out = append(out, map[string]any{"filename": f})
+		}
+		reply(w, http.StatusOK, out)
 	case reviewsRE.MatchString(p) && r.Method == http.MethodGet:
 		if h.listFails {
 			reply(w, http.StatusInternalServerError, map[string]any{"message": "down"})
@@ -227,6 +240,12 @@ func (h *fakeHub) create(w http.ResponseWriter, r *http.Request) {
 	case createLost502:
 		reply(w, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 		return
+	}
+	for _, c := range body["comments"].([]any) {
+		if !slices.Contains(h.files, c.(map[string]any)["path"].(string)) {
+			reply(w, http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []any{"Path could not be resolved"}})
+			return
+		}
 	}
 	event, _ := body["event"].(string)
 	state := states[event]
