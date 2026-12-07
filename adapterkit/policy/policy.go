@@ -36,7 +36,6 @@ const (
 	VarLastVersion = "last_version" // the subject's version at this agent's last successful run on it
 	VarHeldFor     = "held_for"     // how long the current hold has lasted
 	VarLastEnd     = "last_end"     // end state of this agent's last successful run on the subject, or ""
-	VarLastRunAt   = "last_run_at"  // when this agent's newest run on the subject was queued, whatever became of it, or the zero time
 	VarNow         = "now"          // when the expression is evaluated, for ages such as an ask's
 	// VarWatchedSince is when this agent first watched the subject's repo, so a
 	// first sight can tell a subject new since then from the backlog it found.
@@ -52,7 +51,7 @@ var (
 	// SubjectVars: a grant's subjects:.
 	SubjectVars = []string{VarSubject, VarMe, VarConfig}
 	// WatchVars: triggers, first_sight, hold.until, and ends if:.
-	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarLastRunAt, VarNow, VarEnds, VarWatchedSince}
+	WatchVars = []string{VarOld, VarNew, VarSubject, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarEnds, VarWatchedSince}
 	// RequestVars: action when: and scope expressions.
 	RequestVars = []string{VarRequest, VarSubject, VarRun, VarMe, VarConfig}
 )
@@ -69,7 +68,6 @@ var builtinTypes = map[string]*cel.Type{
 	VarLastVersion: cel.StringType,
 	VarHeldFor:     cel.DurationType,
 	VarLastEnd:     cel.StringType,
-	VarLastRunAt:   cel.TimestampType,
 	VarNow:         cel.TimestampType,
 	VarEnds:        cel.MapType(cel.StringType, cel.DynType),
 
@@ -80,7 +78,7 @@ var builtinTypes = map[string]*cel.Type{
 // scope's fetches and lets may not shadow.
 func IsBuiltinVar(name string) bool {
 	switch name {
-	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarLastRunAt, VarNow, VarWatchedSince:
+	case VarOld, VarNew, VarSubject, VarRequest, VarRun, VarMe, VarConfig, VarLastVersion, VarHeldFor, VarLastEnd, VarNow, VarWatchedSince:
 		return true
 	}
 	return false
@@ -167,12 +165,8 @@ func (e *CompileError) Error() string { return fmt.Sprintf("CEL %q: %s", e.Expr,
 type Program struct {
 	src  string
 	prg  cel.Program
-	bool bool            // checked to return a bool
-	vars map[string]bool // the variables it reads
+	bool bool // checked to return a bool
 }
-
-// Uses reports whether p reads the variable v.
-func (p *Program) Uses(v string) bool { return p != nil && p.vars[v] }
 
 func (p *Program) String() string { return p.src }
 
@@ -207,13 +201,7 @@ func (e *Env) compile(src string, wantBool bool, fields map[string]adapter.Type)
 	if err != nil {
 		return nil, &CompileError{Expr: src, Detail: err.Error()}
 	}
-	vars := map[string]bool{}
-	for _, r := range checked.NativeRep().ReferenceMap() {
-		if len(r.OverloadIDs) == 0 {
-			vars[r.Name] = true
-		}
-	}
-	return &Program{src: src, prg: prg, bool: wantBool, vars: vars}, nil
+	return &Program{src: src, prg: prg, bool: wantBool}, nil
 }
 
 // Eval runs p over vars. Values may be plain Go (maps, slices, strings, ints,

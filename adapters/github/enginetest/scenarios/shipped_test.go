@@ -378,18 +378,16 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.step()
 				h.finish(106, "NOTHING", "")
 				h.finish(107, "NOTHING", "")
-				h.at(23 * time.Hour)
+				h.step()
 				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-")
-				h.at(25 * time.Hour)
+				// Each jump of a day moves #106's recheck slot once.
+				h.at(24 * time.Hour)
 				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/running/-")
-				// The running recheck gets no second one beside it.
 				h.step()
 				h.step()
 				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/running/-")
 				h.finish(106, "NOTHING", "")
 				h.at(48 * time.Hour)
-				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/succeeded/-")
-				h.at(50 * time.Hour)
 				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/succeeded/-", "issue-reviewer/recheck/running/-")
 				h.wantRuns(107, "issue-reviewer/first_sight/succeeded/-")
 			},

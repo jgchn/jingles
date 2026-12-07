@@ -148,4 +148,5 @@ var Issue = adapter.KindSchema{Kind: ghcore.KindIssue, Fields: map[string]adapte
 	"updated_at":   adapter.Timestamp,
 	"closed_at":    adapter.Timestamp,
 	"closed_by":    adapter.String,
+	"recheck_slot": adapter.Int,
 }}

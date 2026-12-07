@@ -23,10 +23,9 @@ triggers:
   reopened: old.state == "closed" && new.state == "open" && last_end != "REOPENED"
   unowned: new.state == "open" && old.assignees.size() > 0 && new.assignees.size() == 0
   # An issue I opened, once reviewed, gets another look every issues.recheck_every,
-  # since a change to the repo can settle it or make it outdated.
-  recheck: >
-    new.state == "open" && new.author.lowerAscii() == me.lowerAscii() &&
-    last_end != "" && now - last_run_at >= config.issues.recheck_every
+  # since a change to the repo can settle it or make it outdated. Only my open
+  # issues have a recheck_slot, and it moves once a period.
+  recheck: new.state == "open" && old.recheck_slot != new.recheck_slot && last_end != ""
   # My ask: my newest comment that mentions someone. It is held until they react
   # or it times out, then I follow it up.
   asked: >

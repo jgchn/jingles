@@ -67,12 +67,11 @@ func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map
 	if old != nil {
 		o = old
 	}
-	lastEnd, lastRunAt := e.lastRun(ctx, st)
 	return map[string]any{
 		policy.VarOld: o, policy.VarNew: cur, policy.VarSubject: cur,
 		policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(st.Subject.Origin),
 		policy.VarLastVersion: st.LastVersion, policy.VarHeldFor: heldFor,
-		policy.VarLastEnd: lastEnd, policy.VarLastRunAt: lastRunAt.UTC(), policy.VarNow: now.UTC(),
+		policy.VarLastEnd: e.lastEnd(ctx, st), policy.VarNow: now.UTC(),
 		policy.VarEnds:         e.ends(ctx, st.Subject),
 		policy.VarWatchedSince: e.watchedSince(ctx, st.Agent, st.Subject.Origin, scope).UTC(),
 	}
@@ -111,27 +110,20 @@ func (e *Engine) ends(ctx context.Context, key core.SubjectKey) map[string]any {
 	return out
 }
 
-// lastRun is the end state of the agent's newest successful run on the subject,
-// or "" (a stuck end the engine applied without a run is not one), and when its
-// newest run of any status was queued, or the zero time. A run that is queued,
-// running, or failed counts for the time, so a timed trigger neither queues a
-// second run beside it nor retries a failure on every poll.
-func (e *Engine) lastRun(ctx context.Context, st *store.AgentSubject) (string, time.Time) {
+// lastEnd is the end state of the agent's newest successful run on the subject,
+// or "". A stuck end the engine applied without a run is not one.
+func (e *Engine) lastEnd(ctx context.Context, st *store.AgentSubject) string {
 	runs, err := e.d.Store.SubjectRuns(ctx, st.Subject, st.Agent, 20)
 	if err != nil {
 		e.d.Log.Warn("reading runs for last_end", "agent", st.Agent, "subject", st.Subject, "err", err)
-		return "", time.Time{}
-	}
-	var at time.Time
-	if len(runs) > 0 {
-		at = runs[0].CreatedAt
+		return ""
 	}
 	for _, r := range runs {
 		if r.Status == core.RunSucceeded {
-			return r.EndState, at
+			return r.EndState
 		}
 	}
-	return "", at
+	return ""
 }
 
 // truth evaluates a predicate; an error is false and logged, since a broken
