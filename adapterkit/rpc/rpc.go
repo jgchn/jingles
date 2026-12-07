@@ -356,17 +356,21 @@ type OpenResponse struct {
 
 // Watch is adapter.Watch as data. Unfinished lists the subjects of Last and
 // Refresh with an unfinished run, which the client works out with
-// Watch.Unfinished; Listed says the caller wants PollResponse.Listed.
+// Watch.Unfinished; Listed says the caller wants PollResponse.Listed. Budget,
+// when set, is how long the adapter's Poll may take before it returns what it
+// has, shorter than the caller waits, so the answer still arrives.
 type Watch struct {
 	Kind         core.SubjectKind         `json:"kind"`
 	ClosedWithin time.Duration            `json:"closed_within,omitempty"`
 	Agents       map[string]adapter.Grant `json:"agents,omitempty"`
 	Refresh      []core.SubjectKey        `json:"refresh,omitempty"`
 	Last         []Wire                   `json:"last,omitempty"`
+	Closed       []Wire                   `json:"closed,omitempty"`
 	Listed       bool                     `json:"listed,omitempty"`
 	Options      map[string]any           `json:"options,omitempty"`
 	Now          time.Time                `json:"now"`
 	Unfinished   []core.SubjectKey        `json:"unfinished,omitempty"`
+	Budget       time.Duration            `json:"budget,omitempty"`
 }
 
 // PollResponse is Poll's changes, the scopes it listed in order, and its

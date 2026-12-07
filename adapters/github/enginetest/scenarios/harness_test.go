@@ -470,3 +470,5 @@ type countingBuiltin struct{ ticks int }
 
 func (b *countingBuiltin) Tick(context.Context) error      { b.ticks++; return nil }
 func (b *countingBuiltin) Reconcile(context.Context) error { return nil }
+
+func (f *fakeGitHub) Seed(map[core.SubjectKey]core.Snapshot) {}

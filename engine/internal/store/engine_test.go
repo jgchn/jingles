@@ -81,6 +81,12 @@ func TestOpenSnapshots(t *testing.T) {
 	if got, err := s.OpenSnapshots(ctx, "fake-other", adaptertest.KindItem); err != nil || len(got) != 0 {
 		t.Errorf("another origin's = %v, %v", got, err)
 	}
+	if got, err := s.ClosedSnapshots(ctx, adaptertest.Name, adaptertest.KindItem, t0); err != nil || len(got) != 1 || got[0].Version() != "e" {
+		t.Errorf("ClosedSnapshots = %v, %v", got, err)
+	}
+	if got, err := s.ClosedSnapshots(ctx, adaptertest.Name, adaptertest.KindItem, t0.Add(time.Second)); err != nil || len(got) != 0 {
+		t.Errorf("ClosedSnapshots after they closed = %v, %v", got, err)
+	}
 }
 
 func TestWatchedSince(t *testing.T) {

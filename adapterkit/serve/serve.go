@@ -279,14 +279,14 @@ func (s *server) routes(mux *http.ServeMux) {
 func (s *server) poll(src adapter.Source, r *http.Request, req *rpc.Watch) (rpc.PollResponse, error) {
 	w := adapter.Watch{
 		Kind: req.Kind, ClosedWithin: req.ClosedWithin, Agents: req.Agents, Refresh: req.Refresh,
-		Options: req.Options, Now: req.Now, Last: map[core.SubjectKey]core.Snapshot{},
+		Options: req.Options, Now: req.Now,
 	}
-	for _, l := range req.Last {
-		snap, err := rpc.Local(l)
-		if err != nil {
-			return rpc.PollResponse{}, err
-		}
-		w.Last[l.Key] = snap
+	var err error
+	if w.Last, err = localAll(req.Last); err != nil {
+		return rpc.PollResponse{}, err
+	}
+	if w.Closed, err = localAll(req.Closed); err != nil {
+		return rpc.PollResponse{}, err
 	}
 	unfinished := map[core.SubjectKey]bool{}
 	for _, k := range req.Unfinished {
@@ -302,7 +302,16 @@ func (s *server) poll(src adapter.Source, r *http.Request, req *rpc.Watch) (rpc.
 			resp.Listed = append(resp.Listed, rpc.Listed{Scope: scope, Agents: slices.Clone(agents)})
 		}
 	}
-	changes, err := src.Poll(r.Context(), w)
+	ctx := r.Context()
+	if req.Budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, req.Budget)
+		defer cancel()
+	}
+	changes, err := src.Poll(ctx, w)
+	if ctx.Err() != nil && r.Context().Err() == nil {
+		s.c.Log.Warn("adapter: poll ran out of its budget; the next poll goes on", "kind", w.Kind, "budget", req.Budget, "changes", len(changes))
+	}
 	resp.Error = rpc.ErrorOf(err)
 	resp.Changes = []rpc.Change{}
 	for _, c := range changes {
@@ -313,6 +322,19 @@ func (s *server) poll(src adapter.Source, r *http.Request, req *rpc.Watch) (rpc.
 		resp.Changes = append(resp.Changes, rpc.Change{Key: c.Key, New: nw, Agents: c.Agents})
 	}
 	return resp, nil
+}
+
+// localAll is wires' snapshots by key.
+func localAll(wires []rpc.Wire) (map[core.SubjectKey]core.Snapshot, error) {
+	out := map[core.SubjectKey]core.Snapshot{}
+	for _, l := range wires {
+		snap, err := rpc.Local(l)
+		if err != nil {
+			return nil, err
+		}
+		out[l.Key] = snap
+	}
+	return out, nil
 }
 
 // handleCall runs Handle with a Ledger over the host API, seeded with the

@@ -26,6 +26,9 @@ type Client interface {
 	Snapshot(ctx context.Context, kind core.SubjectKind, ref ghclient.Ref, opts ghclient.SnapshotOptions) (core.Snapshot, error)
 	// Recheck makes the next listing report ref as changed again.
 	Recheck(kind core.SubjectKind, ref ghclient.Ref)
+	// Seed tells the listings what the core stored, so a fresh client does not
+	// report every subject as changed.
+	Seed(stored map[core.SubjectKey]core.Snapshot)
 }
 
 // Source is a GitHub connection's adapter.Source and adapter.Viewer.
@@ -69,16 +72,25 @@ func (s *Source) Kinds() []adapter.KindSchema { return []adapter.KindSchema{PR, 
 
 // Poll lists each repo the watching agents' grants reach, and snapshots what
 // changed, what w.Refresh names, and the open PRs whose state moves without
-// updated_at. A repo that fails is reported and spares the others.
+// updated_at. A repo that fails is reported and spares the others. When ctx
+// ends, Poll returns what it snapshotted and rechecks what it did not, so the
+// next Poll goes on from there.
 func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
 	s.mu.Lock()
 	errs := s.teamErrs
 	s.teamErrs = nil
 	s.mu.Unlock()
+	s.client.Seed(w.Last)
+	s.client.Seed(w.Closed)
 	agents := slices.Sorted(maps.Keys(w.Agents))
 	var out []adapter.Change
+repos:
 	for _, repo := range s.repos(w, agents) {
 		refs, err := s.toSnapshot(ctx, w, repo)
+		if outOfTime(ctx, err) {
+			s.recheckRefresh(w, out)
+			break
+		}
 		if err != nil {
 			errs = append(errs, alert(fmt.Sprintf("Listing %s's %ss", repo, w.Kind), err))
 			continue
@@ -92,12 +104,19 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 		if w.Listed != nil {
 			w.Listed(repo, reached)
 		}
-		for _, ref := range refs {
+		for i, ref := range refs {
 			key := ghclient.Key(s.origin, w.Kind, ref.Repo, ref.Number)
 			snap, err := s.client.Snapshot(ctx, w.Kind, ref, ghclient.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
 			if err != nil {
 				// The listing counted the change as seen; look again next cycle.
 				s.client.Recheck(w.Kind, ref)
+				if outOfTime(ctx, err) {
+					for _, r := range refs[i+1:] {
+						s.client.Recheck(w.Kind, r)
+					}
+					s.recheckRefresh(w, out)
+					break repos
+				}
 				errs = append(errs, alert("Snapshotting "+key.String(), err))
 				continue
 			}
@@ -106,6 +125,23 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// recheckRefresh rechecks the w.Refresh keys of this connection and kind that
+// out does not hold, so the next Poll snapshots them even in repos this one
+// never reached: the engine forgets w.Refresh after each Poll.
+func (s *Source) recheckRefresh(w adapter.Watch, out []adapter.Change) {
+	for _, k := range w.Refresh {
+		if k.Origin == s.origin && k.Kind == w.Kind && !slices.ContainsFunc(out, func(c adapter.Change) bool { return c.Key == k }) {
+			s.client.Recheck(w.Kind, ghclient.RefOf(k))
+		}
+	}
+}
+
+// outOfTime reports whether err is Poll running out of time rather than a
+// failure to alert: ctx ended, or a wait would outlast it.
+func outOfTime(ctx context.Context, err error) bool {
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded))
 }
 
 // OptIgnoreChecks is the source option naming a config key (such as

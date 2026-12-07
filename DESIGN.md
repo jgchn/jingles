@@ -89,7 +89,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 
 ### 3.1 Why polling instead of webhooks
 
-Webhooks need a public HTTPS endpoint into the cluster and admin rights on each repo's webhook settings. Polling three repos once a minute with conditional requests (304s don't count against the rate limit) is cheap, works behind the firewall, and recovers on its own after a restart. Only subjects whose list entry changed, or that are held, are snapshotted again.
+Webhooks need a public HTTPS endpoint into the cluster and admin rights on each repo's webhook settings. Polling three repos once a minute with conditional requests (304s don't count against the rate limit) is cheap, works behind the firewall, and recovers on its own after a restart. Only subjects whose list entry changed, or that are held, are snapshotted again. Each connection's poll gets two minutes (`engine.PollTimeout`); the adapter stops at four fifths of that, returns what it snapshotted, and goes on with the rest next cycle, so one slow connection does not hold up the others. A Step still running ten minutes past its polls' timeouts (`engine.StallGrace`) alerts once that the loop is stalled, and again when it finishes; `/healthz` stays up, since a restart would only start the slow work over.
 
 ### 3.2 One Job per run
 

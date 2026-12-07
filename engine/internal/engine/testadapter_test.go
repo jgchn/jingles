@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -66,8 +67,12 @@ func itemKey(id string) core.SubjectKey { return (&item{ID: id}).Key() }
 // counts its polls. It refuses a Last that is not its own type, as an
 // adapter's code would.
 type fakeSource struct {
-	items map[string]*item
-	polls int
+	items  map[string]*item
+	polls  int
+	closed []core.SubjectKey // the last poll's Watch.Closed
+	// stall, when set, runs first in each Poll; a Poll it answers false for
+	// returns nothing.
+	stall func(ctx context.Context) bool
 }
 
 func newFakeSource() *fakeSource { return &fakeSource{items: map[string]*item{}} }
@@ -77,8 +82,12 @@ func (s *fakeSource) set(id, ver string) { s.items[id] = &item{ID: id, Ver: ver}
 
 func (*fakeSource) Kinds() []adapter.KindSchema { return fakeInfo.Kinds }
 
-func (s *fakeSource) Poll(_ context.Context, w adapter.Watch) ([]adapter.Change, error) {
+func (s *fakeSource) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
+	if s.stall != nil && !s.stall(ctx) {
+		return nil, nil
+	}
 	s.polls++
+	s.closed = slices.SortedFunc(maps.Keys(w.Closed), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) })
 	for k, snap := range w.Last {
 		if _, ok := snap.(*item); !ok {
 			return nil, fmt.Errorf("Last of %s is not the fake's own type", k)

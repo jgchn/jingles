@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -88,8 +89,8 @@ type Deps struct {
 	NewToken func() (string, error)
 }
 
-// Engine is the loop. Its methods are not safe for concurrent use: one goroutine
-// runs Step.
+// Engine is the loop. Its methods, but WatchStalls, are not safe for concurrent
+// use: one goroutine runs Step.
 type Engine struct {
 	d         Deps
 	lastWatch map[watchKey]time.Time
@@ -109,6 +110,10 @@ type Engine struct {
 	// ready are the connections whose adapter answers and that have been
 	// connected (connect): only their sources are polled and their runs start.
 	ready map[string]bool
+	// pollTimeout bounds each watch's Poll: PollTimeout, shorter in tests.
+	pollTimeout time.Duration
+	// inFlight is the Step running, nil between Steps; WatchStalls reads it.
+	inFlight atomic.Pointer[step]
 }
 
 // New returns an engine over d.
@@ -122,7 +127,7 @@ func New(d Deps) *Engine {
 	if d.NewToken == nil {
 		d.NewToken = randomToken
 	}
-	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, migrated: map[string]bool{}, ready: map[string]bool{}, lastUpkeep: map[string]time.Time{}, watchedAt: map[string]time.Time{}}
+	return &Engine{d: d, lastWatch: map[watchKey]time.Time{}, refresh: map[watchKey][]core.SubjectKey{}, launchFails: map[int64]launchFail{}, migrated: map[string]bool{}, ready: map[string]bool{}, lastUpkeep: map[string]time.Time{}, watchedAt: map[string]time.Time{}, pollTimeout: PollTimeout}
 }
 
 // Tick is how often Run steps: runs start and finish within seconds, while each
@@ -179,6 +184,8 @@ func (e *Engine) upkeepEvery(cfg *config.Config, set *agentfile.Set, conn string
 // connection's Upkeep when due. A failure in one part is reported and never
 // stops the others.
 func (e *Engine) Step(ctx context.Context) {
+	e.inFlight.Store(e.newStep())
+	defer e.inFlight.Store(nil)
 	e.discover(ctx)
 	cfg := e.d.Config()
 	name, set := e.d.Agents.Current()

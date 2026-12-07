@@ -17,8 +17,8 @@ import (
 type Listing struct {
 	Open []Ref // every subject listed, most recently updated first
 	// Changed are the subjects to snapshot again: listed for the first time since
-	// the client started, updated or pushed since the last listing, or no longer
-	// open (closed or merged).
+	// the client started (and not Seeded as they are), updated or pushed since the
+	// last listing, or no longer open (closed or merged).
 	Changed []Ref
 	// NotModified: every page was a 304, so the listing cost no rate limit.
 	NotModified bool
@@ -106,6 +106,37 @@ func (c *Client) list(ctx context.Context, kind core.SubjectKind, repo, state, p
 	}
 	c.listed[stateKey] = now
 	return out, nil
+}
+
+// Seed tells a fresh client the snapshots the core stored, so its first
+// listings after a reopen or restart report only what moved since: a subject
+// its listings have not reported yet counts as listed as its snapshot has it.
+func (c *Client) Seed(stored map[core.SubjectKey]core.Snapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, snap := range stored {
+		var ref Ref
+		var e listEntry
+		switch s := snap.(type) {
+		case *PR:
+			ref, e = s.Ref(), listEntry{updated: s.UpdatedAt, head: s.HeadSHA}
+		case *Issue:
+			ref, e = s.Ref(), listEntry{updated: s.UpdatedAt}
+		default:
+			continue
+		}
+		state := "open"
+		if !snap.Open() {
+			state, e.head = "closed", "" // ListClosed reads the issues endpoint, which has no head
+		}
+		stateKey := string(snap.Key().Kind) + " " + state + " " + ref.Repo
+		if c.listed[stateKey] == nil {
+			c.listed[stateKey] = map[int]listEntry{}
+		}
+		if _, ok := c.listed[stateKey][ref.Number]; !ok {
+			c.listed[stateKey][ref.Number] = e
+		}
+	}
 }
 
 // Recheck makes the next listing report key as changed again, whether it is still
