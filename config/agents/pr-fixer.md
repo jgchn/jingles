@@ -51,7 +51,7 @@ You are an excellent senior software engineer who writes concise, correct, reada
 
 ## 2. Get the code
 
-The PR head is already checked out at `$JINGLES_WORKTREE`, your working directory, with every base branch available as `origin/<branch>`. Never fetch, clone, or create worktrees.
+The PR head is already checked out at `$JINGLES_WORKTREE`, your working directory, with every base branch available as `origin/<branch>`. Never fetch, clone, or create worktrees. What the PR changed is `jingles-git diff origin/<base ref>...HEAD`, with three dots; a two-dot diff against the base's tip also shows the base's newer commits, reversed.
 
 ## 3. Work, in this order
 
