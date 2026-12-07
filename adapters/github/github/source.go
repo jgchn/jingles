@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"slices"
 	"strings"
@@ -100,7 +101,8 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 				errs = append(errs, alert("Snapshotting "+key.String(), err))
 				continue
 			}
-			out = append(out, adapter.Change{Key: key, Old: w.Last[key], New: keepMergeable(snap, w.Last[key]), Agents: reached})
+			snap = s.withRecheckSlot(keepMergeable(snap, w.Last[key]))
+			out = append(out, adapter.Change{Key: key, Old: w.Last[key], New: snap, Agents: reached})
 		}
 	}
 	return out, errors.Join(errs...)
@@ -243,6 +245,10 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 				add(pr.Ref())
 			}
 		}
+		// An issue of mine whose recheck slot moved on.
+		if is, ok := w.Last[k].(*ghclient.Issue); ok && is.Repo == repo && s.recheckSlot(is) != is.RecheckSlot {
+			add(is.Ref())
+		}
 	}
 	return keys, nil
 }
@@ -262,6 +268,32 @@ func keepMergeable(snap, prev core.Snapshot) core.Snapshot {
 	cp := *pr
 	cp.Mergeable = old.Mergeable
 	return &cp
+}
+
+// withRecheckSlot sets an issue's RecheckSlot as of now.
+func (s *Source) withRecheckSlot(snap core.Snapshot) core.Snapshot {
+	is, ok := snap.(*ghclient.Issue)
+	if !ok {
+		return snap
+	}
+	cp := *is
+	cp.RecheckSlot = s.recheckSlot(is)
+	return &cp
+}
+
+// recheckSlot is the issues.recheck_every period an open issue of mine is in
+// now, or 0 for anyone else's or with no recheck_every. Each issue's periods
+// start at their own offset, so my issues are not all rechecked at once.
+func (s *Source) recheckSlot(is *ghclient.Issue) int64 {
+	v, _ := policy.Lookup(s.values, "issues.recheck_every")
+	every, _ := v.(time.Duration)
+	if every <= 0 || is.State != "open" || !strings.EqualFold(is.AuthorLogin, s.set.Owner) {
+		return 0
+	}
+	h := fnv.New64a()
+	h.Write([]byte(is.Key().String()))
+	offset := int64(h.Sum64() % uint64(every))
+	return (s.clock.Now().UnixNano()+offset)/int64(every) + 1
 }
 
 // alert is a failed read as the core alerts it: github_auth when a token lacks a

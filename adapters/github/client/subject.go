@@ -237,6 +237,9 @@ type Issue struct {
 	UpdatedAt       time.Time
 	ClosedAt        time.Time // zero while open
 	ClosedBy        string    // who closed it last; "" while open
+	// RecheckSlot counts the issues.recheck_every periods of an open issue of
+	// mine, so a new one is a change triggers see; 0 on anyone else's.
+	RecheckSlot int64
 }
 
 // ReactionContents are GitHub's reaction contents, as REST names them.
@@ -299,6 +302,7 @@ func (i *Issue) CEL() map[string]any {
 		"updated_at":   i.UpdatedAt.UTC(),
 		"closed_at":    i.ClosedAt.UTC(),
 		"closed_by":    i.ClosedBy,
+		"recheck_slot": i.RecheckSlot,
 	}
 }
 

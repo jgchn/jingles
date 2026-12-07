@@ -100,6 +100,7 @@ agent_settings:
   issues:
     backfill: true                 # ISSUES_BACKFILL sets it: triage the issues already open at first sight
     ask_timeout: 3d                # an unanswered "can I assign you?" brings the reviewer back
+    recheck_every: 1d              # an open issue of mine gets another look this often
     hand_off: true                 # pr-handoff: a READY self-review undrafts the implementer's PR
     reviewers: 2                   # and requests at most this many people (0 to 10)
     repos: {}                      # per repo: { owner/name: { skip_labels: [...] } }

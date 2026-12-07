@@ -358,7 +358,7 @@ Jingles watches every open issue in the watched repos and handles it the way I w
 
 | Agent | Started by |
 |---|---|
-| `issue-reviewer` | A new issue (opened after the agent first watched the repo, or every open one with `issues.backfill`); a person's new comment; an edited title or body; a person reopening it; the issue becoming unowned (unassigned with nobody left); Jingles' ask (below) getting a reaction, or no answer within `issues.ask_timeout` (3 days); on an issue Jingles closed in the last 14 days, a person's comment (perhaps asking to reopen it). |
+| `issue-reviewer` | A new issue (opened after the agent first watched the repo, or every open one with `issues.backfill`); a person's new comment; an edited title or body; a person reopening it; the issue becoming unowned (unassigned with nobody left); Jingles' ask (below) getting a reaction, or no answer within `issues.ask_timeout` (3 days); an issue I opened, once reviewed, again every `issues.recheck_every` (1 day, at a time of day set per issue), for changes in the repo; on an issue Jingles closed in the last 14 days, a person's comment (perhaps asking to reopen it). |
 | `issue-implementer` | I'm assigned, by anyone; or someone answers the question an implementer run asked. |
 
 Jingles' own comments (an `<!-- issue-reviewer` or `<!-- issue-implementer` marker) and bots' never count. Issues with a label in `issues.repos.<repo>.skip_labels` fall outside the issue reviewer's grant. With `issues.backfill`, the first sight of a repo's open issues runs behind all other work and takes at most half of `limits.agent_jobs`, so a backfill of hundreds of issues can't hold up a review.

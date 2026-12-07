@@ -32,6 +32,7 @@ func closedBy(login string, at time.Time) issueOpt {
 	return func(is *ghclient.Issue) { is.State, is.ClosedBy, is.ClosedAt = "closed", login, at }
 }
 func commentAt(at time.Time) issueOpt { return func(is *ghclient.Issue) { is.HumanActivityAt = at } }
+func by(login string) issueOpt        { return func(is *ghclient.Issue) { is.AuthorLogin = login } }
 
 // asked is the issue reviewer's ask of erin at at, with reactions.
 func asked(id int64, at time.Time, reactions map[string]int) issueOpt {
@@ -367,6 +368,28 @@ func TestShippedAgentScenarios(t *testing.T) {
 				h.gh.quietIssue(issue(104, asked(9, h.Clock.Now(), map[string]int{"-1": 1, "eyes": 2})))
 				h.step()
 				h.wantRuns(104, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/asked/running/-")
+			},
+		},
+		{
+			name: "an issue I opened is rechecked every issues.recheck_every, others are not",
+			run: func(t *testing.T, h *ghHarness) {
+				h.gh.setIssue(issue(106, by(owner)))
+				h.gh.setIssue(issue(107))
+				h.step()
+				h.finish(106, "NOTHING", "")
+				h.finish(107, "NOTHING", "")
+				h.step()
+				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-")
+				// Each jump of a day moves #106's recheck slot once.
+				h.at(24 * time.Hour)
+				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/running/-")
+				h.step()
+				h.step()
+				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/running/-")
+				h.finish(106, "NOTHING", "")
+				h.at(48 * time.Hour)
+				h.wantRuns(106, "issue-reviewer/first_sight/succeeded/-", "issue-reviewer/recheck/succeeded/-", "issue-reviewer/recheck/running/-")
+				h.wantRuns(107, "issue-reviewer/first_sight/succeeded/-")
 			},
 		},
 		{
