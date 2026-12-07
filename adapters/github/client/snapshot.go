@@ -235,6 +235,19 @@ func (c *Client) PRSnapshot(ctx context.Context, key Ref, opts SnapshotOptions) 
 	return pr, nil
 }
 
+// PRMoved reports whether the open PR reads otherwise than prev, its snapshot:
+// another head or updated_at (a push, edit, or close), or a known mergeable that
+// differs, as when its base moved. It is one conditional read of the pull, where
+// a snapshot takes many.
+func (c *Client) PRMoved(ctx context.Context, prev *PR) (bool, error) {
+	var p pull
+	if err := c.Get(ctx, c.snapToken, fmt.Sprintf("/repos/%s/pulls/%d", prev.Repo, prev.Number), &p); err != nil {
+		return false, err
+	}
+	m := mergeable(p.Mergeable)
+	return p.Head.SHA != prev.HeadSHA || !p.UpdatedAt.Equal(prev.UpdatedAt) || (m != "UNKNOWN" && m != prev.Mergeable), nil
+}
+
 // mergeable maps REST's mergeable to GraphQL's words; null means GitHub is still
 // computing it.
 func mergeable(m *bool) string {

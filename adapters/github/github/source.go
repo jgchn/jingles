@@ -29,6 +29,9 @@ type Client interface {
 	// Seed tells the listings what the core stored, so a fresh client does not
 	// report every subject as changed.
 	Seed(stored map[core.SubjectKey]core.Snapshot)
+	// PRMoved reports whether the open PR reads otherwise than prev, cheaper
+	// than a snapshot.
+	PRMoved(ctx context.Context, prev *ghclient.PR) (bool, error)
 }
 
 // Source is a GitHub connection's adapter.Source and adapter.Viewer.
@@ -86,7 +89,7 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 	var out []adapter.Change
 repos:
 	for _, repo := range s.repos(w, agents) {
-		refs, err := s.toSnapshot(ctx, w, repo)
+		refs, polled, err := s.toSnapshot(ctx, w, repo)
 		if outOfTime(ctx, err) {
 			s.recheckRefresh(w, out)
 			break
@@ -104,16 +107,32 @@ repos:
 		if w.Listed != nil {
 			w.Listed(repo, reached)
 		}
+		// The listing counted its changes as seen; on a failure, look again next
+		// cycle. A polled ref is polled again anyway.
+		recheck := func(refs ...ghclient.Ref) {
+			for _, r := range refs {
+				if _, ok := polled[r]; !ok {
+					s.client.Recheck(w.Kind, r)
+				}
+			}
+		}
 		for i, ref := range refs {
 			key := ghclient.Key(s.origin, w.Kind, ref.Repo, ref.Number)
-			snap, err := s.client.Snapshot(ctx, w.Kind, ref, ghclient.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
+			var snap core.Snapshot
+			moved := true
+			if prev := polled[ref]; prev != nil {
+				moved, err = s.client.PRMoved(ctx, prev)
+				if err == nil && !moved {
+					continue
+				}
+			}
+			if moved {
+				snap, err = s.client.Snapshot(ctx, w.Kind, ref, ghclient.SnapshotOptions{IncludeTeams: s.set.Review.IncludeTeamRequests})
+			}
 			if err != nil {
-				// The listing counted the change as seen; look again next cycle.
-				s.client.Recheck(w.Kind, ref)
+				recheck(ref)
 				if outOfTime(ctx, err) {
-					for _, r := range refs[i+1:] {
-						s.client.Recheck(w.Kind, r)
-					}
+					recheck(refs[i+1:]...)
 					s.recheckRefresh(w, out)
 					break repos
 				}
@@ -218,8 +237,10 @@ func (s *Source) repos(w adapter.Watch, agents []string) []string {
 // toSnapshot is what to snapshot in repo this cycle: what the listing says changed,
 // plus open subjects whose state moves without updated_at: those w.Refresh names,
 // those whose CI is still in flight, and mine, whose base can move into a
-// conflict (as today's poller fetches my PRs every cycle).
-func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]ghclient.Ref, error) {
+// conflict (as today's poller fetches my PRs every cycle). It also returns those
+// it polls only for what is stored; those of mine that need only their pull read
+// first map to their stored PR.
+func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) ([]ghclient.Ref, map[ghclient.Ref]*ghclient.PR, error) {
 	var listing *ghclient.Listing
 	var err error
 	if w.Kind == ghcore.KindPR {
@@ -228,22 +249,22 @@ func (s *Source) toSnapshot(ctx context.Context, w adapter.Watch, repo string) (
 		listing, err = s.client.ListIssues(ctx, repo)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	keys, err := s.alsoSnapshot(ctx, w, repo, listing)
+	keys, polled, err := s.alsoSnapshot(ctx, w, repo, listing)
 	if err != nil {
 		// The listings counted their changes as seen; look again next cycle.
 		for _, k := range keys {
 			s.client.Recheck(w.Kind, k)
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return keys, nil
+	return keys, polled, nil
 }
 
 // alsoSnapshot adds to what the listing says changed the subjects toSnapshot
 // looks at without a change. On an error it returns what it gathered so far.
-func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string, listing *ghclient.Listing) ([]ghclient.Ref, error) {
+func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string, listing *ghclient.Listing) ([]ghclient.Ref, map[ghclient.Ref]*ghclient.PR, error) {
 	keys := slices.Clone(listing.Changed)
 	add := func(k ghclient.Ref) {
 		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
@@ -255,7 +276,7 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 	if w.ClosedWithin > 0 {
 		closed, err := s.client.ListClosed(ctx, w.Kind, repo, s.clock.Now().Add(-w.ClosedWithin))
 		if err != nil {
-			return keys, err
+			return keys, nil, err
 		}
 		for _, k := range closed.Changed {
 			if !slices.Contains(keys, k) {
@@ -274,19 +295,36 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 		}
 	}
 	// Sorted as the store lists them, so the order does not depend on the map.
+	polled := map[ghclient.Ref]*ghclient.PR{}
+	poll := func(k ghclient.Ref, prev *ghclient.PR) {
+		if slices.Contains(listing.Open, k) && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+			polled[k] = prev
+		}
+	}
 	for _, k := range slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) }) {
 		if pr, ok := w.Last[k].(*ghclient.PR); ok && pr.Repo == repo {
 			moving := pr.CI.State == ghclient.CIPending || pr.CI.State == ghclient.CIAwaitingApproval || pr.Mergeable == "UNKNOWN"
-			if moving || strings.EqualFold(pr.AuthorLogin, s.set.Owner) {
-				add(pr.Ref())
+			switch {
+			case moving:
+				poll(pr.Ref(), nil)
+			case strings.EqualFold(pr.AuthorLogin, s.set.Owner):
+				// Mine, for a base that moves it into a conflict: snapshotted
+				// only when its pull moved, unless its CI failed, as a rerun
+				// turns it pending on the same head.
+				if pr.CI.State == ghclient.CIFailure {
+					poll(pr.Ref(), nil)
+				} else {
+					poll(pr.Ref(), pr)
+				}
 			}
 		}
 		// An issue of mine whose recheck slot moved on.
 		if is, ok := w.Last[k].(*ghclient.Issue); ok && is.Repo == repo && s.recheckSlot(is) != is.RecheckSlot {
-			add(is.Ref())
+			poll(is.Ref(), nil)
 		}
 	}
-	return keys, nil
+	return keys, polled, nil
 }
 
 // keepMergeable keeps a PR's last known mergeable while GitHub recomputes it

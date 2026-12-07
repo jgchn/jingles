@@ -472,3 +472,6 @@ func (b *countingBuiltin) Tick(context.Context) error      { b.ticks++; return n
 func (b *countingBuiltin) Reconcile(context.Context) error { return nil }
 
 func (f *fakeGitHub) Seed(map[core.SubjectKey]core.Snapshot) {}
+
+// PRMoved says every PR moved, so mine is snapshotted every cycle as before.
+func (f *fakeGitHub) PRMoved(context.Context, *ghclient.PR) (bool, error) { return true, nil }

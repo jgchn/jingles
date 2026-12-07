@@ -134,8 +134,12 @@ func TestListClosed(t *testing.T) {
 	issue := listed(5, 2, "")
 	pull := listed(6, 3, "")
 	pull["pull_request"] = map[string]any{"url": "x"}
+	issue["closed_at"] = at(1)
+	// Closed long before the window, but an edit since touched it.
+	old := listed(4, 1, "")
+	old["closed_at"] = at(-60 * 24)
 	f := newFake(t, map[string]any{
-		"/repos/" + repo + "/issues": etagged(func() string { return `"c1"` }, func() any { return []any{pull, issue} }),
+		"/repos/" + repo + "/issues": etagged(func() string { return `"c1"` }, func() any { return []any{pull, issue, old} }),
 	})
 	c := newClient(t, f)
 	since := t0.Add(-14*24*time.Hour + 5*time.Hour)
