@@ -96,7 +96,7 @@ type secret struct {
 func secrets(v *values) []secret {
 	out := []secret{{"jingles-litellm", []string{"LITELLM_KEY"}}}
 	for _, a := range v.adapters {
-		out = append(out, declSecrets(a.deploy.Secrets, v.env)...)
+		out = append(out, declSecrets(a.decl(v.env).Secrets, v.env)...)
 	}
 	// The alerts connection's Secrets.
 	if a := v.sink(); a != nil {

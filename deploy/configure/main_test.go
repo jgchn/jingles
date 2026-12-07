@@ -113,6 +113,13 @@ func TestDeployRefuses(t *testing.T) {
 		"bad default":  "keys:\n  K: { default: x, one_of: [y] }\n",
 		"bad match":    "keys:\n  K: { match: '(' }\n",
 		"alerts needs": "alerts:\n  needs: [NOPE]\n",
+		"no list":      "instances:\n  list: NOPE\n  prefix: P_\n",
+		"not a list":   "keys:\n  L: {}\ninstances:\n  list: L\n  prefix: P_\n",
+		"bad prefix":   "keys:\n  L: { list: true }\ninstances:\n  list: L\n  prefix: p\n",
+		"name key":     "keys:\n  L: { list: true }\ninstances:\n  list: L\n  prefix: P_\n  keys:\n    NAME: {}\n",
+		"inst config":  "keys:\n  L: { list: true }\ninstances:\n  list: L\n  prefix: P_\n  config:\n    c.${NAME}: ${NOPE}\n",
+		"inst path":    "keys:\n  L: { list: true }\ninstances:\n  list: L\n  prefix: P_\n  config:\n    c.${NOPE}: x\n",
+		"inst secret":  "keys:\n  L: { list: true }\ninstances:\n  list: L\n  prefix: P_\n  secrets:\n    s-${NAME}: [NOPE]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := filepath.Join(t.TempDir(), deployFile)
@@ -140,8 +147,8 @@ func TestExpand(t *testing.T) {
 			t.Errorf("expand(%q) = %q, want %q", in, got, want)
 		}
 	}
-	got := expand(map[string]any{"scope": []any{"${S%#*}"}}, keys, env)
-	if fmt.Sprint(got) != "map[scope:[o/r]]" {
+	got := expand(map[string]any{"scope": []any{"${S%#*}"}, "list": "${L}"}, keys, env)
+	if fmt.Sprint(got) != "map[list:[a b c] scope:[o/r]]" {
 		t.Errorf("nested: %v", got)
 	}
 }

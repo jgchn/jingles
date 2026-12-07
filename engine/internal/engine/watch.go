@@ -58,10 +58,13 @@ func (e *Engine) watches(cfg *config.Config, set *agentfile.Set) []watchGroup {
 	adapters := map[string]string{}
 	for _, name := range sortedKeys(set.Agents) {
 		a := set.Agents[name]
-		if a.Source != nil && cfg.Agents[name] != nil {
-			k := watchKey{a.Source.Connection, a.Source.Kind}
+		if a.Source == nil || cfg.Agents[name] == nil {
+			continue
+		}
+		for _, conn := range cfg.SourceConnections(name, a.Source.Connection) {
+			k := watchKey{conn, a.Source.Kind}
 			byKey[k] = append(byKey[k], a)
-			adapters[k.conn] = a.Source.Adapter
+			adapters[conn] = a.Source.Adapter
 		}
 	}
 	var out []watchGroup

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -167,6 +168,29 @@ func (a *assembler) dropConnection(name string) {
 	}
 }
 
+// checkLikeAgents fails on a name in a like: connection's agents: that no grants
+// file grants on the connection it is like.
+func (a *assembler) checkLikeAgents() error {
+	conns := lookup(a.root, "connections")
+	var errs []error
+	for j := 0; conns != nil && j+1 < len(conns.Content); j += 2 {
+		cn := conns.Content[j+1]
+		like, agents := lookup(cn, "like"), lookup(cn, "agents")
+		if like == nil || agents == nil || agents.Kind != yaml.SequenceNode {
+			continue
+		}
+		granted := a.grantedOn(like.Value)
+		for _, ag := range agents.Content {
+			if !slices.Contains(granted, ag.Value) {
+				path := "connections." + conns.Content[j].Value + ".agents"
+				errs = append(errs, fmt.Errorf("%s (from %s): no grant for %s on %s in config/agents/grants/",
+					path, a.source(path), ag.Value, like.Value))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // drop removes agents' grants, so they stay disabled.
 func (a *assembler) drop(agents []string) error {
 	grants := lookup(a.root, "agents")
@@ -238,7 +262,7 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) (_ []byte
 		{"images.sandbox", v.get("IMAGE")},
 	}
 	for _, ad := range v.adapters {
-		sets = append(sets, ad.settings(ad.deploy.Config, v.env)...)
+		sets = append(sets, ad.settings(ad.decl(v.env).Config, v.env)...)
 	}
 	if ad := v.sink(); ad != nil {
 		sets = append(sets, ad.settings(ad.deploy.Alerts.Config, v.env)...)
@@ -286,6 +310,11 @@ func buildConfig(settings []byte, grants map[string][]byte, v *values) (_ []byte
 			}
 			a.dropConnection(conn)
 		}
+	}
+	// Checked before drop, so an agent DISABLE_AGENTS names stays off a like:
+	// connection's agents: too, without failing the render there.
+	if err := a.checkLikeAgents(); err != nil {
+		return nil, nil, nil, err
 	}
 	if err := a.drop(drop); err != nil {
 		return nil, nil, nil, err

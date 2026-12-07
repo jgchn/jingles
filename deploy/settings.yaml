@@ -15,9 +15,12 @@
 
 # A connection is one use of an adapter: its Secrets, scope, settings, and (from the
 # grants files) actions and scopes. Its name is its subjects' origin, and is the
-# adapter's name alone or with a -suffix. A second GitHub organization is a second
-# connection, for example github-jgchn with its own write Secret, which you create
-# yourself (deploy/README.md); agents' grants name the connections they use.
+# adapter's name alone or with a -suffix; agents' grants name the connections they use.
+# A connection with like: <other> is another use of other's adapter: it takes other's
+# actions, scopes, and settings where it sets none, and each agent's grant on other
+# (all agents, or only those agents: lists), and those agents watch it too. configure
+# makes one per GITHUB_CONNECTIONS name, github-<name>, like github, for repos of
+# another owner with tokens of their own (jingles.env.example).
 # configure also connects each built-in adapter (jingles, schedule) under its own name.
 connections:
   github:
