@@ -808,6 +808,14 @@ func TestScopeBranchCleanup(t *testing.T) {
 		}
 		return p
 	}
+	// repos sets agent_settings.branch_cleanup.repos, which the shipped settings
+	// set to repos other than this one.
+	repos := func(list string) func(string) string {
+		return func(s string) string {
+			return strings.Replace(s, "agent_settings: { ", "agent_settings: { branch_cleanup: { repos: "+list+" }, ", 1)
+		}
+	}
+	inList := repos("[Inference-Sim/inference-sim]")
 	other := func(headRef, base string) map[string]any {
 		return map[string]any{"number": 50, "base": map[string]any{"ref": base},
 			"head": map[string]any{"ref": headRef, "repo": map[string]any{"full_name": repo}}}
@@ -831,7 +839,7 @@ func TestScopeBranchCleanup(t *testing.T) {
 		{name: "the head of an open PR", open: []any{other(branch, "main")}, refused: "scope closed-head"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarness(t, inList)
 			p := h.pr(owner)
 			p.State, p.HeadRef, p.HeadRepo = "merged", branch, repo
 			path := or(tc.path, ref)
@@ -850,18 +858,33 @@ func TestScopeBranchCleanup(t *testing.T) {
 			}
 		})
 	}
-	// An open PR and a fork's are outside the grant.
-	for name, edit := range map[string]func(*ghclient.PR){
-		"open":     func(p *ghclient.PR) { p.State = "open" },
-		"a fork's": func(p *ghclient.PR) { p.HeadRepo = "alice/inference-sim" },
+	// An open PR, a fork's, and one in a repo outside branch_cleanup.repos are outside the grant.
+	for name, tc := range map[string]struct {
+		settings func(string) string
+		edit     func(*ghclient.PR)
+	}{
+		"open":            {inList, func(p *ghclient.PR) { p.State = "open" }},
+		"a fork's":        {inList, func(p *ghclient.PR) { p.HeadRepo = "alice/inference-sim" }},
+		"not in the list": {repos("[inference-sim/accuracy-dashboard]"), func(*ghclient.PR) {}},
 	} {
-		h := newHarness(t)
+		h := newHarness(t, tc.settings)
 		p := h.pr(owner)
 		p.State, p.HeadRef, p.HeadRepo = "merged", branch, repo
-		edit(p)
+		tc.edit(p)
 		token, _ := h.run("pr-branch-cleanup")
 		wantRefused(t, name, h.do(token, "DELETE", ref, nil), "outside pr-branch-cleanup's grant")
 	}
+	// An empty list lets it into every watched repo.
+	h := newHarness(t, repos("[]"))
+	p := h.pr(owner)
+	p.State, p.HeadRef, p.HeadRepo = "merged", branch, repo
+	h.gh.on("GET "+prPath, pull(nil))
+	h.gh.on("GET "+r, map[string]any{"default_branch": "main"})
+	h.gh.on("GET "+r+"/git/ref/heads/"+branch, map[string]any{"object": map[string]any{"sha": head}})
+	h.gh.on("GET "+r+"/pulls", orList(nil))
+	h.gh.rest["DELETE "+ref] = jsonResp(204, nil)
+	token, _ := h.run("pr-branch-cleanup")
+	wantOK(t, "an empty list", h.do(token, "DELETE", ref, nil))
 }
 
 // In manual mode only a review goes up on a PR: every other write is refused

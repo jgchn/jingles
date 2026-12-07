@@ -164,7 +164,7 @@ An adapter is what the engine knows of one outside system (GitHub, Slack) or bui
 | An outside contributor's PR whose CI GitHub holds for approval | `pr-ci-approver` (4.8) |
 | An open issue | `issue-reviewer`; once I'm assigned, `issue-implementer` (4.9) |
 | The implementer's draft PR after a READY self-review | `pr-handoff` (4.9) |
-| A merged or closed PR from a branch in the repo, anyone's | `pr-branch-cleanup` deletes the branch if it is still at the PR's last head, not the default branch, and no open PR uses it |
+| A merged or closed PR from a branch in the repo, anyone's, in a repo of `branch_cleanup.repos` (all when empty) | `pr-branch-cleanup` deletes the branch if it is still at the PR's last head, not the default branch, and no open PR uses it |
 
 Who an agent may act on is its grant's `subjects:` CEL expression: the reviewer's is `subject.author == me || subject.requested_ever`, the fixer's `subject.author == me`. The engine checks it before starting a run, and api-proxy on every call.
 
