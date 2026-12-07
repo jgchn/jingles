@@ -17,7 +17,7 @@ Every value specific to one install, secrets included, goes in one file, `deploy
 | `../engine/deploy/base/` | The engine's manifests; the overlay adds the rest, so leave them alone unless the design changes |
 | `../engine/deploy/base/rbac.yaml` | Role `jingles-controller`: Jobs, pods and their logs, ConfigMaps (agents discovery and retention), Secrets (per-run tokens) |
 | `../engine/deploy/base/controller.yaml` | Deployment `jingles-controller`: `/healthz` on 8080, sandbox API on 8081, api-proxy on 8082, host API on 8083 |
-| `../engine/deploy/base/services.yaml` | `jingles-controller-internal`: 8081, 8082, and 8083, not routed |
+| `../engine/deploy/base/services.yaml` | `jingles-controller-internal`: 8081 and 8082; `jingles-controller-host`: 8083, published before the controller is Ready, since adapters call it during the startup reconcile; neither routed |
 | `../engine/deploy/base/serviceaccounts.yaml` | `jingles-controller`; `jingles-agent` and `jingles-adapter`, with no token and no RoleBinding |
 | `../engine/deploy/base/networkpolicies.yaml` | Sandbox: deny all. Agent: DNS, the controller's 8081 and 8082, LiteLLM; no outside system. Deps: DNS and 443 to `DEPS_EGRESS_CIDRS`. Adapter: 8090 from the controller only; DNS, the controller's 8083, and 443 to `DEPS_EGRESS_CIDRS` and `ADAPTER_EGRESS_CIDRS`. Controller: 8081 and 8082 from agent pods, 8083 from adapter pods |
 | `../engine/deploy/base/pvc.yaml` | `jingles-engine-data`, 100Gi RWX |
