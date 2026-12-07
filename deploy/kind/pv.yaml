@@ -1,0 +1,20 @@
+# The PVC jingles-engine-data on kind: a hostPath volume on the one node, which every
+# pod that mounts it shares, so it serves as ReadWriteMany (kind's local-path class
+# offers only ReadWriteOnce). scripts/kind-e2e.sh makes the directory, writable by the
+# pods' non-root UIDs, before it applies.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: jingles-e2e-data
+spec:
+  storageClassName: jingles-kind
+  capacity:
+    storage: 100Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: jingles-e2e
+    name: jingles-engine-data
+  hostPath:
+    path: /var/local/jingles-e2e
+    type: Directory

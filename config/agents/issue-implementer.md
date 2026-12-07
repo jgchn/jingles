@@ -5,15 +5,16 @@ description: "Implements one GitHub issue assigned to me on the Jingles cluster,
 model: inherit
 tools: Bash, Read, Grep, Glob, Edit, Write
 checkout: write
-watch:
-  subject: issue
+source:
+  connection: github
+  kind: issue
   every: 1m
 triggers:
   assigned: '!(me in old.assignees) && me in new.assignees'
   # Someone answered the question my last run asked.
   answered: >
     last_end == "NEEDS_INPUT" && me in new.assignees &&
-    new.human_activity_at > old.human_activity_at
+    new.activity_at > old.activity_at
 result_line: STATUS
 ends:
   DONE: {}

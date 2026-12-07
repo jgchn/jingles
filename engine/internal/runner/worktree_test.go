@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // snapshot records every path and mtime under root.
@@ -83,13 +81,13 @@ func TestPrepareClonesFromAReadOnlyMirror(t *testing.T) {
 	}
 }
 
-func TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith(t *testing.T) {
+func TestPrepareTakesARequestedHeadTheSourceHasNotCaughtUpWith(t *testing.T) {
 	m := newTestMirror(t)
 	tree := gitT(t, "", "--git-dir", m.mirror, "rev-parse", m.head+"^{tree}")
 	pushed := gitT(t, "", "--git-dir", m.mirror, "commit-tree", "-p", m.head, "-m", "fix", tree)
 	other := gitT(t, "", "--git-dir", m.mirror, "commit-tree", "-m", "unrelated", tree)
 	prepare := func(requested string) string {
-		w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Kind: core.KindPR, Number: 7, Requested: requested}
+		w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Ref: "refs/changes/7", Requested: requested}
 		sha, err := w.Prepare("", "")
 		if err != nil {
 			t.Fatal(err)
@@ -99,8 +97,8 @@ func TestPrepareTakesARequestedHeadGitHubHasNotCaughtUpWith(t *testing.T) {
 	if got := prepare(pushed); got != pushed {
 		t.Errorf("right after a push: got %s, want the pushed %s", got, pushed)
 	}
-	// A head that moved on past the request, or one not descended from refs/pull, loses.
-	gitT(t, "", "--git-dir", m.mirror, "update-ref", "refs/pull/7/head", pushed)
+	// A head that moved on past the request, or one not descended from the ref, loses.
+	gitT(t, "", "--git-dir", m.mirror, "update-ref", "refs/changes/7", pushed)
 	for _, req := range []string{m.head, other, "ffffffffffffffffffffffffffffffffffffffff"} {
 		if got := prepare(req); got != pushed {
 			t.Errorf("requested %s: got %s, want %s", req, got, pushed)
@@ -115,7 +113,7 @@ func TestWorktreeSymlinksArePlainFiles(t *testing.T) {
 	}
 	gitT(t, m.src, "add", ".")
 	gitT(t, m.src, "commit", "-qm", "link")
-	gitT(t, m.src, "update-ref", "refs/pull/7/head", "HEAD")
+	gitT(t, m.src, "update-ref", "refs/changes/7", "HEAD")
 	gitT(t, "", "--git-dir", m.mirror, "fetch", "-q", m.src, "+refs/*:refs/*")
 	wt, _ := m.worktree(t, false)
 	fi, err := os.Lstat(filepath.Join(wt, "link"))
@@ -134,7 +132,7 @@ func TestIssueRunsCheckOutTheDefaultBranchTip(t *testing.T) {
 	gitT(t, m.src, "commit", "-qm", "main moves on")
 	gitT(t, "", "--git-dir", m.mirror, "fetch", "-q", m.src, "+refs/heads/*:refs/heads/*")
 	tip := gitT(t, m.src, "rev-parse", "HEAD")
-	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 2819), Kind: core.KindIssue, Number: 2819}
+	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 2819), Ref: "HEAD"}
 	sha, err := w.Prepare("", "")
 	if err != nil || sha != tip || gitT(t, w.Dir, "rev-parse", "HEAD") != tip {
 		t.Fatalf("issue checkout = %s, %v; want the default branch tip %s", sha, err, tip)
@@ -144,10 +142,7 @@ func TestIssueRunsCheckOutTheDefaultBranchTip(t *testing.T) {
 func TestWriteCheckoutGetsTheCommitIdentity(t *testing.T) {
 	m := newTestMirror(t)
 	wt, _ := m.worktree(t, true)
-	if got := gitT(t, wt, "config", "--local", "user.name") + " " + gitT(t, wt, "config", "--local", "user.email"); got != "jgchn jgchn@users.noreply.github.com" {
+	if got := gitT(t, wt, "config", "--local", "user.name") + " " + gitT(t, wt, "config", "--local", "user.email"); got != "jgchn jgchn@example.com" {
 		t.Errorf("identity = %q", got)
-	}
-	if problems, err := UnsafeGitConfig(wt, m.mirror); err != nil || len(problems) > 0 {
-		t.Errorf("a prepared worktree's config is unsafe: %v %v", problems, err)
 	}
 }

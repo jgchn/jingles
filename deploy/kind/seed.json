@@ -1,0 +1,16 @@
+{
+  "prs": [
+    {
+      "author": "contrib",
+      "title": "Fix the router",
+      "branch": "fix-router",
+      "reviews": [
+        {
+          "state": "APPROVED",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "body": "Looks good.\n\n<!-- pr-reviewer run=9 call=1 sha=0123456789abcdef0123456789abcdef01234567 -->"
+        }
+      ]
+    }
+  ]
+}

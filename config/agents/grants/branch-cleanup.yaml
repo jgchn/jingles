@@ -1,0 +1,53 @@
+# The grant, actions, and scope of pr-branch-cleanup (config/agents/branch_cleanup.py),
+# which deletes merged or closed PRs' head branches in the watched repos, anyone's PRs. pr.read, repo.read, and
+# repo.lists.read are defined in core.yaml.
+#
+# The write token already allows this (Contents: read and write deletes branches); what
+# is new is the engine's permission, this grant, since no other agent deletes a ref.
+
+agents:
+  pr-branch-cleanup:
+    github:
+      # Anyone's merged or closed PR from a branch in the repo itself (forks are out of reach).
+      subjects: subject.head_repo == subject.repo && subject.state != "open"
+      read:
+        - pr.read
+        - repo.read                       # the default branch
+        - repo.lists.read                 # the open PRs, to keep a branch one still uses
+        - branch.read
+      act:
+        - repo.branch.delete: { scope: closed-head, target: repo, max: 1 }
+
+connections:
+  github:
+    actions:
+      # One branch by its exact name ({path} takes a name with slashes, jingles/issue-4).
+      branch.read:
+        rest: [{ method: GET, path: "/repos/{repo}/git/ref/heads/{path}" }]
+      repo.branch.delete:
+        rest: [{ method: DELETE, path: "/repos/{repo}/git/refs/heads/{path}" }]
+
+    scopes:
+      # branch_cleanup.run: only the head branch of the PR, once it is merged or closed,
+      # in the PR's repo, not the default branch, still at the PR's last head (nothing
+      # pushed after the close is lost), and used by no open PR as head or base.
+      closed-head:
+        fetch:
+          pr:
+            rest: "GET /repos/{subject.repo}/pulls/{subject.number}"
+          repo:
+            rest: "GET /repos/{subject.repo}"
+          tip:
+            rest: "GET /repos/{subject.repo}/git/ref/heads/{request.params.path}"
+          open:
+            rest: "GET /repos/{subject.repo}/pulls?state=open&per_page=100"
+            paginate: true
+        let:
+          branch: request.params.path
+        allow: >
+          pr.state == "closed" &&
+          pr.head.repo != null && pr.head.repo.full_name == subject.repo &&
+          pr.head.ref == branch && branch != repo.default_branch &&
+          tip.object.sha == pr.head.sha &&
+          !open.exists(p, p.base.ref == branch ||
+            (p.head.ref == branch && p.head.repo != null && p.head.repo.full_name == subject.repo))

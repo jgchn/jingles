@@ -14,8 +14,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -34,7 +35,10 @@ func testConfig(t *testing.T, dataDir, image string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 owner: jgchn
-repos: [%s]
+connections:
+  fake:
+    adapter: fake
+    scope: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: %q }
 cluster: { data_dir: %s }
@@ -50,7 +54,7 @@ cluster: { data_dir: %s }
 func setup(t *testing.T) (*config.Config, *core.Run) {
 	t.Helper()
 	dataDir := t.TempDir()
-	run := &core.Run{ID: 5, Agent: "pr-reviewer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 7},
+	run := &core.Run{ID: 5, Agent: "pr-reviewer", Subject: adaptertest.Key(adaptertest.KindItem, repo+"#7"),
 		Status: core.RunRunning, AgentsConfigMap: "agents-1"}
 	wt := k8s.WorktreeDir(dataDir, run.Subject)
 	for _, d := range []string{".git", "pkg"} {
@@ -91,7 +95,7 @@ func lockedDown(t *testing.T, pod *corev1.PodSpec) {
 		}
 	}
 	b, _ := json.Marshal(pod)
-	for _, bad := range []string{"TOKEN", "LITELLM", "jingles-github"} {
+	for _, bad := range []string{"TOKEN", "LITELLM", "SECRET"} {
 		if strings.Contains(string(b), bad) {
 			t.Errorf("pod mentions %s", bad)
 		}
@@ -172,7 +176,7 @@ func TestSandboxCopiesWorktreeAndNodeModulesReadOnly(t *testing.T) {
 	for _, m := range cp.VolumeMounts {
 		mounts[m.MountPath] = m
 	}
-	if src := mounts[worktreeSrc]; src.Name != "data" || src.SubPath != "worktrees/"+repo+"/7" || !src.ReadOnly {
+	if src := mounts[worktreeSrc]; src.Name != "data" || src.SubPath != rel(t, cfg.Cluster.DataDir, wt) || !src.ReadOnly {
 		t.Errorf("source = %+v", src)
 	}
 	if dst := mounts[wt]; dst.Name != "worktree" || dst.ReadOnly {
@@ -212,7 +216,7 @@ func TestDepsJobSpec(t *testing.T) {
 	if c.WorkingDir != wt || fmt.Sprint(pvc(c)) != "map[cache/runs/5:false]" {
 		t.Errorf("deps mounts = %v at %s", pvc(c), c.WorkingDir)
 	}
-	if fmt.Sprint(pvc(cp)) != fmt.Sprintf("map[worktrees/%s/7:true]", repo) {
+	if fmt.Sprint(pvc(cp)) != fmt.Sprintf("map[%s:true]", rel(t, cfg.Cluster.DataDir, wt)) {
 		t.Errorf("copy mounts = %v", pvc(cp))
 	}
 	if _, ok := envMap(cp)["RUN_CACHE"]; ok {
@@ -286,6 +290,37 @@ func sh(t *testing.T, script, dir string, env ...string) (string, error) {
 	return out.String(), err
 }
 
+// A deps Job past cluster.run_cache_size empties the run's cache (read-only Go
+// module dirs included) and stops downloading, with a note for the agent.
+func TestDepsScriptCapsTheRunCache(t *testing.T) {
+	root := t.TempDir()
+	bin, work, cache, tmp := filepath.Join(root, "bin"), filepath.Join(root, "work"), filepath.Join(root, "cache"), filepath.Join(root, "tmp")
+	calls := filepath.Join(root, "calls")
+	write(t, filepath.Join(bin, "go"), fmt.Sprintf(`#!/bin/sh
+echo "go $* in $PWD" >>%s
+mkdir -p "$RUN_CACHE/go/m@v1" && head -c 65536 /dev/zero >"$RUN_CACHE/go/m@v1/blob" && chmod -R a-w "$RUN_CACHE/go/m@v1"
+`, calls))
+	os.Chmod(filepath.Join(bin, "go"), 0o755)
+	write(t, filepath.Join(work, "a", "go.mod"), "module a\n")
+	write(t, filepath.Join(work, "b", "go.mod"), "module b\n")
+	os.MkdirAll(cache, 0o755)
+	os.MkdirAll(tmp, 0o755)
+
+	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache, "RUN_CACHE_LIMIT_KB=32")
+	if err == nil {
+		t.Errorf("a capped download succeeded: %s", out)
+	}
+	if left, _ := os.ReadDir(cache); len(left) != 0 {
+		t.Errorf("cache left with %d entries", len(left))
+	}
+	if b, _ := os.ReadFile(calls); strings.Count(string(b), "go mod download") != 1 {
+		t.Errorf("downloads went on past the cap: %s", b)
+	}
+	if !strings.Contains(out, NotePrefix+"dependencies passed the run's cache limit") {
+		t.Errorf("no note: %s", out)
+	}
+}
+
 const registryTGZ = "https://registry.npmjs.org/x/-/x-1.0.0.tgz"
 
 var goodLock = `{"packages": {"node_modules/x": {"resolved": "` + registryTGZ + `"}}}`
@@ -326,7 +361,7 @@ func TestDepsScriptRefusesLockfilesWithNonRegistrySources(t *testing.T) {
 	os.MkdirAll(cache, 0o755)
 	os.MkdirAll(tmp, 0o755)
 
-	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache)
+	out, err := sh(t, DepsScript, work, "PATH="+bin+":"+os.Getenv("PATH"), "TMPDIR="+tmp, "RUN_CACHE="+cache, "RUN_CACHE_LIMIT_KB=1048576")
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -410,4 +445,14 @@ func TestCopyScriptLeavesTheDestinationRootAlone(t *testing.T) {
 	if fi, _ := os.Stat(dst); fi.ModTime().Equal(epoch) {
 		t.Error("the destination root took the source's mtime")
 	}
+}
+
+// rel is path under dataDir, as a PVC subPath.
+func rel(t *testing.T, dataDir, path string) string {
+	t.Helper()
+	r, err := filepath.Rel(dataDir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

@@ -7,11 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 const testRepo = "inference-sim/inference-sim"
@@ -51,7 +51,7 @@ func writeFile(t *testing.T, path, text string) {
 	}
 }
 
-// testMirror is a data dir with a mirror of a local repo whose refs/pull/7/head
+// testMirror is a data dir with a mirror of a local repo whose refs/changes/7
 // is its main branch's tip.
 type testMirror struct {
 	data, src, mirror, head string
@@ -68,7 +68,7 @@ func newTestMirror(t *testing.T) testMirror {
 	writeFile(t, filepath.Join(m.src, "a.go"), "package a\n")
 	gitT(t, m.src, "add", ".")
 	gitT(t, m.src, "commit", "-qm", "init")
-	gitT(t, m.src, "update-ref", "refs/pull/7/head", "HEAD")
+	gitT(t, m.src, "update-ref", "refs/changes/7", "HEAD")
 	m.mirror = MirrorDir(m.data, testRepo)
 	if err := os.MkdirAll(filepath.Dir(m.mirror), 0o755); err != nil {
 		t.Fatal(err)
@@ -78,13 +78,13 @@ func newTestMirror(t *testing.T) testMirror {
 	return m
 }
 
-// worktree prepares PR 7's worktree from the mirror.
+// worktree prepares subject 7's worktree from the mirror.
 func (m testMirror) worktree(t *testing.T, identity bool) (string, string) {
 	t.Helper()
-	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Kind: core.KindPR, Number: 7}
+	w := Worktree{Mirror: m.mirror, Dir: WorktreeDir(m.data, testRepo, 7), Ref: "refs/changes/7"}
 	name, email := "", ""
 	if identity {
-		name, email = "jgchn", "jgchn@users.noreply.github.com"
+		name, email = "jgchn", "jgchn@example.com"
 	}
 	sha, err := w.Prepare(name, email)
 	if err != nil {
@@ -97,7 +97,10 @@ func testConfig(t *testing.T, dataDir string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-repos: [` + testRepo + `]
+connections:
+  fake:
+    adapter: fake
+    scope: [` + testRepo + `]
 llm: { base_url: "https://litellm.test" }
 models: { default: opus-internal }
 images: { agent: img, sandbox: img }
@@ -107,4 +110,19 @@ cluster: { data_dir: "` + dataDir + `" }
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// MirrorDir is where these tests keep a repo's mirror.
+func MirrorDir(dataDir, repo string) string {
+	return filepath.Join(dataDir, "mirrors", repo+".git")
+}
+
+// WorktreeDir is a test worktree for subject number.
+func WorktreeDir(dataDir, repo string, number int) string {
+	return filepath.Join(dataDir, "worktrees", repo, strconv.Itoa(number))
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

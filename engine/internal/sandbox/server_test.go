@@ -24,9 +24,9 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/store"
 )
 
@@ -58,15 +58,15 @@ name: pr-reviewer
 description: "Reviews a PR."
 tools: [` + tools + `]
 checkout: read
-watch: { subject: pr }
+source: { connection: fake, kind: item }
 triggers:
-  new_code: old.head != new.head
+  new_code: old.version != new.version
 result_line: VERDICT
 ends:
   READY: {}
 ---
 body
-`})
+`}, nil)
 	if err != nil || set.Agents["pr-reviewer"] == nil {
 		t.Fatalf("set: %v, %v", err, set.Problems)
 	}

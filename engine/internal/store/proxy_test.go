@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 func TestMarkRunPushed(t *testing.T) {
 	s, _ := open(t)
-	r := &core.Run{Agent: "pr-fixer", Kind: core.KindPR, Subject: pr, Trigger: "new_code",
+	r := &core.Run{Agent: "pr-fixer", Subject: pr, Trigger: "new_code",
 		Status: core.RunRunning, Detail: "working", CreatedAt: t0}
 	if err := s.CreateRun(ctx, r); err != nil {
 		t.Fatal(err)

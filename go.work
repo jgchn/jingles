@@ -1,0 +1,17 @@
+go 1.27
+
+use (
+	./adapterkit
+	./adapters/github
+	./adapters/github/enginetest
+	./adapters/jingles
+	./adapters/jingles/enginetest
+	./adapters/schedule
+	./adapters/schedule/enginetest
+	./adapters/slack
+	./adapters/slack/enginetest
+	./engine
+	./integration
+	./deploy/configure
+	./runtime
+)

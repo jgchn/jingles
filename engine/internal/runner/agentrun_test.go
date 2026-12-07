@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
-	"github.com/jgchn/jingles/engine/internal/core"
 )
 
 // fakeClaude records its env, argv, cwd, and token file in $FAKE_LOG, then prints
@@ -70,15 +71,16 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 	writeFile(t, token, "run-test")
 	os.Chmod(token, 0o400)
 	runDir := filepath.Join(m.data, "runs", "5")
-	a, err := agentfile.Parse("pr-test.md", text)
+	a, err := agentfile.Parse("pr-test.md", text, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &agentRunFixture{m: m, log: log, agent: a, run: &AgentRun{
 		Config: testConfig(t, m.data),
 		Context: core.RunContext{
-			RunID: 5, Agent: "pr-test", Subject: core.SubjectKey{Repo: testRepo, Number: 7},
-			Kind: core.KindPR, Trigger: "new_code", HeadSHA: m.head, Posting: "manual",
+			RunID: 5, Agent: "pr-test", Subject: adaptertest.Key(adaptertest.KindItem, testRepo+"#7"),
+			Kind: adaptertest.KindItem, Trigger: "new_code", Version: m.head, Vars: map[string]string{"posting": "manual"},
+			URL:   "https://github.com/" + testRepo + "/pull/7",
 			Grant: "read: pr.read\nact: pr.review (max 1)",
 		},
 		ContextFile: filepath.Join(runDir, core.RunContextFile),
@@ -86,13 +88,14 @@ func newAgentRun(t *testing.T, tools, checkout string, env ...string) *agentRunF
 		AgentsDir:   agents,
 		WorktreeDir: WorktreeDir(m.data, testRepo, 7),
 		Mirror:      m.mirror,
+		CheckoutRef: "refs/changes/7",
 		Home:        filepath.Join(root, "home"),
 		TokenFile:   token,
 		ProxyURL:    "http://proxy.test",
 		SandboxURL:  "http://sandbox.test",
 		BaseEnv: append([]string{
 			"PATH=/usr/bin:/bin", "FAKE_LOG=" + log,
-			"GITHUB_TOKEN=gh-test", "GITHUB_READ_TOKEN=gh-read-test", "LITELLM_KEY=llm-test",
+			"ACME_TOKEN=acme-test", "ACME_SECRET=acme-secret-test", "ACME_API_KEY=acme-key-test", "LITELLM_KEY=llm-test",
 			"JINGLES_RUN_TOKEN=run-test", "FAKE_RESULT=Review posted.\\n**VERDICT: READY (clean)**",
 		}, env...),
 		Claude:  claude,
@@ -148,13 +151,13 @@ func TestAgentRunEndToEnd(t *testing.T) {
 
 	// claude's env holds no token, only the token file's path.
 	env := f.env(t)
-	for _, k := range []string{"GITHUB_TOKEN", "GITHUB_READ_TOKEN", "LITELLM_KEY", "JINGLES_RUN_TOKEN"} {
+	for _, k := range []string{"ACME_TOKEN", "ACME_SECRET", "ACME_API_KEY", "LITELLM_KEY", "JINGLES_RUN_TOKEN"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("claude's env has %s", k)
 		}
 	}
 	for k, v := range env {
-		for _, secret := range []string{"gh-test", "gh-read-test", "llm-test", "run-test"} {
+		for _, secret := range []string{"acme-test", "acme-secret-test", "acme-key-test", "llm-test", "run-test"} {
 			if strings.Contains(v, secret) {
 				t.Errorf("claude's env %s holds a secret", k)
 			}
@@ -162,10 +165,10 @@ func TestAgentRunEndToEnd(t *testing.T) {
 	}
 	for k, v := range map[string]string{
 		"ANTHROPIC_BASE_URL": "http://127.0.0.1:4000", "ANTHROPIC_AUTH_TOKEN": "jingles-sidecar",
-		"ANTHROPIC_MODEL": "opus-internal", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "opus-internal", "GH_TOKEN": "",
+		"ANTHROPIC_MODEL": "opus-internal", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "opus-internal",
 		core.EnvWorktree: f.run.WorktreeDir, core.EnvRunDir: f.run.RunDir, core.EnvProxyURL: "http://proxy.test",
-		core.EnvSandboxURL: "http://sandbox.test", EnvMirror: f.m.mirror, EnvStartHead: f.m.head,
-		EnvCheckout: "read", "HOME": f.run.Home,
+		core.EnvSandboxURL: "http://sandbox.test", core.EnvCheckoutSource: f.m.mirror, core.EnvStartHead: f.m.head,
+		core.EnvCheckout: "read", "HOME": f.run.Home,
 	} {
 		if env[k] != v {
 			t.Errorf("env %s = %q, want %q", k, env[k], v)
@@ -208,7 +211,7 @@ func TestAgentRunEndToEnd(t *testing.T) {
 
 	prompt := argAfter(argv, "--append-system-prompt")
 	for _, want := range []string{"`$JINGLES_WORKTREE` is `" + f.run.WorktreeDir + "`", "act: pr.review (max 1)",
-		"jingles-gh-get, jingles-gh, jingles-git, sandbox-run.", "$UNKNOWN stays", f.run.RunDir} {
+		"Helpers: sandbox-run.", "$UNKNOWN stays", f.run.RunDir} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, prompt)
 		}
@@ -223,6 +226,32 @@ func TestAgentRunEndToEnd(t *testing.T) {
 	}
 	if exists(filepath.Join(home, agentfile.ClusterPrompt)) || exists(filepath.Join(home, "agents", "pr-script.md")) {
 		t.Error("installed more than the agent and CLAUDE.md")
+	}
+}
+
+// The launcher's tools are on the agent's PATH first and in its permissions and
+// prompt, and the names an adapter reports as secret never reach it.
+func TestAgentRunToolsAndSecretEnv(t *testing.T) {
+	f := newAgentRun(t, "Bash, Read, Grep, Glob, Write", "read", core.EnvSecretEnv+"=ACME_PASSWORD,OTHER", "ACME_PASSWORD=pw-test")
+	f.run.Tools = []core.RunTool{{Name: "x-tool", Allow: []string{"Bash(x-tool get *)"}}}
+	f.run.ToolsPath = "/opt/jingles/tools/x"
+	if res := f.run.Run(context.Background()); res.Error != "" {
+		t.Fatal(res.Error)
+	}
+	env := f.env(t)
+	if env["PATH"] != "/opt/jingles/tools/x:/usr/bin:/bin" {
+		t.Errorf("PATH = %q", env["PATH"])
+	}
+	if _, ok := env["ACME_PASSWORD"]; ok {
+		t.Error("claude's env has ACME_PASSWORD")
+	}
+	argv := f.argv(t)
+	b, err := os.ReadFile(argAfter(argv, "--settings"))
+	if err != nil || !strings.Contains(string(b), `"Bash(x-tool get *)"`) {
+		t.Errorf("settings = %s, %v", b, err)
+	}
+	if prompt := argAfter(argv, "--append-system-prompt"); !strings.Contains(prompt, "Helpers: x-tool, sandbox-run.") {
+		t.Errorf("prompt:\n%s", prompt)
 	}
 }
 
@@ -287,7 +316,7 @@ func TestAgentRunSetupFailures(t *testing.T) {
 		t.Errorf("unknown agent: %+v", res)
 	}
 	f = newAgentRun(t, "Bash, Read", "read")
-	f.run.Context.HeadSHA = ""
+	f.run.Context.Version = ""
 	os.RemoveAll(f.m.mirror)
 	if res := f.run.Run(context.Background()); !strings.Contains(res.Error, "preparing the worktree") {
 		t.Errorf("no mirror: %+v", res)
@@ -314,14 +343,14 @@ func TestAgentRunWriteCheckout(t *testing.T) {
 		t.Fatal(res.Error)
 	}
 	env := f.env(t)
-	if env[EnvCheckout] != "write" {
-		t.Errorf("checkout = %q", env[EnvCheckout])
+	if env[core.EnvCheckout] != "write" {
+		t.Errorf("checkout = %q", env[core.EnvCheckout])
 	}
 	if got := gitT(t, f.run.WorktreeDir, "config", "--local", "user.name"); got != "jgchn" {
 		t.Errorf("identity = %q", got)
 	}
-	if !strings.Contains(argAfter(f.argv(t), "--append-system-prompt"), "jingles-push") {
-		t.Error("the prompt does not offer jingles-push")
+	if !strings.Contains(argAfter(f.argv(t), "--append-system-prompt"), "jingles-save") {
+		t.Error("the prompt does not offer jingles-save")
 	}
 }
 

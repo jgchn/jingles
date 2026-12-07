@@ -3,7 +3,9 @@ package k8s
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
 var ctx = context.Background()
@@ -33,7 +35,10 @@ func testConfig(t *testing.T, dataDir string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 owner: jgchn
-repos: [%s]
+connections:
+  fake:
+    adapter: fake
+    scope: [%s]
 llm: { base_url: http://llm.example }
 images: { agent: ghcr.io/jgchn/jingles:main, sandbox: ghcr.io/jgchn/jingles-sandbox:main }
 cluster: { data_dir: %s }
@@ -46,8 +51,8 @@ cluster: { data_dir: %s }
 
 func claudeSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 17, Agent: "pr-reviewer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
-			HeadSHA: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
+		Run: core.Run{ID: 17, Agent: "pr-reviewer", Subject: adaptertest.Key(adaptertest.KindItem, repo+"#1234"),
+			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeClaude, Image: "ghcr.io/jgchn/jingles:main", Model: "opus-internal",
 		Checkout: core.CheckoutRead, Sandbox: true, Token: "run-token-secret",
 	}
@@ -55,11 +60,25 @@ func claudeSpec() core.LaunchSpec {
 
 func scriptSpec() core.LaunchSpec {
 	return core.LaunchSpec{
-		Run: core.Run{ID: 18, Agent: "pr-assigner", Kind: core.KindPR, Subject: core.SubjectKey{Repo: repo, Number: 1234},
-			HeadSHA: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
+		Run: core.Run{ID: 18, Agent: "pr-assigner", Subject: adaptertest.Key(adaptertest.KindItem, repo+"#1234"),
+			Version: sha, AgentsConfigMap: "jingles-agents-5f7c9b"},
 		Runtime: core.RuntimeScript, Image: "ghcr.io/jgchn/jingles-sandbox:main", Script: "assigner.py",
 		Checkout: core.CheckoutRead, Token: "run-token-secret",
 	}
+}
+
+// withCheckout adds what an adapter's Workspace adds for a checkout: the
+// checkout source read-only, and for claude the worktree read/write.
+func withCheckout(spec core.LaunchSpec, dataDir string) core.LaunchSpec {
+	m := filepath.Join(dataDir, "mirrors", repo+".git")
+	spec.Env = map[string]string{"JINGLES_MIRROR": m, "JINGLES_CHECKOUT_REF": "refs/changes/1234"}
+	spec.Mounts = []core.Mount{{Source: m, ReadOnly: true}}
+	if spec.Runtime == core.RuntimeClaude {
+		wt := WorktreeDir(dataDir, spec.Run.Subject)
+		spec.Env[core.EnvWorktree] = wt
+		spec.Mounts = append(spec.Mounts, core.Mount{Source: wt})
+	}
+	return spec
 }
 
 func build(t *testing.T, cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, *corev1.PodSpec) {
@@ -108,14 +127,14 @@ func TestJobName(t *testing.T) {
 	if got := JobName(run); got != "jingles-pr-reviewer-inference-sim-1234-ab12cd3-17" {
 		t.Errorf("JobName = %s", got)
 	}
-	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: core.SubjectKey{Repo: "o/x", Number: 1}}
+	issue := core.Run{ID: 2, Agent: "issue-reviewer", Subject: adaptertest.Key(adaptertest.KindNote, "o/x#1")}
 	if got := JobName(issue); got != "jingles-issue-reviewer-x-1-tip-2" {
 		t.Errorf("JobName(issue) = %s", got)
 	}
-	long := core.Run{ID: 123456, Agent: "pr-reviewer", HeadSHA: strings.Repeat("f", 40),
-		Subject: core.SubjectKey{Repo: "org/My_Very.Long" + strings.Repeat("-repo", 20), Number: 98765}}
+	long := core.Run{ID: 123456, Agent: "pr-reviewer", Version: strings.Repeat("f", 40),
+		Subject: adaptertest.Key(adaptertest.KindItem, "org/My_Very.Long"+strings.Repeat("-repo", 20)+"#98765")}
 	name := JobName(long)
-	if len(name) > 63 || !strings.HasSuffix(name, "-98765-fffffff-123456") || strings.Contains(name, "--") ||
+	if len(name) > 63 || !strings.HasSuffix(name, "-fffffff-123456") || strings.Contains(name, "--") ||
 		strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		t.Errorf("JobName(long) = %s", name)
 	}
@@ -124,7 +143,7 @@ func TestJobName(t *testing.T) {
 func TestClaudeJobSpec(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := testConfig(t, dataDir)
-	spec := claudeSpec()
+	spec := withCheckout(claudeSpec(), dataDir)
 	job, pod := build(t, cfg, spec)
 
 	if *job.Spec.ActiveDeadlineSeconds != 3600 || *job.Spec.TTLSecondsAfterFinished != 3600 || *job.Spec.BackoffLimit != 0 {
@@ -165,13 +184,13 @@ func TestClaudeJobSpec(t *testing.T) {
 	want := map[string]string{
 		core.EnvRunContext: filepath.Join(runDir, core.RunContextFile),
 		core.EnvRunDir:     runDir,
-		core.EnvWorktree:   filepath.Join(dataDir, "worktrees", repo, "1234"),
+		core.EnvWorktree:   WorktreeDir(dataDir, spec.Run.Subject),
 		core.EnvProxyURL:   "http://jingles-controller-internal:8082",
 		core.EnvSandboxURL: "http://jingles-controller-internal:8081",
 		core.EnvTokenFile:  "/var/run/jingles/token",
-		EnvAgentsDir:       AgentsDir,
-		EnvMirror:          filepath.Join(dataDir, "mirrors", repo+".git"),
-		EnvModel:           "opus-internal",
+		core.EnvAgentsDir:  AgentsDir,
+		"JINGLES_MIRROR":   filepath.Join(dataDir, "mirrors", repo+".git"),
+		core.EnvModel:      "opus-internal",
 		"HOME":             AgentHome,
 		"GOPROXY":          "off",
 	}
@@ -180,10 +199,10 @@ func TestClaudeJobSpec(t *testing.T) {
 			t.Errorf("env %s = %q, want %q", k, env[k].Value, v)
 		}
 	}
-	noGitHubToken(t, pod)
+	noSecrets(t, pod)
 
 	mounts := pvcMounts(t, dataDir, c)
-	wantMounts := map[string]bool{"worktrees/" + repo + "/1234": false, "runs/17": false, "mirrors/" + repo + ".git": true}
+	wantMounts := map[string]bool{"worktrees/fake/item/" + url.PathEscape(repo+"#1234"): false, "runs/17": false, "mirrors/" + repo + ".git": true}
 	if fmt.Sprint(mounts) != fmt.Sprint(wantMounts) {
 		t.Errorf("PVC mounts = %v, want %v", mounts, wantMounts)
 	}
@@ -216,22 +235,16 @@ func TestClaudeJobSpec(t *testing.T) {
 	}
 }
 
-// noGitHubToken checks that no container gets a GitHub token or any Secret but the
-// run token and, in the sidecar only, the LiteLLM key.
-func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
+// noSecrets checks that no container gets any Secret but the run token and, in
+// the sidecar only, the LiteLLM key.
+func noSecrets(t *testing.T, pod *corev1.PodSpec) {
 	t.Helper()
-	b, _ := json.Marshal(pod)
-	for _, bad := range []string{"GITHUB", "jingles-github", "GH_TOKEN", "SLACK"} {
-		if strings.Contains(string(b), bad) {
-			t.Errorf("pod spec mentions %s", bad)
-		}
-	}
 	for _, c := range append(pod.InitContainers, pod.Containers...) {
 		if len(c.EnvFrom) > 0 {
 			t.Errorf("%s has envFrom", c.Name)
 		}
 		for _, e := range c.Env {
-			if e.ValueFrom != nil && (c.Name != llmProxyName || e.Name != config.EnvLiteLLMKey) {
+			if e.ValueFrom != nil && (c.Name != llmProxyName || e.Name != core.EnvLiteLLMKey) {
 				t.Errorf("%s env %s comes from %+v", c.Name, e.Name, e.ValueFrom)
 			}
 		}
@@ -253,7 +266,7 @@ func noGitHubToken(t *testing.T, pod *corev1.PodSpec) {
 func tokenMounted(t *testing.T, pod *corev1.PodSpec, c corev1.Container) {
 	t.Helper()
 	tok := volumesOf(pod)["token"].Secret
-	if tok == nil || *tok.DefaultMode != 0o400 {
+	if tok == nil || *tok.DefaultMode != 0o444 {
 		t.Fatalf("token volume = %+v", tok)
 	}
 	var found bool
@@ -277,7 +290,7 @@ func TestClaudeWithoutCheckoutOrSandbox(t *testing.T) {
 		t.Errorf("PVC mounts = %v", m)
 	}
 	env := envOf(c)
-	for _, k := range []string{core.EnvWorktree, core.EnvSandboxURL, EnvMirror} {
+	for _, k := range []string{core.EnvWorktree, core.EnvSandboxURL, "JINGLES_MIRROR"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("%s set without a checkout or sandbox", k)
 		}
@@ -304,7 +317,7 @@ func TestLiteLLMKeyIsOnlyInTheSidecar(t *testing.T) {
 			t.Errorf("sidecar resources = %+v", p.Resources)
 		}
 		env := envOf(p)
-		if env[EnvLLMUpstream].Value != "http://llm.example" || env["LITELLM_KEY"].ValueFrom.SecretKeyRef.Name != "jingles-litellm" {
+		if env[core.EnvLLMUpstream].Value != "http://llm.example" || env["LITELLM_KEY"].ValueFrom.SecretKeyRef.Name != "jingles-litellm" {
 			t.Errorf("sidecar env = %v", env)
 		}
 		b, _ := json.Marshal(pod.Containers[0])
@@ -316,7 +329,7 @@ func TestLiteLLMKeyIsOnlyInTheSidecar(t *testing.T) {
 
 func TestScriptJobSpec(t *testing.T) {
 	dataDir := t.TempDir()
-	spec := scriptSpec()
+	spec := withCheckout(scriptSpec(), dataDir)
 	job, pod := build(t, testConfig(t, dataDir), spec)
 	c := pod.Containers[0]
 	if c.Image != spec.Image || len(c.Command) != 1 || c.Command[0] != "jingles-agent-run" {
@@ -345,9 +358,10 @@ func TestScriptJobSpec(t *testing.T) {
 	if cm := volumesOf(pod)["agents"].ConfigMap; cm.Name != "jingles-agents-5f7c9b" || *cm.DefaultMode != 0o444 {
 		t.Errorf("agents volume = %+v", cm)
 	}
-	noGitHubToken(t, pod)
+	noSecrets(t, pod)
 	tokenMounted(t, pod, c)
 
+	spec = scriptSpec()
 	spec.Checkout = core.CheckoutNone
 	_, pod = build(t, testConfig(t, dataDir), spec)
 	if m := pvcMounts(t, dataDir, pod.Containers[0]); fmt.Sprint(m) != "map[runs/18:false]" {
@@ -391,24 +405,9 @@ func newLauncher(t *testing.T, objs ...runtime.Object) (*Launcher, *fake.Clients
 	return &Launcher{Client: client, Namespace: ns, Config: func() *config.Config { return cfg }}, client, dataDir
 }
 
-func makeMirror(t *testing.T, dataDir string) {
-	t.Helper()
-	m := mirror.Dir(dataDir, repo)
-	if err := os.MkdirAll(m, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(m, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLaunchCreatesTheJobAndTokenSecret(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	spec := claudeSpec()
-	if err := l.Launch(ctx, spec); err == nil {
-		t.Error("launched without a mirror")
-	}
-	makeMirror(t, dataDir)
+	spec := withCheckout(claudeSpec(), dataDir)
 	if err := l.Launch(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -480,8 +479,7 @@ func TestPhase(t *testing.T) {
 
 func TestCancelDeletesTheJobAndSecret(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	makeMirror(t, dataDir)
-	if err := l.Launch(ctx, claudeSpec()); err != nil {
+	if err := l.Launch(ctx, withCheckout(claudeSpec(), dataDir)); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 { // the second finds nothing, which is fine
@@ -499,8 +497,7 @@ func TestCancelDeletesTheJobAndSecret(t *testing.T) {
 
 func TestCleanupRemovesTheSecretCacheAndWorktree(t *testing.T) {
 	l, client, dataDir := newLauncher(t)
-	makeMirror(t, dataDir)
-	spec := claudeSpec()
+	spec := withCheckout(claudeSpec(), dataDir)
 	if err := l.Launch(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +537,7 @@ func TestReconcileAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	busy, idle := core.SubjectKey{Repo: repo, Number: 1}, core.SubjectKey{Repo: repo, Number: 2}
+	busy, idle := adaptertest.Key(adaptertest.KindItem, repo+"#1"), adaptertest.Key(adaptertest.KindItem, repo+"#2")
 	for _, key := range []core.SubjectKey{busy, idle} {
 		if err := os.MkdirAll(WorktreeDir(dataDir, key), 0o755); err != nil {
 			t.Fatal(err)
@@ -630,5 +627,56 @@ func TestPVCMountStaysUnderTheDataDir(t *testing.T) {
 		if _, err := PVCMount("/data", p, "", true); err == nil {
 			t.Errorf("PVCMount(%s) accepted", p)
 		}
+	}
+}
+
+// A run's tools are pinned to the connection's current build at launch, mounted
+// read-only from the PVC, and listed in the env; tools not built yet wait.
+func TestLaunchTools(t *testing.T) {
+	l, client, dataDir := newLauncher(t)
+	spec := claudeSpec()
+	spec.Tools = []core.ToolMount{{Conn: "fake", Tools: []core.RunTool{{Name: "x-tool", Allow: []string{"Bash(x-tool *)"}}}}}
+	spec.SecretEnv = []string{"A_PASSWORD", "B_PASSWORD"}
+	if err := l.Launch(ctx, spec); !errors.Is(err, core.ErrNotReady) {
+		t.Fatalf("launch before the tools are built: %v", err)
+	}
+	if jobs, _ := l.runJobs(ctx, spec.Run.ID); len(jobs) != 0 {
+		t.Fatal("launched a Job without its tools")
+	}
+	root := core.ToolsDir(core.AdapterCacheDir(dataDir, "fake"))
+	if err := os.MkdirAll(filepath.Join(root, "ab12"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("ab12", filepath.Join(root, core.ToolsCurrent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Launch(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	job, err := client.BatchV1().Jobs(ns).Get(ctx, JobName(spec.Run), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := job.Spec.Template.Spec.Containers[0]
+	var found bool
+	for _, vm := range c.VolumeMounts {
+		if vm.MountPath == "/opt/jingles/tools/fake" {
+			found = vm.ReadOnly && vm.Name == dataVolume && vm.SubPath == "cache/adapters/fake/tools/ab12"
+		}
+	}
+	if !found {
+		t.Errorf("no read-only tools mount: %+v", c.VolumeMounts)
+	}
+	env := envOf(c)
+	if env[core.EnvTools].Value != `[{"name":"x-tool","allow":["Bash(x-tool *)"]}]` || env[core.EnvToolsPath].Value != "/opt/jingles/tools/fake" ||
+		env[core.EnvSecretEnv].Value != "A_PASSWORD,B_PASSWORD" {
+		t.Errorf("env %v %v %v", env[core.EnvTools], env[core.EnvToolsPath], env[core.EnvSecretEnv])
+	}
+	if _, err := BuildRunJob(testConfig(t, dataDir), spec); err == nil {
+		t.Error("built a Job whose tools are not pinned")
+	}
+	spec.Tools[0].Key = "../x"
+	if _, err := PinTools(dataDir, spec.Tools); err == nil {
+		t.Error("pinned a key outside the tools dir")
 	}
 }

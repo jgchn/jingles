@@ -1,7 +1,8 @@
 // Command jingles-controller is the Go controller: one process that watches
 // config.yaml and the agents ConfigMaps, runs the engine loop, and serves
-// api-proxy (agent pods' only way to GitHub), the sandbox API, and /healthz for
-// the kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
+// api-proxy (agent pods' only way to outside systems), the sandbox API, the host API
+// (adapters' calls back, by their connection's token), and /healthz for the
+// kubelet. Nothing else accepts inbound traffic. SIGTERM shuts it down
 // gracefully; if any loop or server dies, it exits nonzero so Kubernetes
 // restarts it.
 package main
@@ -11,31 +12,31 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/remote"
+	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/alert"
-	"github.com/jgchn/jingles/engine/internal/builtin/push"
-	"github.com/jgchn/jingles/engine/internal/builtin/review"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/engine"
-	"github.com/jgchn/jingles/engine/internal/github"
+	"github.com/jgchn/jingles/engine/internal/host"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 	"github.com/jgchn/jingles/engine/internal/llm"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 	"github.com/jgchn/jingles/engine/internal/proxy"
 	"github.com/jgchn/jingles/engine/internal/sandbox"
 	"github.com/jgchn/jingles/engine/internal/store"
@@ -63,7 +64,7 @@ func main() {
 type options struct {
 	configPath string               // "" means $JINGLES_CONFIG, else the default path
 	kube       kubernetes.Interface // nil means the in-cluster client
-	githubURL  string               // "" means api.github.com
+	tokensDir  string               // "" means config.AdapterTokensDir
 	log        *slog.Logger
 }
 
@@ -71,6 +72,14 @@ type options struct {
 // error).
 func serve(ctx context.Context, o options) error {
 	log := o.log
+	tick := engine.Tick
+	if v := os.Getenv(engine.EnvTick); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%s=%q: want a positive duration, such as 1s", engine.EnvTick, v)
+		}
+		tick = d
+	}
 	path := o.configPath
 	if path == "" {
 		path = os.Getenv(config.EnvConfig)
@@ -82,42 +91,32 @@ func serve(ctx context.Context, o options) error {
 	if err != nil {
 		return err
 	}
-	var current atomic.Pointer[config.Config]
-	current.Store(first)
-	cfg := current.Load
+	// The config runs on is config.yaml checked by its adapters (live, below).
+	var live *config.Live
+	cfg := func() *config.Config { return live.Get() }
 	clock := core.SystemClock{}
 
+	// What the adapters report of themselves; stored snapshots are read with
+	// their schemas.
+	reg := &engadapter.Registry{}
 	st, err := store.Open(ctx, filepath.Join(first.Cluster.DataDir, DBFile))
 	if err != nil {
 		return fmt.Errorf("opening the store: %w", err)
 	}
 	defer st.Close()
+	st.Schemas = reg.Schema
 
-	// Alerts: pings go straight to the sink; engine problems at most hourly per kind.
-	sink := &alert.Sink{Config: cfg, Log: log}
-	if tok := os.Getenv(alert.EnvGitHubToken); tok != "" {
-		ac, err := github.New(github.Options{Owner: first.Owner, Tokens: github.Tokens{Write: tok}, BaseURL: o.githubURL})
-		if err != nil {
-			return err
-		}
-		sink.GitHub = ac
-	}
+	// Alerts: pings go straight to the sink, through alerts.connection's
+	// Notifier; engine problems at most hourly per kind. conns is set below.
+	var conns *engadapter.Connections
+	sink := &alert.Sink{Config: cfg, Log: log, Notifier: func(ctx context.Context, conn string) (adapter.Notifier, error) {
+		return conns.Notifier(ctx, conn)
+	}}
 	alerts := &alert.Limited{Sink: sink, Store: st, Clock: clock}
 	sendAlert := func(kind, text string) {
 		if err := alerts.Send(context.WithoutCancel(ctx), core.Alert{Kind: kind, Text: text}); err != nil {
 			log.Error("sending an alert", "kind", kind, "err", err)
 		}
-	}
-
-	tokens := github.TokensFromEnv()
-	gh, err := github.New(github.Options{
-		Owner: first.Owner, Tokens: tokens, BaseURL: o.githubURL,
-		// Team lookups need Organization members read, which only the write token has.
-		TeamsToken:   core.TokenWrite,
-		OnTeamsError: func(err error) { sendAlert("github", err.Error()) },
-	})
-	if err != nil {
-		return err
 	}
 
 	kube := o.kube
@@ -131,44 +130,102 @@ func serve(ctx context.Context, o options) error {
 		}
 	}
 	ns := first.Namespace
-	sets := k8s.NewAgentSets(kube, ns, first.Cluster.AgentsLabel, func(cm string, err error) {
+	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(core.EnvLiteLLMKey)}
+	// Each connection is opened once, with its Host: what its adapter may ask of
+	// the controller. sets is made below; nothing opens a connection before.
+	// The host API serves the same Hosts to adapter pods; an adapter reaches the
+	// Ledger of a call it handles through calls, where its remote handle keeps it.
+	var sets *k8s.AgentSets
+	calls := &remote.Calls{}
+	hosts := host.New(host.Deps{
+		Store: st, Config: cfg, Judge: llm.Judge{Client: llmClient},
+		Verifier:  &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
+		AgentSets: func(cm string) (*agentfile.Set, error) { return pinnedSet(sets)(cm) },
+		Alerts:    alerts.Send, Ledgers: calls.Ledger, DataDir: first.Cluster.DataDir,
+		Reads: host.RegistryReads(reg, cfg),
+	})
+	tokens := host.Tokens{Dir: o.tokensDir, Connections: func() []string { return cfg().Origins() }}
+	if tokens.Dir == "" {
+		tokens.Dir = config.AdapterTokensDir
+	}
+	// Each connection's adapter is reached at cluster.adapter_url with its token,
+	// the one it calls the host API with.
+	client := func(name, _ string) (*remote.Client, error) {
+		token, err := tokens.Token(name)
+		if err != nil {
+			return nil, err
+		}
+		return &remote.Client{URL: cfg().AdapterURL(name), Token: token, Calls: calls, Log: log}, nil
+	}
+	conns = &engadapter.Connections{
+		Registry: reg, Client: client,
+		Adapters: func() map[string]string { return cfg().Adapters() },
+		Connection: func(name string) (adapter.Connection, error) {
+			c := cfg()
+			if err := c.Off(name); err != nil {
+				return adapter.Connection{}, err
+			}
+			_, conn, ok := c.AdapterConnection(name)
+			if !ok {
+				return conn, fmt.Errorf("no connection %q in config.yaml", name)
+			}
+			return hosts.Connection(conn), nil
+		},
+	}
+	live = config.NewLive(ctx, first, conns, sendAlert)
+
+	// Agent files are checked against what the adapters report: those that
+	// answer now have, before the first set loads, and the engine checks them
+	// again whenever an adapter reports something new.
+	sets = k8s.NewAgentSets(kube, ns, first.Cluster.AgentsLabel, reg, func(cm string, err error) {
 		sendAlert("config", fmt.Sprintf("agents ConfigMap %s: %v", cm, err))
 	})
+	conns.Discover(ctx)
+	live.Refresh(ctx)
 	if err := sets.Start(ctx); err != nil {
 		return err
 	}
+	checkedGen := reg.Generation()
+	recheck := func(ctx context.Context) {
+		live.Refresh(ctx)
+		if g := reg.Generation(); g != checkedGen {
+			checkedGen = g
+			sets.Recheck()
+		}
+	}
 	launcher := &k8s.Launcher{Client: kube, Namespace: ns, Config: cfg}
-	mirrors := &mirror.Mirrors{DataDir: first.Cluster.DataDir}
-	llmClient := &llm.Client{Config: cfg, Key: os.Getenv(config.EnvLiteLLMKey)}
-	reviews := &review.Delivery{Store: st, GitHub: gh, Alert: sendAlert, Clock: clock, Log: log}
-	pusher := &push.Pusher{Store: st, GitHub: gh, Mirrors: mirrors, Token: tokens.Write, BranchPattern: issueBranch}
 	px := proxy.New(proxy.Deps{
-		Store: st, GitHub: gh, Snapshots: &engine.Snapshots{Store: st, GitHub: gh, Config: cfg},
-		Reviews: reviews, Pusher: pusher, Judge: llm.Judge{Client: llmClient},
-		Verifier: &verify.Verifier{Client: kube, Namespace: ns, Config: cfg},
-		Config:   cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+		Store: st, Config: cfg, AgentSets: pinnedSet(sets), Clock: clock, Log: log,
+		API: func(ctx context.Context, conn string) (adapter.API, error) {
+			h, err := conns.Handle(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			api, ok := adapter.As[adapter.API](h)
+			if !ok {
+				return nil, fmt.Errorf("connection %s takes no calls", conn)
+			}
+			return api, nil
+		},
 	})
 	eng := engine.New(engine.Deps{
-		Store: st, GitHub: gh, Launcher: launcher, Agents: sets, Config: cfg,
-		SyncMirror:     func(ctx context.Context, repo string) error { return mirrors.Sync(ctx, repo, tokens.Write) },
+		Store: st, Sources: conns, Registry: reg, Recheck: recheck, Launcher: launcher, Agents: sets, Config: cfg,
 		Gate:           llmClient,
-		Reviews:        reviews,
 		ReconcileProxy: px.Reconcile,
 		Alerts:         alerts, Pings: sink, Clock: clock, Log: log,
 	})
-	// Settle what a crash left before api-proxy takes calls or a run starts.
-	if err := eng.Start(ctx); err != nil {
-		return fmt.Errorf("startup reconcile: %w", err)
-	}
-
 	health := http.NewServeMux()
 	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	c := first.Cluster
+	// The host API is last: it serves before the startup reconcile, since
+	// adapters may call it while they settle their work.
 	servers := []*http.Server{
 		{Addr: port(c.HealthPort), Handler: health},
 		{Addr: port(c.APIProxyPort), Handler: px},
 		{Addr: port(c.SandboxAPIPort), Handler: sandbox.New(kube, ns, cfg, st, sets).Handler()},
+		{Addr: port(c.HostAPIPort), Handler: remote.HostHandler(tokens.Lookup, func(conn string) adapter.Host { return hosts.For(conn) })},
 	}
+	hostAPI := len(servers) - 1
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -184,16 +241,28 @@ func serve(ctx context.Context, o options) error {
 		lns = append(lns, ln)
 	}
 	died := make(chan error, len(servers)+2)
-	for i, s := range servers {
+	serveOn := func(i int) {
 		go func() {
-			if err := s.Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
-				died <- fmt.Errorf("server on %s: %w", s.Addr, err)
+			if err := servers[i].Serve(lns[i]); !errors.Is(err, http.ErrServerClosed) {
+				died <- fmt.Errorf("server on %s: %w", servers[i].Addr, err)
 			}
 		}()
 	}
+	serveOn(hostAPI)
+	// Settle what a crash left before api-proxy takes calls or a run starts.
+	if err := eng.Start(ctx); err != nil {
+		servers[hostAPI].Close()
+		for _, l := range lns[:hostAPI] {
+			l.Close()
+		}
+		return fmt.Errorf("startup reconcile: %w", err)
+	}
+	for i := range hostAPI {
+		serveOn(i)
+	}
 	go func() {
 		watcher.Run(ctx, config.PollInterval, func(c *config.Config) {
-			current.Store(c)
+			live.Set(ctx, c)
 			log.Info("config.yaml reloaded")
 		}, func(err error) { sendAlert("config", err.Error()) })
 		died <- loopEnded(ctx, "config watcher")
@@ -201,14 +270,14 @@ func serve(ctx context.Context, o options) error {
 	engineDone := make(chan struct{})
 	go func() {
 		defer close(engineDone)
-		err := eng.Run(ctx, engine.Tick)
+		err := eng.Run(ctx, tick)
 		if !errors.Is(err, context.Canceled) {
 			died <- fmt.Errorf("engine loop: %w", err)
 			return
 		}
 		died <- loopEnded(ctx, "engine loop")
 	}()
-	log.Info("controller started", "namespace", ns, "repos", first.Repos)
+	log.Info("controller started", "namespace", ns, "connections", slices.Sorted(maps.Keys(first.Connections)))
 
 	var failure error
 	select {
@@ -256,13 +325,4 @@ func pinnedSet(sets *k8s.AgentSets) func(string) (*agentfile.Set, error) {
 		}
 		return s, nil
 	}
-}
-
-// issueBranch is the branch a create-ref push may make: jingles/issue-<n> for an
-// issue, as today's issue implementer; none for anything else.
-func issueBranch(run *core.Run) *regexp.Regexp {
-	if run.Kind != core.KindIssue {
-		return nil
-	}
-	return regexp.MustCompile(`^jingles/issue-` + strconv.Itoa(run.Subject.Number) + `$`)
 }

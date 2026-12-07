@@ -1,0 +1,92 @@
+name: End to end
+
+# scripts/kind-e2e.sh in a kind cluster: the controller, the adapter runtime, and every
+# adapter wired to its mock connection, an agent run through real triggers, proxy calls,
+# and end actions, then an adapter-only change that must leave the controller alone.
+# The images build here from main's layer caches (image.yml's and runtime-image.yml's),
+# and are loaded into kind, never pushed. This workflow only reads those caches, as a PR
+# does in image.yml: they hold what main's image needs, and a PR's layers would take the
+# repo's cache space from main's and evict them. A PR that changes only code rebuilds the
+# engine's binaries layer; one that changes engine/Dockerfile or go.sum rebuilds more.
+# The adapters' Go caches, which the script seeds the adapter pods with, are kept in the
+# Actions cache too, saved only by main.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - engine/**
+      - runtime/**
+      - adapterkit/**
+      - adapters/**
+      - deploy/**
+      - .dockerignore
+      - scripts/kind-e2e.sh
+      - .github/workflows/e2e.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.2"
+          cache-dependency-path: |
+            adapterkit/go.sum
+            adapters/*/go.sum
+            engine/go.sum
+            deploy/configure/go.sum
+      # kind and kubectl only; the script makes its own cluster.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - name: Build the engine image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: engine/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: localhost/jingles:${{ github.sha }}
+          cache-from: type=gha
+      - name: Build the runtime image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: runtime/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: localhost/jingles-adapter-runtime:${{ github.sha }}
+          cache-from: type=gha,scope=runtime
+      - name: Restore the adapters' Go caches
+        id: adaptercache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/adapter-cache
+          key: e2e-adapter-cache-v1-${{ hashFiles('adapterkit/go.sum', 'adapters/*/go.mod', 'adapters/*/go.sum', 'runtime/Dockerfile') }}
+          restore-keys: e2e-adapter-cache-v1-
+      - name: Deploy on kind and run the checks
+        env:
+          SKIP_BUILD: "1"
+          ENGINE_IMAGE: localhost/jingles:${{ github.sha }}
+          RUNTIME_IMAGE: localhost/jingles-adapter-runtime:${{ github.sha }}
+          JINGLES_ADAPTER_CACHE: ${{ runner.temp }}/adapter-cache
+        run: scripts/kind-e2e.sh run
+      - name: Save the adapters' Go caches
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.adaptercache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/adapter-cache
+          key: e2e-adapter-cache-v1-${{ hashFiles('adapterkit/go.sum', 'adapters/*/go.mod', 'adapters/*/go.sum', 'runtime/Dockerfile') }}

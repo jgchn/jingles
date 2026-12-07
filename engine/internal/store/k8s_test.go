@@ -1,11 +1,13 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 func TestPinnedConfigMaps(t *testing.T) {
@@ -21,7 +23,7 @@ func TestPinnedConfigMaps(t *testing.T) {
 		{core.RunFailed, "agents-d"},
 		{core.RunQueued, ""},
 	} {
-		run := &core.Run{Agent: "x", Kind: core.KindPR, Subject: core.SubjectKey{Repo: "o/r", Number: i + 1},
+		run := &core.Run{Agent: "x", Subject: adaptertest.Key(adaptertest.KindItem, fmt.Sprintf("o/r#%d", i+1)),
 			Status: r.status, AgentsConfigMap: r.cm, CreatedAt: t0}
 		if err := s.CreateRun(ctx, run); err != nil {
 			t.Fatal(err)

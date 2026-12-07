@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,8 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
 	"github.com/jgchn/jingles/engine/internal/k8s"
 )
 
@@ -19,7 +21,7 @@ func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 owner: jgchn
-repos: [inference-sim/inference-sim]
+connections: { test: { adapter: test } }
 llm: { base_url: http://litellm }
 images: { agent: agent-img, sandbox: sandbox-img }
 `))
@@ -29,11 +31,17 @@ images: { agent: agent-img, sandbox: sandbox-img }
 	return cfg
 }
 
-var run = &core.Run{ID: 7, Agent: "pr-fixer", Kind: core.KindPR, Subject: core.SubjectKey{Repo: "inference-sim/inference-sim", Number: 3}}
+var run = &core.Run{ID: 7, Agent: "pr-fixer", Subject: core.SubjectKey{Origin: "test", Kind: "thing", ID: "3"}}
+
+// request is a verify call reading the source dir under the data dir.
+func request(cfg *config.Config, image, script string, env map[string]string) adapter.VerifyRequest {
+	return adapter.VerifyRequest{Run: run, Source: filepath.Join(cfg.Cluster.DataDir, "sources", "3"), Image: image, Script: script, Env: env}
+}
 
 func TestBuildJobIsLockedDown(t *testing.T) {
-	job, err := BuildJob(testConfig(t), run, config.Verify{Script: `git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"`},
-		map[string]string{"NEW": "b", "BASE": "a"}, "jingles-verify-7-1")
+	cfg := testConfig(t)
+	job, err := BuildJob(cfg, request(cfg, "", `git -C /mirror merge-base --is-ancestor "$BASE" "$NEW"`,
+		map[string]string{"NEW": "b", "BASE": "a"}), "jingles-verify-7-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +54,7 @@ func TestBuildJobIsLockedDown(t *testing.T) {
 		t.Error("a verify pod gets no service account token and no sidecar")
 	}
 	m := ct.VolumeMounts[0]
-	if m.MountPath != MirrorPath || !m.ReadOnly || m.SubPath != "mirrors/inference-sim/inference-sim.git" {
+	if m.MountPath != SourcePath || !m.ReadOnly || m.SubPath != "sources/3" {
 		t.Errorf("mirror mount %+v", m)
 	}
 	for _, e := range ct.Env {
@@ -57,8 +65,13 @@ func TestBuildJobIsLockedDown(t *testing.T) {
 	if ct.Env[0].Name != "BASE" || ct.Env[1].Name != "NEW" {
 		t.Errorf("env %v", ct.Env)
 	}
-	if _, err := BuildJob(testConfig(t), run, config.Verify{Image: "missing", Script: "true"}, nil, "x"); err == nil {
+	if _, err := BuildJob(cfg, request(cfg, "missing", "true", nil), "x"); err == nil {
 		t.Error("an unknown image key was accepted")
+	}
+	outside := request(cfg, "", "true", nil)
+	outside.Source = "/etc"
+	if _, err := BuildJob(cfg, outside, "x"); err == nil {
+		t.Error("a source outside the data dir was mounted")
 	}
 }
 
@@ -94,7 +107,7 @@ func TestVerifyAnswersByExitCode(t *testing.T) {
 			client := fake.NewClientset()
 			v := &Verifier{Client: client, Namespace: "ns", Config: func() *config.Config { return cfg }, Poll: 5 * time.Millisecond}
 			finish(t, client, tc.cond, tc.reason)
-			ok, err := v.Verify(context.Background(), run, config.Verify{Script: "true"}, nil)
+			ok, err := v.Verify(context.Background(), request(cfg, "", "true", nil))
 			if ok != tc.want || (err != nil) != tc.wantErr {
 				t.Errorf("Verify = %v, %v", ok, err)
 			}

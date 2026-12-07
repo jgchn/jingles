@@ -1,0 +1,11 @@
+agents:
+  pr-assigner:
+    github:
+      read: [pr.read]
+      act:
+        - pr.review.request: { max: 1 }
+connections:
+  github:
+    actions:
+      pr.review.request:
+        rest: [{ method: POST, path: "/repos/{repo}/pulls/{number}/requested_reviewers" }]

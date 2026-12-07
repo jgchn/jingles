@@ -8,13 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/adaptertest"
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 var (
-	ctx = context.Background()
-	t0  = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	pr  = core.SubjectKey{Repo: "inference-sim/inference-sim", Number: 42}
+	ctx    = context.Background()
+	t0     = time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	prRepo = "inference-sim/inference-sim"
+	pr     = adaptertest.Key(adaptertest.KindItem, prRepo+"#42")
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -24,6 +26,7 @@ func open(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Schemas = testSchemas
 	t.Cleanup(func() { s.Close() })
 	return s, path
 }
@@ -40,6 +43,14 @@ func TestMigrations(t *testing.T) {
 	if err := s.SetKV(ctx, "k", "v", t0); err != nil {
 		t.Fatal(err)
 	}
+	// A database from before incremental auto_vacuum: the next open switches it,
+	// which takes a VACUUM.
+	if _, err := s.db.ExecContext(ctx, "PRAGMA auto_vacuum = NONE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 
 	// Reopening applies nothing new and keeps the data.
@@ -47,8 +58,13 @@ func TestMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s2.Schemas = testSchemas
 	if v, _ := s2.GetKV(ctx, "k"); v != "v" {
 		t.Errorf("kv after reopen = %q", v)
+	}
+	var vacuum int
+	if err := s2.db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&vacuum); err != nil || vacuum != 2 {
+		t.Errorf("auto_vacuum = %d, %v; want 2 (incremental)", vacuum, err)
 	}
 	// A database from a newer binary is refused rather than misread.
 	if _, err := s2.db.ExecContext(ctx, "PRAGMA user_version = 99"); err != nil {
@@ -62,17 +78,17 @@ func TestMigrations(t *testing.T) {
 
 func TestRuns(t *testing.T) {
 	s, _ := open(t)
-	r := &core.Run{Agent: "pr-reviewer", Kind: core.KindPR, Subject: pr, Trigger: "new_code",
-		HeadSHA: "abc", Status: core.RunQueued, AgentsConfigMap: "jingles-agents-5f7c", TokenHash: "h1", CreatedAt: t0}
+	r := &core.Run{Agent: "pr-reviewer", Subject: pr, Trigger: "new_code",
+		Version: "abc", Status: core.RunQueued, AgentsConfigMap: "jingles-agents-5f7c", TokenHash: "h1", CreatedAt: t0}
 	if err := s.CreateRun(ctx, r); err != nil || r.ID == 0 {
 		t.Fatalf("CreateRun: %v, id %d", err, r.ID)
 	}
-	other := &core.Run{Agent: "pr-fixer", Kind: core.KindPR, Subject: pr, Trigger: "next", Status: core.RunSucceeded, CreatedAt: t0}
+	other := &core.Run{Agent: "pr-fixer", Subject: pr, Trigger: "next", Status: core.RunSucceeded, CreatedAt: t0}
 	if err := s.CreateRun(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	// Token hashes are unique, but runs without one may share "".
-	if err := s.CreateRun(ctx, &core.Run{Agent: "x", Kind: core.KindPR, Subject: pr, Status: core.RunQueued, TokenHash: "h1", CreatedAt: t0}); err == nil {
+	if err := s.CreateRun(ctx, &core.Run{Agent: "x", Subject: pr, Status: core.RunQueued, TokenHash: "h1", CreatedAt: t0}); err == nil {
 		t.Error("duplicate token hash accepted")
 	}
 
@@ -122,29 +138,32 @@ func TestSubjects(t *testing.T) {
 	if _, err := s.GetSubject(ctx, pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing subject: %v", err)
 	}
-	snap := &core.PR{Repo: pr.Repo, Number: pr.Number, HeadSHA: "abc", Author: "jgchn", State: "open",
-		CI:              core.CI{State: core.CIAwaitingApproval, HeldRuns: []core.HeldRun{{ID: 7, Name: "CI", Path: ".github/workflows/ci.yml"}}},
-		LastRequestedAt: t0}
+	snap := &adaptertest.Subject{Kind: adaptertest.KindItem, ID: prRepo + "#42", Ver: "abc", By: "jgchn", Labels: []string{"ready"}}
 	if err := s.PutSubject(ctx, snap, t0); err != nil {
 		t.Fatal(err)
 	}
-	snap.HeadSHA = "def"
+	snap.Ver = "def"
 	if err := s.PutSubject(ctx, snap, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetSubject(ctx, pr)
-	p, ok := got.(*core.PR)
-	if err != nil || !ok || p.Head() != "def" || p.CI.HeldRuns[0].ID != 7 || !p.LastRequestedAt.Equal(t0) {
+	if err != nil || got.Version() != "def" || got.CEL()["author"] != "jgchn" || local(t, got).Labels[0] != "ready" {
 		t.Errorf("GetSubject = %+v, %v", got, err)
 	}
 
-	issue := core.SubjectKey{Repo: pr.Repo, Number: 43}
-	if err := s.PutSubject(ctx, &core.Issue{Repo: issue.Repo, Number: issue.Number, State: "open", Labels: []string{"bug"}}, t0); err != nil {
+	issue := adaptertest.Key(adaptertest.KindNote, prRepo+"#43")
+	if err := s.PutSubject(ctx, &adaptertest.Subject{Kind: adaptertest.KindNote, ID: prRepo + "#43", Labels: []string{"bug"}}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetSubject(ctx, issue); got.Kind() != core.KindIssue || got.(*core.Issue).Labels[0] != "bug" {
+	if got, _ := s.GetSubject(ctx, issue); got.Key().Kind != adaptertest.KindNote || local(t, got).Labels[0] != "bug" {
 		t.Errorf("issue = %+v", got)
 	}
+}
+
+// local is a stored snapshot as the fake adapter reads it.
+func local(t *testing.T, snap core.Snapshot) *adaptertest.Subject {
+	t.Helper()
+	return asLocal(t, snap).(*adaptertest.Subject)
 }
 
 func TestAgentSubjects(t *testing.T) {
@@ -152,8 +171,8 @@ func TestAgentSubjects(t *testing.T) {
 	if _, err := s.GetAgentSubject(ctx, "pr-reviewer", pr); !errors.Is(err, ErrNotFound) {
 		t.Errorf("first sight: %v", err)
 	}
-	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &core.PR{Repo: pr.Repo, Number: pr.Number, HeadSHA: "abc"},
-		FirstSeen: t0, HoldSince: t0, HoldHead: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
+	a := &AgentSubject{Agent: "pr-reviewer", Subject: pr, Snapshot: &adaptertest.Subject{Kind: adaptertest.KindItem, ID: prRepo + "#42", Ver: "abc"},
+		FirstSeen: t0, HoldSince: t0, HoldVersion: "abc", HoldTrigger: "new_code", UpdatedAt: t0}
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +184,12 @@ func TestAgentSubjects(t *testing.T) {
 		t.Errorf("HeldSubjects = %v, %v", held, err)
 	}
 
-	a.Rounds, a.Dormant, a.HoldSince, a.HoldHead, a.LastHead = 2, true, time.Time{}, "", "abc"
+	a.Rounds, a.Dormant, a.HoldSince, a.HoldVersion, a.LastVersion = 2, true, time.Time{}, "", "abc"
 	if err := s.PutAgentSubject(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetAgentSubject(ctx, "pr-reviewer", pr)
-	if err != nil || got.Rounds != 2 || !got.Dormant || !got.HoldSince.IsZero() || got.LastHead != "abc" || got.Snapshot.Head() != "abc" {
+	if err != nil || got.Rounds != 2 || !got.Dormant || !got.HoldSince.IsZero() || got.LastVersion != "abc" || got.Snapshot.Version() != "abc" {
 		t.Errorf("GetAgentSubject = %+v, %v", got, err)
 	}
 	if held, _ := s.HeldSubjects(ctx, "pr-reviewer"); len(held) != 0 {
@@ -183,13 +202,13 @@ func TestAgentSubjects(t *testing.T) {
 
 func TestAudit(t *testing.T) {
 	s, _ := open(t)
-	run := &core.Run{Agent: "issue-reviewer", Kind: core.KindIssue, Subject: pr, Status: core.RunRunning, CreatedAt: t0}
+	run := &core.Run{Agent: "issue-reviewer", Subject: pr, Status: core.RunRunning, CreatedAt: t0}
 	if err := s.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	add := func(action string, outcome core.AuditOutcome, at time.Time) *core.AuditEntry {
 		e := &core.AuditEntry{RunID: run.ID, At: at, Agent: run.Agent, Subject: pr, Action: action,
-			Method: "POST", Path: "/repos/" + pr.Repo + "/issues/42/comments", Outcome: outcome}
+			Method: "POST", Path: "/repos/" + prRepo + "/issues/42/comments", Outcome: outcome}
 		if err := s.AppendAudit(ctx, e); err != nil {
 			t.Fatal(err)
 		}
@@ -247,6 +266,12 @@ func TestPingsOncePerHead(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("RecordPing(%s, %s) = %v, %v; want %v", c.kind, c.head, got, err, c.want)
 		}
+	}
+	if err := s.ForgetPing(ctx, "ready", pr, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.RecordPing(ctx, "ready", pr, "abc", t0); err != nil || !got {
+		t.Errorf("RecordPing after ForgetPing = %v, %v; want true", got, err)
 	}
 }
 

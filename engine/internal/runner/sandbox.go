@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jgchn/jingles/engine/internal/core"
+	"github.com/jgchn/jingles/adapterkit/core"
+	"github.com/jgchn/jingles/adapterkit/podkit"
 )
 
 // sandbox-run [--timeout SECONDS] [--] CMD [ARGS...]: runs a command on a copy of
@@ -142,14 +143,14 @@ func SandboxMain(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	cmd, timeout, err := ParseSandboxArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "usage: sandbox-run [--timeout SECONDS] [--] CMD [ARGS...]\nsandbox-run: %v\n", err)
-		return ExitUsage
+		return podkit.ExitUsage
 	}
-	token, err := ReadToken(os.Getenv(core.EnvTokenFile))
+	token, err := podkit.ReadToken(os.Getenv(core.EnvTokenFile))
 	if err != nil {
 		fmt.Fprintf(stderr, "sandbox-run: $%s is unset or unreadable\n", core.EnvTokenFile)
 		return SandboxNoTokenExit
 	}
-	vals, err := requireEnv(core.EnvWorktree, core.EnvSandboxURL)
+	vals, err := podkit.RequireEnv(core.EnvWorktree, core.EnvSandboxURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "sandbox-run: %v\n", err)
 		return SandboxErrorExit

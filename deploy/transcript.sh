@@ -5,7 +5,7 @@
 set -euo pipefail
 
 DEPLOY_DIR=$(cd "$(dirname "$0")" && pwd)
-DATA_DIR=/data # cluster.data_dir: the PVC mount in deploy/base/controller.yaml
+DATA_DIR=/data # cluster.data_dir: the PVC mount in engine/deploy/base/controller.yaml
 
 [ $# -eq 1 ] || { echo "usage: $0 <run-id>" >&2; exit 2; }
 run_id=$1
@@ -17,5 +17,5 @@ if [ -z "$ns" ] && [ -f "$DEPLOY_DIR/jingles.env" ]; then
 fi
 ns=${ns:-jchen}
 
-exec oc -n "$ns" exec deploy/jingles-controller -c controller -- \
+exec kubectl -n "$ns" exec deploy/jingles-controller -c controller -- \
   cat "$DATA_DIR/runs/$run_id/transcript.jsonl"

@@ -1,0 +1,15 @@
+# A fixture grants file: the fixer and the actions it uses.
+agents:
+  pr-fixer:
+    github:
+      subjects: subject.author == me
+      read: [pr.read]
+      act:
+        - pr.push
+connections:
+  github:
+    actions:
+      pr.read:
+        rest: [{ method: GET, path: "/repos/{repo}/pulls/{number}" }]
+      pr.push:
+        builtin: push

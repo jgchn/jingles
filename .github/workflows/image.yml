@@ -2,58 +2,148 @@ name: Image
 
 # Build the Go engine's image (engine/Dockerfile), run its checks inside it under
 # cluster-like conditions (scripts/engine-image-check.sh), and push it to ghcr only if
-# they pass, and only from main. The Python controller's image is no longer built here:
-# its deploy pins an older sha until the cutover (engine/deploy/README.md).
+# they pass, and only from main.
 # Pull requests build and check without pushing. Branch pushes run only through their
 # pull request, so each PR commit is built once, not twice.
+#
+# Where the time goes, and why it is spent once:
+# - The image is keyed by its inputs: the git hashes of every file it is built from or
+#   checked with (the `inputs` step). Main pushes `inputs-<key>` beside `<sha>` and
+#   `main`, and only after the check passed. A later commit with the same key (a docs or
+#   agent-file change, a revert) retags that image instead of building it again, so every
+#   main commit still gets its `<sha>` tag, in seconds. Only tags main pushed are trusted.
+# - Layers come from the GitHub Actions cache, which only main writes. A pull request reads
+#   main's cache (GitHub never lets main read a PR's), so a PR and the merge that follows
+#   it both build from the same main layers and do the same work: what main pushes is
+#   never built from a PR's layers or image. PRs write no cache, which also keeps their
+#   entries from evicting main's.
+# - The Dockerfile keeps the toolchains and pinned packages in a `base` stage keyed only by
+#   their versions, and precompiles the engine's dependencies, so a code change compiles
+#   the engine's own packages and adds one layer of binaries.
+# - The build runs on the runner's own Docker (containerd image store), so the image lands
+#   in Docker without a tarball, and main pushes that very image after it passed the
+#   check: no second build.
+# - The check runs only the image-only tests (the packages with JINGLES_IMAGE_TEST tests,
+#   listed in scripts/engine-image-check.sh), not the whole suite ci.yml already runs:
+#   compiling every package's tests on a cold cache was most of the step's time. Their Go
+#   build cache is kept in the Actions cache too (saved only by main), so they compile
+#   only what changed; -count=1 still runs every one of them.
 
 on:
   push:
     branches: [main]
+  # Only changes that can affect the image or its check build it. Agent files (deployed as
+  # ConfigMaps), docs, and deploy manifests don't; their Go tests run in ci.yml. No status
+  # check is required on main, so a PR this skips is not blocked. Keep this list in step
+  # with the `inputs` step's.
   pull_request:
+    paths:
+      - engine/Dockerfile
+      - .dockerignore
+      - adapterkit/**
+      - engine/go.mod
+      - engine/go.sum
+      - engine/cmd/**
+      - engine/internal/**
+      - engine/deploy/image/**
+      - scripts/engine-image-check.sh
+      - .github/workflows/image.yml
   workflow_dispatch:
+
+# A PR's newer commit supersedes its older run. Main runs are never grouped: a queued run
+# would be dropped, and every main commit gets its image.
+concurrency:
+  group: image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
   packages: write
+
+env:
+  IMAGE: ghcr.io/jgchn/jingles
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - name: Build for the check
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: engine
-          platforms: linux/amd64
-          load: true
-          tags: jingles:check
-          # Layers cached in GitHub Actions between runs (mode=max keeps the go and node
-          # stages too). A branch reads its own cache and main's; main never reads a
-          # branch's, so what main pushes is never built from a PR's layers.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Check the image as the cluster runs it
-        run: scripts/engine-image-check.sh jingles:check
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - name: Key the image by its inputs
+        id: inputs
+        run: |
+          key=$(git ls-tree -r HEAD -- engine/Dockerfile .dockerignore adapterkit engine/go.mod \
+            engine/go.sum engine/cmd engine/internal engine/deploy/image \
+            scripts/engine-image-check.sh .github/workflows/image.yml | git hash-object --stdin)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.inputs.outputs.push == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # The same build again, from the builder's cache, so what's pushed is what was checked.
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - name: Look for the image main already built and checked from these inputs
+        id: built
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:inputs-$KEY" >/dev/null 2>&1; then
+            echo "Already built and checked on main as $IMAGE:inputs-$KEY"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore the check's Go build cache
+        if: steps.built.outputs.hit != 'true'
+        id: gocache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/image-check-gocache
+          # v2: the cache since the check runs only the image-only tests, so it holds
+          # just their packages rather than the whole suite's.
+          key: image-check-gocache-v2-${{ hashFiles('adapterkit/go.sum', 'engine/go.sum', 'engine/Dockerfile') }}
+          restore-keys: image-check-gocache-v2-
+      - name: Build for the check
+        if: steps.built.outputs.hit != 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: engine
+          # The repo root, so the build sees adapterkit/; .dockerignore keeps it to the inputs.
+          context: .
+          file: engine/Dockerfile
           platforms: linux/amd64
-          push: true
-          cache-from: type=gha
-          tags: |
-            ghcr.io/jgchn/jingles:${{ github.sha }}
-            ghcr.io/jgchn/jingles:main
+          load: true
+          tags: jingles:check
           labels: |
             org.opencontainers.image.source=https://github.com/jgchn/jingles
             org.opencontainers.image.revision=${{ github.sha }}
+          # mode=max keeps the toolchain and Go dependency stages too.
+          cache-from: type=gha
+          cache-to: ${{ steps.inputs.outputs.push == 'true' && 'type=gha,mode=max' || '' }}
+      - name: Check the image as the cluster runs it
+        if: steps.built.outputs.hit != 'true'
+        env:
+          JINGLES_GOCACHE: ${{ runner.temp }}/image-check-gocache
+        run: scripts/engine-image-check.sh jingles:check
+      - name: Save the check's Go build cache
+        if: steps.built.outputs.hit != 'true' && steps.inputs.outputs.push == 'true' && steps.gocache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/image-check-gocache
+          key: image-check-gocache-v2-${{ hashFiles('adapterkit/go.sum', 'engine/go.sum', 'engine/Dockerfile') }}
+
+      # The checked image itself, by tag: <sha> first, then inputs-<key> and main.
+      - name: Push the checked image
+        if: steps.built.outputs.hit != 'true' && steps.inputs.outputs.push == 'true'
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: |
+          for tag in "$GITHUB_SHA" "inputs-$KEY" main; do
+            docker tag jingles:check "$IMAGE:$tag"
+            docker push --quiet "$IMAGE:$tag"
+          done
+      - name: Tag the image main already checked
+        if: steps.built.outputs.hit == 'true' && steps.inputs.outputs.push == 'true'
+        env:
+          KEY: ${{ steps.inputs.outputs.key }}
+        run: docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" --tag "$IMAGE:main" "$IMAGE:inputs-$KEY"

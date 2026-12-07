@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,9 +23,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/config"
-	"github.com/jgchn/jingles/engine/internal/core"
-	"github.com/jgchn/jingles/engine/internal/mirror"
 )
 
 // Paths and names inside a run's pod.
@@ -40,20 +40,11 @@ const (
 	tokenKey  = "token"
 )
 
-// Environment variables beyond core's contract; see the report on moving them to core.
-const (
-	EnvAgentsDir = "JINGLES_AGENTS_DIR"
-	EnvMirror    = "JINGLES_MIRROR" // the subject repo's read-only mirror, when mounted
-	EnvModel     = "JINGLES_MODEL"  // already alias-translated
-)
-
 // The LLM sidecar: the only container with the LiteLLM key.
 const (
 	LiteLLMSecret = "jingles-litellm"
 	llmProxyName  = "llm-proxy"
 	llmProxyPort  = 4000
-	// EnvLLMUpstream is the sidecar's upstream, llm.base_url.
-	EnvLLMUpstream = "JINGLES_LLM_UPSTREAM"
 	// LLMURL is the sidecar as the pod's containers reach it.
 	LLMURL = "http://127.0.0.1:4000"
 )
@@ -79,29 +70,30 @@ type Launcher struct {
 var _ core.Launcher = (*Launcher)(nil)
 
 // Launch creates the run's token Secret and Job. A Job that already exists for the
-// run (created before a controller crash) is adopted. The run dir and worktree
-// are created on the PVC first: a subPath mount of a missing directory would be
-// created by the kubelet as root.
+// run (created before a controller crash) is adopted. The run dir and the
+// writable mounts (a worktree) are created on the PVC first: a subPath mount of a
+// missing directory would be created by the kubelet as root.
 func (l *Launcher) Launch(ctx context.Context, spec core.LaunchSpec) error {
 	cfg := l.Config()
+	dataDir := cfg.Cluster.DataDir
+	tools, err := PinTools(dataDir, spec.Tools)
+	if err != nil {
+		return fmt.Errorf("run %d: %w", spec.Run.ID, err)
+	}
+	spec.Tools = tools
 	job, err := BuildRunJob(cfg, spec)
 	if err != nil {
 		return err
 	}
-	dataDir := cfg.Cluster.DataDir
 	dirs := []string{RunDir(dataDir, spec.Run.ID)}
-	if spec.Runtime == core.RuntimeClaude && spec.Checkout != core.CheckoutNone {
-		dirs = append(dirs, WorktreeDir(dataDir, spec.Run.Subject))
+	for _, m := range spec.Mounts {
+		if !m.ReadOnly {
+			dirs = append(dirs, m.Source)
+		}
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
-		}
-	}
-	if spec.Checkout != core.CheckoutNone {
-		// The engine syncs the mirror before launching; without it the pod has no code.
-		if _, err := os.Stat(filepath.Join(mirror.Dir(dataDir, spec.Run.Subject.Repo), "HEAD")); err != nil {
-			return fmt.Errorf("run %d: mirror of %s is missing: %w", spec.Run.ID, spec.Run.Subject.Repo, err)
 		}
 	}
 
@@ -164,6 +156,35 @@ func jobPhase(job *batchv1.Job) core.JobPhase {
 	}
 	return core.JobPending
 }
+
+// PinTools is tools with each empty Key set to the connection's current tools
+// (the link its adapter pod moves once a build is done), so the run keeps the
+// tools it started with. A connection whose tools are not built yet is
+// core.ErrNotReady: mounting a missing directory would have the kubelet make
+// an empty one.
+func PinTools(dataDir string, tools []core.ToolMount) ([]core.ToolMount, error) {
+	out := slices.Clone(tools)
+	for i, t := range out {
+		root := core.ToolsDir(core.AdapterCacheDir(dataDir, t.Conn))
+		if t.Key == "" {
+			key, err := os.Readlink(filepath.Join(root, core.ToolsCurrent))
+			if err != nil {
+				return nil, fmt.Errorf("connection %s's tools are %w: %v", t.Conn, core.ErrNotReady, err)
+			}
+			out[i].Key = key
+		}
+		if !toolKeyRE.MatchString(out[i].Key) {
+			return nil, fmt.Errorf("connection %s: tools key %q is not one its adapter pod makes", t.Conn, out[i].Key)
+		}
+		if fi, err := os.Stat(filepath.Join(root, out[i].Key)); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("connection %s's tools %s are %w: %v", t.Conn, out[i].Key, core.ErrNotReady, err)
+		}
+	}
+	return out, nil
+}
+
+// toolKeyRE is a key runtime/supervisor files tools under.
+var toolKeyRE = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
 
 // Cancel deletes the run's Job, its pod, and its token Secret. Nothing left is
 // not an error.
@@ -249,22 +270,23 @@ func isActive(active map[int64]core.SubjectKey, id int64) bool {
 	return ok
 }
 
-// removeStaleWorktrees deletes worktrees/<owner>/<repo>/<number> for every subject
-// no active run is on: those of runs that ended while the controller was down, and
-// any a crash left behind.
+// removeStaleWorktrees deletes worktrees/<origin>/<kind>/<id> for every subject no
+// active run is on: those of runs that ended while the controller was down, and
+// any a crash left behind. The layout before subject keys had origins,
+// worktrees/<owner>/<repo>/<number>, has the same depth, so it goes too.
 func (l *Launcher) removeStaleWorktrees(active map[int64]core.SubjectKey) error {
 	dataDir := l.Config().Cluster.DataDir
 	busy := map[string]bool{}
 	for _, key := range active {
 		busy[WorktreeDir(dataDir, key)] = true
 	}
-	dirs, err := filepath.Glob(filepath.Join(dataDir, "worktrees", "*", "*", "*"))
+	dirs, err := filepath.Glob(filepath.Join(worktreesDir(dataDir), "*", "*", "*"))
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, dir := range dirs {
-		if _, err := strconv.Atoi(filepath.Base(dir)); err == nil && !busy[dir] {
+		if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && !busy[dir] {
 			errs = append(errs, removeTree(dir))
 		}
 	}
@@ -309,20 +331,21 @@ const maxName = 63
 
 var nonAlnumRE = regexp.MustCompile(`[^a-z0-9]+`)
 
-// JobName is a DNS-1123 name like jingles-pr-reviewer-inference-sim-1234-ab12cd3-17
-// (at most 63 characters). A subject without a head (an issue) has "tip". Only the
-// agent and repo part is shortened, so the name stays unique per run.
+// JobName is a DNS-1123 name like jingles-pr-reviewer-blis-1234-ab12cd3-17 (at
+// most 63 characters): the agent, the last part of the subject's id, its version,
+// and the run. A subject without a version (an issue) has "tip". Only the agent
+// and subject part is shortened, so the name stays unique per run.
 func JobName(run core.Run) string {
-	head := strings.ToLower(run.HeadSHA)
+	head := strings.ToLower(run.Version)
 	if len(head) > 7 {
 		head = head[:7]
 	}
 	if head == "" || nonAlnumRE.MatchString(head) {
 		head = "tip"
 	}
-	suffix := fmt.Sprintf("-%d-%s-%d", run.Subject.Number, head, run.ID)
-	_, repo, _ := strings.Cut(run.Subject.Repo, "/")
-	middle := strings.Trim(nonAlnumRE.ReplaceAllString(strings.ToLower(run.Agent+"-"+repo), "-"), "-")
+	suffix := fmt.Sprintf("-%s-%d", head, run.ID)
+	id := run.Subject.ID[strings.LastIndexByte(run.Subject.ID, '/')+1:]
+	middle := strings.Trim(nonAlnumRE.ReplaceAllString(strings.ToLower(run.Agent+"-"+id), "-"), "-")
 	const prefix = "jingles-"
 	if room := maxName - len(prefix) - len(suffix); len(middle) > room {
 		middle = strings.TrimRight(middle[:max(room, 0)], "-")
@@ -337,10 +360,11 @@ var scriptNameRE = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 
 // BuildRunJob is a run's Job. Both runtimes get the run dir, the pinned agents
 // ConfigMap and the token Secret mounted read-only, the contract's env vars, and
-// the LLM sidecar; neither gets a GitHub token, a service account token, or any
-// other Secret. claude runs jingles-agent-run with the worktree (read/write) and
-// the mirror (read-only) when it checks out code; script runs the agent's code file
-// on spec.Image with the mirror read-only when it asks for code, and no worktree.
+// the LLM sidecar; neither gets a connection's token, a service account token,
+// or any other Secret. Whatever code the run checks out comes from spec.Mounts
+// and spec.Env, the subject's Workspace (a checkout source read-only, and for
+// claude the worktree read/write); a run without them sees neither. claude runs
+// jingles-agent-run; script runs the agent's code file on spec.Image.
 func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error) {
 	c := cfg.Cluster
 	run := spec.Run
@@ -365,19 +389,43 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		core.EnvRunContext: filepath.Join(runDir, core.RunContextFile),
 		core.EnvRunDir:     runDir,
 		core.EnvProxyURL:   proxyURL,
+		core.EnvConnection: run.Subject.Origin,
 		core.EnvTokenFile:  TokenFile,
-		EnvAgentsDir:       AgentsDir,
+		core.EnvAgentsDir:  AgentsDir,
 		config.EnvConfig:   filepath.Join(ConfigDir, "config.yaml"),
 		"HOME":             AgentHome,
 	}
 	if spec.Model != "" {
-		env[EnvModel] = spec.Model
+		env[core.EnvModel] = spec.Model
 	}
-	paths := map[string]bool{runDir: false} // PVC path to read-only
-	if spec.Checkout != core.CheckoutNone {
-		m := mirror.Dir(c.DataDir, run.Subject.Repo)
-		paths[m] = true
-		env[EnvMirror] = m
+	paths := map[string]core.Mount{runDir: {Source: runDir}} // by pod path
+	for _, m := range spec.Mounts {
+		if m.Path == "" {
+			m.Path = m.Source
+		}
+		paths[m.Path] = m
+	}
+	// Each connection's tools, read-only, first on the agent's PATH.
+	var tools []core.RunTool
+	var toolDirs []string
+	for _, t := range spec.Tools {
+		if !toolKeyRE.MatchString(t.Key) || !core.ValidOrigin(t.Conn) {
+			return nil, fmt.Errorf("run %d: connection %q's tools are not pinned to a key", run.ID, t.Conn)
+		}
+		dir := filepath.Join(core.ToolsMountDir, t.Conn)
+		paths[dir] = core.Mount{Source: filepath.Join(core.ToolsDir(core.AdapterCacheDir(c.DataDir, t.Conn)), t.Key), Path: dir, ReadOnly: true}
+		toolDirs = append(toolDirs, dir)
+		tools = append(tools, t.Tools...)
+	}
+	if len(tools) > 0 {
+		b, err := json.Marshal(tools)
+		if err != nil {
+			return nil, err
+		}
+		env[core.EnvTools], env[core.EnvToolsPath] = string(b), strings.Join(toolDirs, ":")
+	}
+	if len(spec.SecretEnv) > 0 {
+		env[core.EnvSecretEnv] = strings.Join(spec.SecretEnv, ",")
 	}
 
 	// Both runtimes start under jingles-agent-run, which always writes the result file.
@@ -394,11 +442,6 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 	switch spec.Runtime {
 	case core.RuntimeClaude:
 		env["GOPROXY"] = "off" // no module downloads from the agent; sandboxes build
-		if spec.Checkout != core.CheckoutNone {
-			wt := WorktreeDir(c.DataDir, run.Subject)
-			paths[wt] = false
-			env[core.EnvWorktree] = wt
-		}
 		if spec.Sandbox {
 			env[core.EnvSandboxURL] = c.ControllerInternalURL
 		}
@@ -423,7 +466,7 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 		}
 	}
 	for _, p := range slices.Sorted(maps.Keys(paths)) {
-		m, err := PVCMount(c.DataDir, p, "", paths[p])
+		m, err := PVCMount(c.DataDir, paths[p].Source, p, paths[p].ReadOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -434,9 +477,11 @@ func BuildRunJob(cfg *config.Config, spec core.LaunchSpec) (*batchv1.Job, error)
 			LocalObjectReference: corev1.LocalObjectReference{Name: c.ConfigMap}}}},
 		corev1.Volume{Name: "agents", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: run.AgentsConfigMap}, DefaultMode: &agentsMode}}},
-		// 0400: only the pod's user reads it (the kubelet adds group read for fsGroup).
+		// 0444: the kubelet mounts it owned by root, and the pod sets no fsGroup
+		// (that would chown the PVC on every run), so the image's non-root user
+		// needs other-read. Only the agent container mounts it.
 		corev1.Volume{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: TokenSecretName(run.ID), DefaultMode: ptr(int32(0o400))}}},
+			SecretName: TokenSecretName(run.ID), DefaultMode: ptr(int32(0o444))}}},
 	)
 
 	container := corev1.Container{
@@ -489,9 +534,9 @@ func llmSidecar(image, upstream string) corev1.Container {
 		Command:         []string{"jingles-llm-proxy"},
 		RestartPolicy:   ptr(corev1.ContainerRestartPolicyAlways),
 		Env: []corev1.EnvVar{
-			{Name: EnvLLMUpstream, Value: upstream},
-			{Name: config.EnvLiteLLMKey, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: LiteLLMSecret}, Key: config.EnvLiteLLMKey}}},
+			{Name: core.EnvLLMUpstream, Value: upstream},
+			{Name: core.EnvLiteLLMKey, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: LiteLLMSecret}, Key: core.EnvLiteLLMKey}}},
 		},
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: llmProxyProbe}},

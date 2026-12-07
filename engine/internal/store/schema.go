@@ -1,7 +1,9 @@
 package store
 
 // migrations are applied in order; PRAGMA user_version records how many ran.
-// Never edit one that has shipped: append a new one.
+// Never edit one that has shipped: append a new one. The tables as they are now
+// were last rebuilt by migration 11 (subjectkeys.go), which keys them on
+// subjects and names versions version.
 var migrations = []string{
 	// 1: the engine's state.
 	`

@@ -1,0 +1,46 @@
+connections:
+  github:
+    actions:
+      pr.review:
+        rest:
+          - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: '!has(request.body.event) || request.body.event == "COMMENT"' }
+        body_fields: [body, "comments[].body"]
+        builtin: review-delivery
+      pr.approve:
+        rest:
+          - { method: POST, path: "/repos/{repo}/pulls/{number}/reviews", when: 'request.body.event == "APPROVE"', require: [commit_id] }
+        body_fields: [body, "comments[].body"]
+        builtin: review-delivery
+      pr.thread.resolve:
+        graphql:
+          - { mutation: resolveReviewThread, node: { threadId: PullRequestReviewThread } }
+    scopes:
+      own:                    # pr.thread.resolve: own
+        fetch:
+          thread:
+            graphql: |
+              query($id:ID!){ node(id:$id){ ... on PullRequestReviewThread {
+                comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } } }
+            vars: { id: request.node.id }
+        allow: thread.comments.nodes.size() == 1 && marked(thread.comments.nodes[0])
+      when-green:             # pr.approve: when-green
+        fetch:
+          pr:
+            graphql: |
+              query($id:ID!){ node(id:$id){ ... on PullRequest {
+                headRefOid mergeable author { login }
+                reviewThreads(first:100){ pageInfo { hasNextPage endCursor }
+                  nodes { isResolved comments(first:1){ nodes { author { login } body pullRequestReview { body } } } } }
+                reviews(first:100, states:[APPROVED]){ pageInfo { hasNextPage endCursor }
+                  nodes { author { login } body commit { oid } } } } } }
+            vars: { id: subject.node_id }
+            paginate: [reviewThreads, reviews]
+            retry_while: { expr: 'pr.mergeable == "UNKNOWN"', times: 3, every: 2s }
+          ci: { snapshot: ci, ignore_checks: review.ignore_checks }
+        allow: >
+          config.review.approve && pr.author.login != me &&
+          request.commit_id == run.head_sha && pr.headRefOid == run.head_sha &&
+          ci.state in ["success", "none"] && pr.mergeable == "MERGEABLE" &&
+          pr.reviewThreads.nodes.all(t, t.isResolved || !marked(t.comments.nodes[0]) ||
+            t.comments.nodes[0].body.matches('(?i)^\\s*\\**\\s*nit\\b')) &&
+          !pr.reviews.nodes.exists(r, marked(r) && r.commit.oid == pr.headRefOid)
