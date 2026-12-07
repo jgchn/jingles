@@ -1,11 +1,19 @@
 package github_test
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
+	"github.com/jgchn/jingles/adapterkit/core"
 	ghclient "github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghcore"
 	ghadapter "github.com/jgchn/jingles/adapters/github/github"
@@ -58,5 +66,81 @@ func TestViewIgnoresChecks(t *testing.T) {
 		if v := src.View(pr, opts); v != pr {
 			t.Errorf("%v: View changed the snapshot", opts)
 		}
+	}
+}
+
+// A Poll through a fresh client, as after a reopen or restart, snapshots only
+// the subjects that moved since the core stored them, open or closed.
+func TestPollAfterReopenSnapshotsOnlyChanges(t *testing.T) {
+	const repo = "o/r"
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	item := func(n, h int) map[string]any {
+		return map[string]any{"number": n, "updated_at": t0.Add(time.Duration(h) * time.Hour), "state": "open", "user": map[string]any{"login": "x"}}
+	}
+	// Open: #1 as stored, #2 updated since, #3 new. Closed: #4 as stored, #5 new.
+	open := []any{item(1, 1), item(2, 2), item(3, 1)}
+	closed := []any{item(4, 1), item(5, 1)}
+	for _, c := range closed {
+		c.(map[string]any)["state"] = "closed"
+		c.(map[string]any)["closed_at"] = t0
+	}
+	var mu sync.Mutex
+	var snapped []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body any = []any{}
+		switch {
+		case r.URL.Path == "/repos/"+repo+"/issues" && r.URL.Query().Get("state") == "open":
+			body = open
+		case r.URL.Path == "/repos/"+repo+"/issues":
+			body = closed
+		case !strings.HasSuffix(r.URL.Path, "/comments"):
+			mu.Lock()
+			snapped = append(snapped, r.URL.Path)
+			mu.Unlock()
+			for _, it := range slices.Concat(open, closed) {
+				if strings.HasSuffix(r.URL.Path, "/issues/"+strconv.Itoa(it.(map[string]any)["number"].(int))) {
+					body = it
+				}
+			}
+		}
+		json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	client, err := ghclient.New(ghclient.Options{Owner: "jgchn", BaseURL: srv.URL, Tokens: ghclient.Tokens{Read: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := ghadapter.NewSource(client, adapter.Connection{Name: ghclient.DefaultOrigin, Owner: "jgchn", Scope: []string{repo}}, core.NewFakeClock(t0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func(n int, state string) *ghclient.Issue {
+		is := &ghclient.Issue{Origin: ghclient.DefaultOrigin, Repo: repo, Number: n, State: state, UpdatedAt: t0.Add(time.Hour)}
+		if state == "closed" {
+			is.ClosedAt = t0
+		}
+		return is
+	}
+	byKey := func(snaps ...*ghclient.Issue) map[core.SubjectKey]core.Snapshot {
+		m := map[core.SubjectKey]core.Snapshot{}
+		for _, s := range snaps {
+			m[s.Key()] = s
+		}
+		return m
+	}
+	w := adapter.Watch{Kind: ghcore.KindIssue, ClosedWithin: 14 * 24 * time.Hour, Agents: map[string]adapter.Grant{"a": {}},
+		Last: byKey(issue(1, "open"), issue(2, "open")), Closed: byKey(issue(4, "closed"))}
+	changes, err := src.Poll(context.Background(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, c := range changes {
+		got = append(got, ghclient.RefOf(c.Key).Number)
+	}
+	want := []string{"/repos/o/r/issues/2", "/repos/o/r/issues/3", "/repos/o/r/issues/5"}
+	if !slices.Equal(got, []int{2, 3, 5}) || !slices.Equal(snapped, want) {
+		t.Errorf("changes %v, snapshot requests %v; want %v", got, snapped, want)
 	}
 }

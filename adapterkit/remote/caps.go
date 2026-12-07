@@ -72,13 +72,13 @@ func (s source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, er
 		Kind: w.Kind, ClosedWithin: w.ClosedWithin, Agents: w.Agents, Refresh: w.Refresh,
 		Listed: w.Listed != nil, Options: w.Options, Now: w.Now,
 	}
-	keys := slices.SortedFunc(maps.Keys(w.Last), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) })
-	for _, k := range keys {
-		wire, err := rpc.Encode(w.Last[k])
-		if err != nil {
-			return nil, err
-		}
-		req.Last = append(req.Last, wire)
+	keys := sortedKeys(w.Last)
+	var err error
+	if req.Last, err = encodeAll(w.Last); err != nil {
+		return nil, err
+	}
+	if req.Closed, err = encodeAll(w.Closed); err != nil {
+		return nil, err
 	}
 	if w.Unfinished != nil {
 		for _, k := range append(keys, w.Refresh...) {
@@ -261,4 +261,21 @@ func (u upkeep) Tick(ctx context.Context) error {
 
 func (u upkeep) Reconcile(ctx context.Context) error {
 	return u.c.call(ctx, rpc.PathReconcile, rpc.Empty{}, nil)
+}
+
+func sortedKeys(m map[core.SubjectKey]core.Snapshot) []core.SubjectKey {
+	return slices.SortedFunc(maps.Keys(m), func(a, b core.SubjectKey) int { return strings.Compare(a.String(), b.String()) })
+}
+
+// encodeAll is m's snapshots on the wire, sorted by key.
+func encodeAll(m map[core.SubjectKey]core.Snapshot) ([]rpc.Wire, error) {
+	var out []rpc.Wire
+	for _, k := range sortedKeys(m) {
+		wire, err := rpc.Encode(m[k])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wire)
+	}
+	return out, nil
 }

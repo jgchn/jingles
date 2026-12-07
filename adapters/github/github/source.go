@@ -26,6 +26,9 @@ type Client interface {
 	Snapshot(ctx context.Context, kind core.SubjectKind, ref ghclient.Ref, opts ghclient.SnapshotOptions) (core.Snapshot, error)
 	// Recheck makes the next listing report ref as changed again.
 	Recheck(kind core.SubjectKind, ref ghclient.Ref)
+	// Seed tells the listings what the core stored, so a fresh client does not
+	// report every subject as changed.
+	Seed(stored map[core.SubjectKey]core.Snapshot)
 }
 
 // Source is a GitHub connection's adapter.Source and adapter.Viewer.
@@ -75,6 +78,8 @@ func (s *Source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, e
 	errs := s.teamErrs
 	s.teamErrs = nil
 	s.mu.Unlock()
+	s.client.Seed(w.Last)
+	s.client.Seed(w.Closed)
 	agents := slices.Sorted(maps.Keys(w.Agents))
 	var out []adapter.Change
 	for _, repo := range s.repos(w, agents) {

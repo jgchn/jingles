@@ -219,6 +219,9 @@ type Watch struct {
 	Refresh []core.SubjectKey
 	// Last is each open subject's snapshot from the previous Poll.
 	Last map[core.SubjectKey]core.Snapshot
+	// Closed is the stored snapshot of each subject closed within ClosedWithin,
+	// so a source that lost its memory (a restart) knows which it has seen.
+	Closed map[core.SubjectKey]core.Snapshot
 	// Listed, when set, hears of each scope (Snapshot.Scope) Poll listed, with
 	// the agents whose grant reaches it, before any of its changes: an agent
 	// watches a scope from its first listing, even an empty one.

@@ -123,6 +123,17 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 	for _, s := range stored {
 		w.Last[s.Key()] = s
 	}
+	if w.ClosedWithin > 0 {
+		closed, err := e.d.Store.ClosedSnapshots(ctx, g.key.conn, g.key.kind, w.Now.Add(-w.ClosedWithin))
+		if err != nil {
+			e.d.Log.Error("reading closed snapshots", "connection", g.key.conn, "err", err)
+			return
+		}
+		w.Closed = map[core.SubjectKey]core.Snapshot{}
+		for _, s := range closed {
+			w.Closed[s.Key()] = s
+		}
+	}
 	w.Unfinished = func(k core.SubjectKey) bool { return e.unfinished(ctx, k) }
 	w.Listed = func(scope string, agents []string) {
 		for _, a := range agents {

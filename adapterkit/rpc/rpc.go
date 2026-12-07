@@ -363,6 +363,7 @@ type Watch struct {
 	Agents       map[string]adapter.Grant `json:"agents,omitempty"`
 	Refresh      []core.SubjectKey        `json:"refresh,omitempty"`
 	Last         []Wire                   `json:"last,omitempty"`
+	Closed       []Wire                   `json:"closed,omitempty"`
 	Listed       bool                     `json:"listed,omitempty"`
 	Options      map[string]any           `json:"options,omitempty"`
 	Now          time.Time                `json:"now"`

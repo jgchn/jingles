@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/adapters/github/ghcore"
 )
 
@@ -153,5 +154,50 @@ func TestListClosed(t *testing.T) {
 	// Each kind keeps its own record of what it listed.
 	if again, _ := c.ListClosed(context.Background(), ghcore.KindIssue, repo, since); len(again.Changed) != 0 {
 		t.Errorf("unchanged closed listing = %+v", again)
+	}
+}
+
+// A fresh client Seeded with the stored snapshots reports only what moved since
+// they were taken, as if it had listed them itself.
+func TestSeedSparesStoredSubjects(t *testing.T) {
+	closedPR := listed(9, 4, "")
+	closedPR["pull_request"] = map[string]any{"url": "x"}
+	f := newFake(t, map[string]any{
+		// #1 is as stored, #2 got a push, #3 is new; stored #4 is no longer open.
+		"/repos/" + repo + "/pulls":  []any{listed(1, 2, "a1"), listed(2, 2, "b2"), listed(3, 3, "c1")},
+		"/repos/" + repo + "/issues": []any{closedPR, listed(8, 4, "")},
+	})
+	pr := func(n, updated int, head, state string) core.Snapshot {
+		return &PR{Origin: DefaultOrigin, Repo: repo, Number: n, HeadSHA: head, State: state, UpdatedAt: hours(updated)}
+	}
+	seed := func(snaps ...core.Snapshot) map[core.SubjectKey]core.Snapshot {
+		m := map[core.SubjectKey]core.Snapshot{}
+		for _, s := range snaps {
+			m[s.Key()] = s
+		}
+		return m
+	}
+	// An issue of the same number is another kind's listing.
+	issue3 := &Issue{Origin: DefaultOrigin, Repo: repo, Number: 3, State: "open", UpdatedAt: hours(3)}
+
+	c := newClient(t, f)
+	c.Seed(seed(pr(1, 2, "a1", "open"), pr(2, 2, "b1", "open"), pr(4, 1, "d1", "open"), issue3))
+	open, err := c.ListPRs(context.Background(), repo)
+	if err != nil || !slices.Equal(numbers(open.Changed), []int{2, 3, 4}) {
+		t.Errorf("open listing = %+v, %v", open, err)
+	}
+	// What it listed wins over a later seed, as does a recheck.
+	c.Recheck(ghcore.KindPR, Ref{Repo: repo, Number: 1})
+	c.Seed(seed(pr(1, 2, "a1", "open"), pr(2, 1, "b1", "open")))
+	if again, _ := c.ListPRs(context.Background(), repo); !slices.Equal(numbers(again.Changed), []int{1}) {
+		t.Errorf("second listing = %+v", again)
+	}
+
+	// The closed listing has no heads: a stored merged PR still matches.
+	c = newClient(t, f)
+	c.Seed(seed(pr(9, 4, "e1", "merged")))
+	closed, err := c.ListClosed(context.Background(), ghcore.KindPR, repo, t0)
+	if err != nil || !slices.Equal(numbers(closed.Open), []int{9}) || len(closed.Changed) != 0 {
+		t.Errorf("closed listing = %+v, %v", closed, err)
 	}
 }

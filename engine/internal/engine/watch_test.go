@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jgchn/jingles/adapterkit/core"
 )
 
 // An agent watches its source connection and each connection like it that
@@ -20,5 +24,20 @@ func TestWatchesLikeConnections(t *testing.T) {
 	}
 	if want := "fake/item,fake-org/item"; strings.Join(got, ",") != want {
 		t.Errorf("watches = %v, want %s", got, want)
+	}
+}
+
+// A watch with closed_within passes the stored snapshots of subjects closed that
+// recently, so a source that restarted knows which it has seen.
+func TestWatchPassesRecentlyClosed(t *testing.T) {
+	h := newHarness(t)
+	for _, it := range []*item{{ID: "a", ClosedAt: t0.Add(-24 * time.Hour)}, {ID: "b", ClosedAt: t0.Add(-15 * 24 * time.Hour)}, {ID: "c"}} {
+		if err := h.st.PutSubject(h.ctx, it, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.step()
+	if want := []core.SubjectKey{itemKey("a")}; !slices.Equal(h.src.closed, want) {
+		t.Errorf("closed = %v, want %v", h.src.closed, want)
 	}
 }

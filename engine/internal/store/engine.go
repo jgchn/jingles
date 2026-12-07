@@ -228,8 +228,19 @@ func (s *Store) PendingPings(ctx context.Context) ([]PendingPing, error) {
 // OpenSnapshots are the stored snapshots of an origin's open subjects of one
 // kind. Closed ones are skipped: they only grow, and a watch looks at open ones.
 func (s *Store) OpenSnapshots(ctx context.Context, origin string, kind core.SubjectKind) ([]core.Snapshot, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT snapshot FROM subjects WHERE origin = ? AND kind = ?
+	return s.snapshots(ctx, `SELECT snapshot FROM subjects WHERE origin = ? AND kind = ?
 		AND open AND snapshot != '' ORDER BY subject`, origin, string(kind))
+}
+
+// ClosedSnapshots are the stored snapshots of an origin's subjects of one kind
+// closed at or after since.
+func (s *Store) ClosedSnapshots(ctx context.Context, origin string, kind core.SubjectKind, since time.Time) ([]core.Snapshot, error) {
+	return s.snapshots(ctx, `SELECT snapshot FROM subjects WHERE origin = ? AND kind = ?
+		AND NOT open AND closed_at >= ? AND snapshot != '' ORDER BY subject`, origin, string(kind), ts(since))
+}
+
+func (s *Store) snapshots(ctx context.Context, query string, args ...any) ([]core.Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
