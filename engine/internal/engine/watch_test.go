@@ -44,6 +44,58 @@ func TestWatchPassesRecentlyClosed(t *testing.T) {
 	}
 }
 
+// followerMD is an agent that runs once the watcher is done with an item's
+// version.
+const followerMD = `---
+kind: agent
+name: follower
+description: "Follows the watcher."
+runtime: claude
+tools: Read
+source: { connection: fake, kind: item, every: 1m }
+triggers:
+  after: '"watcher" in ends && ends["watcher"].end == "DONE" && new.version != last_version'
+result_line: STATUS
+ends:
+  DONE: {}
+---
+Follow the watcher.
+`
+
+// A run's end that no change at the source reports still has its subject looked
+// at again, so a trigger waiting on that end fires on the next Step.
+func TestRunEndTriggersAnotherAgentWithoutAChange(t *testing.T) {
+	h := newHarness(t, func(cfg *string, files map[string]string) {
+		*cfg += "  follower:\n    fake: { read: [] }\n"
+		files["follower.md"] = followerMD
+	})
+	h.src.changedOnly = true
+	h.src.set("a", "v1")
+	h.step()
+	h.finish("a", "DONE")
+	h.step()
+	want := []string{"first_sight/succeeded/v1", "after/running/v1"}
+	if got := h.summary("a"); !slices.Equal(got, want) {
+		t.Errorf("runs on a = %q, want %q", got, want)
+	}
+}
+
+// The agent whose run ended does not run again on its unchanged subject when it
+// is looked at again.
+func TestRunEndDoesNotRetriggerItsAgent(t *testing.T) {
+	h := newHarness(t)
+	h.src.changedOnly = true
+	h.src.set("a", "v1")
+	h.step()
+	h.finish("a", "DONE")
+	h.step()
+	h.step()
+	want := []string{"first_sight/succeeded/v1"}
+	if got := h.summary("a"); !slices.Equal(got, want) {
+		t.Errorf("runs on a = %q, want %q", got, want)
+	}
+}
+
 // A slow Poll holds up the other connections' only until its deadline. A source
 // that stops when its ctx ends gets what it found back to the engine; one that
 // does not is cut off with an alert.

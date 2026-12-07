@@ -123,6 +123,15 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 	}
 }
 
+// lookAgain has the subject's watch look at it on its next Poll, even without a
+// change.
+func (e *Engine) lookAgain(key core.SubjectKey) {
+	k := watchKey{key.Origin, key.Kind}
+	if !slices.Contains(e.refresh[k], key) {
+		e.refresh[k] = append(e.refresh[k], key)
+	}
+}
+
 // poll builds one watch's Watch and polls it, all within the poll timeout.
 func (e *Engine) poll(ctx context.Context, cfg *config.Config, g watchGroup) ([]adapter.Change, error) {
 	listedCtx := ctx // Listed records after the Poll, outside its timeout

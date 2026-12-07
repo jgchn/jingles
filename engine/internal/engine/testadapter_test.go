@@ -73,6 +73,9 @@ type fakeSource struct {
 	// stall, when set, runs first in each Poll; a Poll it answers false for
 	// returns nothing.
 	stall func(ctx context.Context) bool
+	// changedOnly reports only items new or of a new version since Last, and
+	// those in Refresh, as a source with a cheap listing does.
+	changedOnly bool
 }
 
 func newFakeSource() *fakeSource { return &fakeSource{items: map[string]*item{}} }
@@ -100,6 +103,9 @@ func (s *fakeSource) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Chang
 	var out []adapter.Change
 	for _, id := range slices.Sorted(maps.Keys(s.items)) {
 		it := *s.items[id]
+		if last, ok := w.Last[it.Key()]; s.changedOnly && ok && last.Version() == it.Ver && !slices.Contains(w.Refresh, it.Key()) {
+			continue
+		}
 		out = append(out, adapter.Change{Key: it.Key(), Old: w.Last[it.Key()], New: &it, Agents: agents})
 	}
 	return out, nil
