@@ -277,6 +277,7 @@ func serve(ctx context.Context, o options) error {
 		}
 		died <- loopEnded(ctx, "engine loop")
 	}()
+	go eng.WatchStalls(ctx)
 	log.Info("controller started", "namespace", ns, "connections", slices.Sorted(maps.Keys(first.Connections)))
 
 	var failure error
