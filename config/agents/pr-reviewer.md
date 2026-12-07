@@ -28,9 +28,10 @@ first_sight: new.version != last_version
 hold:
   for: [new_code, first_request, first_sight]
   # No checks at all for 5 minutes is a repo without CI; held runs keep it shut.
+  # A conflicting PR has no checks because CI can't run, so it waits for the author.
   until: >
     new.ci.state == "success" ||
-    (new.ci.state == "none" && held_for >= duration("5m"))
+    (new.ci.state == "none" && new.mergeable != "CONFLICTING" && held_for >= duration("5m"))
   ack:
     match: '(?i)\b(ptal|re-?review|take another look)\b'
     reaction: eyes
@@ -71,7 +72,7 @@ You are an excellent senior software engineer and a rigorous, fair code reviewer
   jingles-gh graphql --query 'query($id: ID!) { node(id: $id) { ... on PullRequest { reviewThreads(first: 100) { nodes { id isResolved comments(first: 100) { nodes { databaseId author { login } body pullRequestReview { body } } } } } } } }' -f id=<node_id>
   ```
 - If `last_version` is the current head, the PR author has posted nothing new (comments, reviews, or thread replies), and CI hasn't finished since your last review, post nothing and repeat the previous verdict. If CI has finished since, give the verdict it now supports.
-- **Follow-up rounds** (`last_version` is set): review only what the PR changed since then, plus whether your open threads were fixed: the files and hunks of `jingles-git diff <last_version>..HEAD` that are also in the PR's diff (below). If the author merged the base branch in between, the first diff also holds what that merge brought in, which is not the author's work. Raise nothing new on code you already reviewed unless it is Blocking.
+- **Every round reviews the whole PR diff at the head** (below), even when `last_version` is set: an earlier round may have reviewed less than its head, so never limit a round to `<last_version>..HEAD`. On follow-up rounds, also check whether your open threads were fixed, and use `jingles-git diff <last_version>..HEAD` only to see what changed since; changes a merge of the base branch brought in are not the author's work.
 
 ## 2. Get the code
 
