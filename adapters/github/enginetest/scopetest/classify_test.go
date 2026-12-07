@@ -86,6 +86,7 @@ func TestClassification(t *testing.T) {
 		{"assign me", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{owner}}, "issue.assign.me"},
 		{"assign me, any case", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{"JGChn"}}, "issue.assign.me"},
 		{"assign someone", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{"erin"}}, "issue.assign"},
+		{"assign the author", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{"Frank"}}, "issue.assign.author"},
 		{"assign two", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{owner, "erin"}}, ""},
 		{"assign with more", "issue", "POST", is + "/assignees", map[string]any{"assignees": []string{"erin"}, "x": 1}, ""},
 		{"unassign", "issue", "DELETE", is + "/assignees", map[string]any{"assignees": []string{owner}}, ""},

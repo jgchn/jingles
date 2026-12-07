@@ -65,6 +65,7 @@ agents:
         - issue.close: { scope: stale, max: 1 }
         - issue.reopen: { scope: jingles-closed, max: 1 }
         - issue.assign.me: { scope: unowned, max: 1 }
+        - issue.assign.author: { scope: unowned, max: 1 }
         - issue.assign: { scope: consented, max: 1 }
   issue-implementer:
     github:
@@ -274,8 +275,8 @@ connections:
       issue.label:
         rest:
           - { method: POST, path: "/repos/{repo}/issues/{number}/labels", when: 'request.body.all(k, k == "labels")' }
-      # Assigning me and assigning someone else follow different rules, so they are
-      # two actions; each takes exactly one login.
+      # Assigning me, the issue's author, and anyone else follow different rules, so
+      # they are three actions; each takes exactly one login.
       issue.assign.me:
         rest:
           - method: POST
@@ -289,7 +290,17 @@ connections:
             path: "/repos/{repo}/issues/{number}/assignees"
             when: >
               subject.kind == "issue" && request.body.all(k, k == "assignees") &&
-              request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() != me.lowerAscii()
+              request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() != me.lowerAscii() &&
+              request.body.assignees[0].lowerAscii() != subject.author.lowerAscii()
+      # The issue's author, who offered to take it in the thread.
+      issue.assign.author:
+        rest:
+          - method: POST
+            path: "/repos/{repo}/issues/{number}/assignees"
+            when: >
+              subject.kind == "issue" && request.body.all(k, k == "assignees") &&
+              request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() != me.lowerAscii() &&
+              request.body.assignees[0].lowerAscii() == subject.author.lowerAscii()
       # Not granted: no agent files issues today.
       issue.create:
         rest: [{ method: POST, path: "/repos/{repo}/issues" }]
@@ -446,8 +457,8 @@ connections:
           subject.state == "closed" && closed != null && said != null && said.run_id == run.id &&
           !timeline.exists(e, e.event == "reopened" && timestamp(e.created_at) > timestamp(closed.created_at))
 
-      # issue_actions._check for assigning me: the issue is open, has no other
-      # assignee, and no open PR links it.
+      # issue_actions._check for assigning me, or the author who offered: the issue
+      # is open, has no assignee but me, and no open PR links it.
       unowned:
         fetch:
           issue:
