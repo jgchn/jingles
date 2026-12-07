@@ -52,8 +52,8 @@ Requires Go (the version in `engine/go.mod`) and Python 3.12 or newer.
 
 ```bash
 make go-test       # every Go module's tests, and the module boundaries; no network, cluster, or real credentials needed
-make go-vet
-make go-fmt-check
+make go-vet        # go vet ./... in every Go module
+make go-fmt-check  # fail if gofmt would change any file in a Go module
 make test-agents   # the script agents' tests, in a .venv with pytest (make venv)
 make lint          # ruff check and ruff format --check over the script agents and their tests
 make fmt           # auto-fix lint and formatting
