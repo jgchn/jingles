@@ -78,6 +78,7 @@ func (d *Delivery) Deliver(ctx context.Context, del ghapi.Delivery) (*ghcore.Res
 	if err != nil {
 		return nil, &ghapi.RefusalError{Status: http.StatusForbidden, Reason: err.Error()}
 	}
+	d.keepToDiff(ctx, dr, del.Marker)
 	if err := d.createDraft(ctx, dr); err != nil {
 		return nil, fmt.Errorf("cannot record the review: %w", err)
 	}
@@ -245,6 +246,55 @@ func (d *Delivery) newDraft(del ghapi.Delivery) (*Draft, error) {
 		Event: event, Body: body, Comments: raw, Mode: string(del.Mode), Status: DraftSending,
 		Marker: del.Marker.String(), Created: now, Updated: now,
 	}, nil
+}
+
+// keepToDiff moves dr's inline comments on paths outside the PR's diff into its
+// body, which m marks again: GitHub refuses a whole review over one such path
+// ("Path could not be resolved"), and the other comments would go with it. If
+// the PR's files cannot be listed, the comments go as sent.
+func (d *Delivery) keepToDiff(ctx context.Context, dr *Draft, m markers.Marker) {
+	var comments []map[string]any
+	if err := json.Unmarshal(dr.Comments, &comments); err != nil || len(comments) == 0 {
+		return
+	}
+	files, err := d.prFiles(ctx, dr.Subject)
+	if err != nil {
+		d.log().Warn("review delivery: cannot list the PR's files, so the comments go as sent", "subject", dr.Subject, "err", err)
+		return
+	}
+	kept, moved := []map[string]any{}, []string{}
+	for _, c := range comments {
+		if path, _ := c["path"].(string); files[path] {
+			kept = append(kept, c)
+		} else {
+			moved = append(moved, outsideDiff(c))
+		}
+	}
+	if len(moved) == 0 {
+		return
+	}
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		return
+	}
+	dr.Comments = raw
+	body := strings.TrimSpace(markers.StripComments(dr.Body))
+	dr.Body = markers.WithMarker(body+"\n\n"+strings.Join(moved, "\n\n"), m)
+}
+
+// outsideDiff is an inline comment written out for the review body.
+func outsideDiff(c map[string]any) string {
+	path, _ := c["path"].(string)
+	body, _ := c["body"].(string)
+	where := "`" + path + "`"
+	if line, ok := c["line"].(float64); ok {
+		if start, ok := c["start_line"].(float64); ok && start != line {
+			where += fmt.Sprintf(" lines %d-%d", int(start), int(line))
+		} else {
+			where += fmt.Sprintf(" line %d", int(line))
+		}
+	}
+	return fmt.Sprintf("On %s, outside this PR's diff:\n\n%s", where, strings.TrimSpace(markers.StripComments(body)))
 }
 
 // post sends an auto-mode review as a submitted review. GitHub refuses any new
