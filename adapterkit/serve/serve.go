@@ -302,7 +302,16 @@ func (s *server) poll(src adapter.Source, r *http.Request, req *rpc.Watch) (rpc.
 			resp.Listed = append(resp.Listed, rpc.Listed{Scope: scope, Agents: slices.Clone(agents)})
 		}
 	}
-	changes, err := src.Poll(r.Context(), w)
+	ctx := r.Context()
+	if req.Budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, req.Budget)
+		defer cancel()
+	}
+	changes, err := src.Poll(ctx, w)
+	if ctx.Err() != nil && r.Context().Err() == nil {
+		s.c.Log.Warn("adapter: poll ran out of its budget; the next poll goes on", "kind", w.Kind, "budget", req.Budget, "changes", len(changes))
+	}
 	resp.Error = rpc.ErrorOf(err)
 	resp.Changes = []rpc.Change{}
 	for _, c := range changes {

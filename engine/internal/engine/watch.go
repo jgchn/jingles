@@ -89,59 +89,14 @@ func watchEvery(agents []*agentfile.Agent) time.Duration {
 	return every
 }
 
+// PollTimeout bounds one watch's Poll, so a slow connection does not hold up
+// the others: the source returns what it has by then and goes on next time.
+const PollTimeout = 2 * time.Minute
+
 // watchOne polls one watch and evaluates its agents on each subject it reports.
 // What the core fails to store or evaluate is looked at again next time.
 func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g watchGroup) {
-	src, err := e.d.Sources.Source(ctx, g.key.conn)
-	if err != nil {
-		e.adapterAlerts(ctx, g.key.conn, nil, err)
-		return
-	}
-	w := adapter.Watch{Kind: g.key.kind, ClosedWithin: closedWithin(g.agents), Agents: map[string]adapter.Grant{},
-		Refresh: e.refresh[g.key], Last: map[core.SubjectKey]core.Snapshot{}, Options: map[string]any{}, Now: e.now()}
-	for _, a := range g.agents {
-		w.Agents[a.Name] = cfg.AdapterGrant(a.Name, g.key.conn)
-		if a.Source.Options != nil {
-			w.Options[a.Name] = a.Source.Options
-		}
-		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
-		if err != nil {
-			e.d.Log.Error("reading held subjects", "agent", a.Name, "err", err)
-			return
-		}
-		for _, k := range held {
-			if k.Origin == g.key.conn && k.Kind == g.key.kind && !slices.Contains(w.Refresh, k) {
-				w.Refresh = append(w.Refresh, k)
-			}
-		}
-	}
-	stored, err := e.d.Store.OpenSnapshots(ctx, g.key.conn, g.key.kind)
-	if err != nil {
-		e.d.Log.Error("reading open snapshots", "connection", g.key.conn, "err", err)
-		return
-	}
-	for _, s := range stored {
-		w.Last[s.Key()] = s
-	}
-	if w.ClosedWithin > 0 {
-		closed, err := e.d.Store.ClosedSnapshots(ctx, g.key.conn, g.key.kind, w.Now.Add(-w.ClosedWithin))
-		if err != nil {
-			e.d.Log.Error("reading closed snapshots", "connection", g.key.conn, "err", err)
-			return
-		}
-		w.Closed = map[core.SubjectKey]core.Snapshot{}
-		for _, s := range closed {
-			w.Closed[s.Key()] = s
-		}
-	}
-	w.Unfinished = func(k core.SubjectKey) bool { return e.unfinished(ctx, k) }
-	w.Listed = func(scope string, agents []string) {
-		for _, a := range agents {
-			e.watchedSince(ctx, a, g.key.conn, scope) // recorded at the first listing, before any subject
-		}
-	}
-	changes, err := src.Poll(ctx, w)
-	delete(e.refresh, g.key)
+	changes, err := e.poll(ctx, cfg, g)
 	e.pollAlerts(ctx, g.key.conn, err)
 	again := func(k core.SubjectKey) {
 		if !slices.Contains(e.refresh[g.key], k) {
@@ -166,6 +121,63 @@ func (e *Engine) watchOne(ctx context.Context, cfg *config.Config, p pinned, g w
 			}
 		}
 	}
+}
+
+// poll builds one watch's Watch and polls it, all within the poll timeout.
+func (e *Engine) poll(ctx context.Context, cfg *config.Config, g watchGroup) ([]adapter.Change, error) {
+	listedCtx := ctx // Listed records after the Poll, outside its timeout
+	ctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
+	defer cancel()
+	src, err := e.d.Sources.Source(ctx, g.key.conn)
+	if err != nil {
+		return nil, err
+	}
+	w := adapter.Watch{Kind: g.key.kind, ClosedWithin: closedWithin(g.agents), Agents: map[string]adapter.Grant{},
+		Refresh: e.refresh[g.key], Last: map[core.SubjectKey]core.Snapshot{}, Options: map[string]any{}, Now: e.now()}
+	for _, a := range g.agents {
+		w.Agents[a.Name] = cfg.AdapterGrant(a.Name, g.key.conn)
+		if a.Source.Options != nil {
+			w.Options[a.Name] = a.Source.Options
+		}
+		held, err := e.d.Store.HeldSubjects(ctx, a.Name)
+		if err != nil {
+			e.d.Log.Error("reading held subjects", "agent", a.Name, "err", err)
+			return nil, nil
+		}
+		for _, k := range held {
+			if k.Origin == g.key.conn && k.Kind == g.key.kind && !slices.Contains(w.Refresh, k) {
+				w.Refresh = append(w.Refresh, k)
+			}
+		}
+	}
+	stored, err := e.d.Store.OpenSnapshots(ctx, g.key.conn, g.key.kind)
+	if err != nil {
+		e.d.Log.Error("reading open snapshots", "connection", g.key.conn, "err", err)
+		return nil, nil
+	}
+	for _, s := range stored {
+		w.Last[s.Key()] = s
+	}
+	if w.ClosedWithin > 0 {
+		closed, err := e.d.Store.ClosedSnapshots(ctx, g.key.conn, g.key.kind, w.Now.Add(-w.ClosedWithin))
+		if err != nil {
+			e.d.Log.Error("reading closed snapshots", "connection", g.key.conn, "err", err)
+			return nil, nil
+		}
+		w.Closed = map[core.SubjectKey]core.Snapshot{}
+		for _, s := range closed {
+			w.Closed[s.Key()] = s
+		}
+	}
+	w.Unfinished = func(k core.SubjectKey) bool { return e.unfinished(ctx, k) }
+	w.Listed = func(scope string, agents []string) {
+		for _, a := range agents {
+			e.watchedSince(listedCtx, a, g.key.conn, scope) // recorded at the first listing, before any subject
+		}
+	}
+	changes, err := src.Poll(ctx, w)
+	delete(e.refresh, g.key)
+	return changes, err
 }
 
 // pollAlerts alerts each failure a Poll reported, by its alert kind, else by the

@@ -33,7 +33,9 @@ type Source interface {
 	// left out, not reported as gone. Poll is called once per kind for all the
 	// agents watching it, since a listing reports each change once. An error
 	// reports what it could not look at (as *Alert when it has an alert kind);
-	// the changes returned with it are still good.
+	// the changes returned with it are still good. When ctx ends, Poll returns
+	// what it has so far, with no error for what it did not get to, and looks
+	// at the rest on the next Poll.
 	Poll(ctx context.Context, w Watch) ([]Change, error)
 }
 

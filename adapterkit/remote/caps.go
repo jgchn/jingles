@@ -66,11 +66,16 @@ func (s source) Kinds() []adapter.KindSchema { return s.c.info.Kinds }
 // Poll sends w as data. Its Unfinished becomes the subjects of Last and
 // Refresh it reports true for, the only ones a source closes on its own; its
 // Listed hears the scopes the adapter listed, in order, before Poll returns.
-// Each change's Old is w.Last's snapshot of its key.
+// Each change's Old is w.Last's snapshot of its key. With a deadline on ctx, the
+// adapter gets four fifths of the time left as its budget, so what it found
+// before its budget ran out comes back before ctx ends.
 func (s source) Poll(ctx context.Context, w adapter.Watch) ([]adapter.Change, error) {
 	req := rpc.Watch{
 		Kind: w.Kind, ClosedWithin: w.ClosedWithin, Agents: w.Agents, Refresh: w.Refresh,
 		Listed: w.Listed != nil, Options: w.Options, Now: w.Now,
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		req.Budget = max(time.Until(dl)*4/5, time.Millisecond)
 	}
 	keys := sortedKeys(w.Last)
 	var err error

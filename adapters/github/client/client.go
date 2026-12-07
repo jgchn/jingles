@@ -214,7 +214,8 @@ func (c *Client) GraphQL(ctx context.Context, req ghcore.GraphQLRequest) (*ghcor
 }
 
 // send makes the call, waiting out rate limits (any method) and retrying 5xx and
-// transport errors (GET only, since a POST may have landed).
+// transport errors (GET only, since a POST may have landed). A wait that would
+// pass ctx's deadline fails the call at once.
 func (c *Client) send(ctx context.Context, token ghcore.Token, method, path string, body []byte, hdr http.Header) (*ghcore.Response, error) {
 	auth, err := c.auth(token)
 	if err != nil {
@@ -238,6 +239,9 @@ func (c *Client) send(ctx context.Context, token ghcore.Token, method, path stri
 			wait = backoff(attempt)
 		default:
 			return resp, nil
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+			return nil, fmt.Errorf("github: %s %s: waiting %s would pass the deadline: %w", method, path, wait.Round(time.Second), context.DeadlineExceeded)
 		}
 		if err := c.sleep(ctx, wait); err != nil {
 			return nil, err

@@ -144,3 +144,92 @@ func TestPollAfterReopenSnapshotsOnlyChanges(t *testing.T) {
 		t.Errorf("changes %v, snapshot requests %v; want %v", got, snapped, want)
 	}
 }
+
+// A Poll that runs out of time returns what it snapshotted, with no error, and
+// the next Poll snapshots what it did not get to: whether ctx ends mid-request,
+// or a rate-limit wait would outlast its deadline.
+func TestPollOutOfTimeGoesOnNextPoll(t *testing.T) {
+	const repo = "o/r"
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// stall answers #2's snapshot on the first Poll, given that Poll's cancel.
+		stall func(w http.ResponseWriter, r *http.Request, cancel context.CancelFunc)
+	}{
+		{"ctx ends", func(_ http.ResponseWriter, r *http.Request, cancel context.CancelFunc) {
+			cancel()
+			<-r.Context().Done()
+		}},
+		{"rate limited past the deadline", func(w http.ResponseWriter, _ *http.Request, _ context.CancelFunc) {
+			w.Header().Set("Retry-After", "120") // under MaxWait, past the deadline
+			w.WriteHeader(http.StatusTooManyRequests)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var open []any
+			for n := 1; n <= 3; n++ {
+				open = append(open, map[string]any{"number": n, "updated_at": t0, "state": "open", "user": map[string]any{"login": "x"}})
+			}
+			var mu sync.Mutex
+			var snapped []string
+			stalled := false
+			var cancel context.CancelFunc
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body any = []any{}
+				switch {
+				case r.URL.Path == "/repos/"+repo+"/issues":
+					body = open
+				case !strings.HasSuffix(r.URL.Path, "/comments"):
+					mu.Lock()
+					stall := !stalled && strings.HasSuffix(r.URL.Path, "/issues/2")
+					stalled = stalled || stall
+					if !stall {
+						snapped = append(snapped, r.URL.Path)
+					}
+					mu.Unlock()
+					if stall {
+						tc.stall(w, r, cancel)
+						return
+					}
+					n, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+					body = open[n-1]
+				}
+				json.NewEncoder(w).Encode(body)
+			}))
+			defer srv.Close()
+			client, err := ghclient.New(ghclient.Options{Owner: "jgchn", BaseURL: srv.URL, Tokens: ghclient.Tokens{Read: "r"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, err := ghadapter.NewSource(client, adapter.Connection{Name: ghclient.DefaultOrigin, Owner: "jgchn", Scope: []string{repo}}, core.NewFakeClock(t0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := adapter.Watch{Kind: ghcore.KindIssue, Agents: map[string]adapter.Grant{"a": {}}}
+			poll := func() []int {
+				t.Helper()
+				var ctx context.Context
+				ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				changes, err := src.Poll(ctx, w)
+				if err != nil {
+					t.Fatalf("Poll: %v", err)
+				}
+				var got []int
+				for _, c := range changes {
+					got = append(got, ghclient.RefOf(c.Key).Number)
+				}
+				return got
+			}
+			if got := poll(); !slices.Equal(got, []int{1}) {
+				t.Errorf("first Poll's changes = %v, want [1]", got)
+			}
+			if got := poll(); !slices.Equal(got, []int{2, 3}) {
+				t.Errorf("second Poll's changes = %v, want [2 3]", got)
+			}
+			if want := []string{"/repos/o/r/issues/1", "/repos/o/r/issues/2", "/repos/o/r/issues/3"}; !slices.Equal(snapped, want) {
+				t.Errorf("snapshot requests %v, want %v", snapped, want)
+			}
+		})
+	}
+}
