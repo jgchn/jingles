@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -413,8 +414,20 @@ func TestKustomize(t *testing.T) {
 	if p := get(svc, "spec", "ports", 1); get(p, "name") != "api-proxy" || get(p, "port") != 8082 {
 		t.Errorf("Service ports: %v", get(svc, "spec", "ports"))
 	}
-	if p := get(svc, "spec", "ports", 2); get(p, "name") != "host-api" || get(p, "port") != 8083 {
-		t.Errorf("Service ports: %v", get(svc, "spec", "ports"))
+	if len(get(svc, "spec", "ports").([]any)) != 2 || get(svc, "spec", "publishNotReadyAddresses") != nil {
+		t.Errorf("jingles-controller-internal must serve only 8081 and 8082, and only once the controller is Ready: %v", get(svc, "spec"))
+	}
+	// Adapters call the host API during the controller's startup reconcile,
+	// before its pod is Ready.
+	hostSvc := find(t, objs, "Service", "jingles-controller-host")
+	if get(hostSvc, "spec", "publishNotReadyAddresses") != true {
+		t.Errorf("jingles-controller-host must publish the controller before it is Ready: %v", get(hostSvc, "spec"))
+	}
+	if p := get(hostSvc, "spec", "ports"); len(p.([]any)) != 1 || get(p, 0, "name") != "host-api" || get(p, 0, "port") != 8083 {
+		t.Errorf("jingles-controller-host ports: %v", p)
+	}
+	if u, _ := url.Parse(hostURL); u == nil || u.Hostname() != get(hostSvc, "metadata", "name") || u.Port() != "8083" {
+		t.Errorf("adapters' JINGLES_HOST_URL %s is not jingles-controller-host's 8083", hostURL)
 	}
 
 	agent := find(t, objs, "NetworkPolicy", "jingles-agent-egress")

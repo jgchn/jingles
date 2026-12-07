@@ -1,8 +1,6 @@
 # The controller as agent pods reach it (cluster.controller_internal_url): the sandbox
-# API on 8081 and api-proxy on 8082 (cluster.api_proxy_port); and as adapter pods reach
-# it, the host API on 8083 (cluster.host_api_port). Not routed; the
-# jingles-controller-ingress NetworkPolicy admits only agent pods to the first two and
-# only adapter pods to the host API.
+# API on 8081 and api-proxy on 8082 (cluster.api_proxy_port). Not routed; the
+# jingles-controller-ingress NetworkPolicy admits only agent pods to them.
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,6 +16,22 @@ spec:
     - name: api-proxy
       port: 8082
       targetPort: api-proxy
+---
+# The controller as adapter pods reach it: the host API on 8083
+# (cluster.host_api_port). The controller serves it before its startup reconcile
+# and turns Ready only after, and adapters call it during that reconcile, so this
+# Service publishes the pod before it is Ready. Not routed; the
+# jingles-controller-ingress NetworkPolicy admits only adapter pods to it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jingles-controller-host
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: jingles
+    jingles.io/role: controller
+  ports:
     - name: host-api
       port: 8083
       targetPort: host-api

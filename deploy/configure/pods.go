@@ -31,7 +31,7 @@ const (
 	secretsDir     = "/var/run/jingles/connections"
 	adapterPort    = 8090
 	adapterHealth  = 8091
-	hostURL        = "http://jingles-controller-internal:8083"
+	hostURL        = "http://jingles-controller-host:8083" // published before the controller is Ready
 	sourceLabel    = "jingles.io/adapter-source"
 	connLabel      = "jingles.io/connection"
 	adapterSA      = "jingles-adapter"

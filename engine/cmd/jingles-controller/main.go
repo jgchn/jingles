@@ -218,7 +218,9 @@ func serve(ctx context.Context, o options) error {
 	health.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	c := first.Cluster
 	// The host API is last: it serves before the startup reconcile, since
-	// adapters may call it while they settle their work.
+	// adapters may call it while they settle their work. They reach it through
+	// Service jingles-controller-host, which publishes the pod before it is
+	// Ready; /healthz serves only after the reconcile.
 	servers := []*http.Server{
 		{Addr: port(c.HealthPort), Handler: health},
 		{Addr: port(c.APIProxyPort), Handler: px},
