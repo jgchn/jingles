@@ -95,7 +95,7 @@ type Engine struct {
 	d         Deps
 	lastWatch map[watchKey]time.Time
 	// refresh are the subjects each watch looks at again on its next Poll, since
-	// storing or evaluating their last change failed.
+	// storing or evaluating their last change failed, or a run on them ended.
 	refresh   map[watchKey][]core.SubjectKey
 	lastPrune time.Time
 	// lastUpkeep is when each connection's Upkeep last ticked.

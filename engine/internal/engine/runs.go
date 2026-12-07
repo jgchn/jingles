@@ -178,6 +178,9 @@ func (e *Engine) applyRunEnd(ctx context.Context, cfg *config.Config, p pinned, 
 	if err := e.d.Store.MarkEndApplied(ctx, r.ID); err != nil {
 		e.d.Log.Error("recording a run's end as carried out", "run", r.ID, "err", err)
 	}
+	// Another agent's trigger may wait on this end (ends, last_end), which no
+	// change at the source reports: the subject's watch looks at it again.
+	e.lookAgain(r.Subject)
 }
 
 // applyMissedEnds carries out the ends of succeeded runs a crash left undone,
