@@ -311,7 +311,9 @@ func (s *Source) alsoSnapshot(ctx context.Context, w adapter.Watch, repo string,
 			case strings.EqualFold(pr.AuthorLogin, s.set.Owner):
 				// Mine, for a base that moves it into a conflict: snapshotted
 				// only when its pull moved, unless its CI failed, as a rerun
-				// turns it pending on the same head.
+				// turns it pending on the same head. A rerun that fails a
+				// passed CI on the same head goes unseen until the pull moves,
+				// as for others' PRs: the cost of not snapshotting every cycle.
 				if pr.CI.State == ghclient.CIFailure {
 					poll(pr.Ref(), nil)
 				} else {
