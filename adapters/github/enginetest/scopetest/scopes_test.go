@@ -624,6 +624,35 @@ func TestScopeUnowned(t *testing.T) {
 	}
 }
 
+// The issue's author, who offered to take it, is assigned like me: only while
+// the issue is unowned. Anyone else still needs consent.
+func TestScopeAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		assignees []any
+		refused   string
+	}{
+		{"unowned", nil, ""},
+		{"mine", []any{usr(owner)}, ""},
+		{"someone else's", []any{usr("erin")}, "scope unowned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.issue("frank")
+			h.gh.on("GET "+isPath, map[string]any{"state": "open", "assignees": orList(tc.assignees)})
+			h.gh.on("GET "+isPath+"/timeline", []any{})
+			h.gh.on("POST "+isPath+"/assignees", map[string]any{"assignees": []any{usr("frank")}})
+			token, _ := h.run("issue-reviewer")
+			res := h.do(token, "POST", isPath+"/assignees", map[string]any{"assignees": []string{"frank"}})
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+}
+
 func TestScopeConsented(t *testing.T) {
 	reaction := func(login, content string) map[string]any {
 		return map[string]any{"user": usr(login), "content": content}

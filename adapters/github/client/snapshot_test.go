@@ -478,6 +478,8 @@ func TestIssueSnapshot(t *testing.T) {
 			map[string]any{"id": 1, "user": usr("erin"), "body": "same here", "created_at": at(2)},
 			map[string]any{"id": 2, "user": usr(owner), "body": "Closing.\n\n<!-- issue-reviewer run=4 -->", "created_at": at(3)},
 			map[string]any{"id": 3, "user": usr("stale[bot]"), "body": "stale", "created_at": at(4)},
+			// My own comment, not Jingles', is a person's follow-up too.
+			map[string]any{"id": 4, "user": usr(owner), "body": "Still seeing this on main.", "created_at": at(5)},
 		},
 	}
 	c := newClient(t, newFake(t, routes))
@@ -488,7 +490,7 @@ func TestIssueSnapshot(t *testing.T) {
 	if is.Repo != repo || is.Number != 5 || is.NodeID != "I_5" || is.Title != "Crash on start" || is.AuthorLogin != "frank" ||
 		is.State != "closed" || is.StateReason != "not_planned" ||
 		!slices.Equal(is.Labels, []string{"bug", "triage"}) || !slices.Equal(is.Assignees, []string{owner, "erin"}) ||
-		!is.HumanActivityAt.Equal(hours(2)) || !is.CreatedAt.Equal(hours(0)) || !is.UpdatedAt.Equal(hours(9)) ||
+		!is.HumanActivityAt.Equal(hours(5)) || !is.CreatedAt.Equal(hours(0)) || !is.UpdatedAt.Equal(hours(9)) ||
 		!is.ClosedAt.Equal(hours(8)) || is.ClosedBy != owner {
 		t.Errorf("IssueSnapshot = %+v", is)
 	}
