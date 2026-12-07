@@ -386,6 +386,46 @@ func TestCreateRefIsRefused(t *testing.T) {
 	}
 }
 
+// TestCreateRefFromABaseTheDefaultBranchMovedPast is an issue run, which has no
+// version, that built on main before main moved on.
+func TestCreateRefFromABaseTheDefaultBranchMovedPast(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		base   func(s *setup, start, moved string) string
+		status int
+		want   string
+	}{
+		{name: "pushed", base: func(_ *setup, start, _ string) string { return start }},
+		{name: "base off the default branch", base: func(s *setup, _, _ string) string { return s.head },
+			status: http.StatusConflict, want: "no longer on main"},
+		{name: "commit not on the base", base: func(_ *setup, _, moved string) string { return moved },
+			status: http.StatusForbidden, want: "does not descend"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSetup(t, ghcore.KindIssue)
+			start := s.run.Version
+			s.run.Version = ""
+			commit(t, s.worktree, "a.go", "package a // changed\n", "Change a\n\nAssisted-by: Claude Code")
+			c := s.bundle(t, start)
+			git(t, s.seed, "checkout", "-q", "main")
+			moved := commit(t, s.seed, "m.go", "package m\n", "Merge another PR")
+			git(t, s.seed, "push", "-q", s.origin, "main")
+			_, err := s.p.Push(ctx, s.run, ghcore.PushRequest{Commit: c, Branch: "jingles/issue-7", Create: true, Base: tc.base(s, start, moved)})
+			got := s.originRef(t, "refs/heads/jingles/issue-7")
+			if tc.status == 0 {
+				if err != nil || got != c {
+					t.Fatalf("Push = %v, branch at %q, want %s", err, got, c)
+				}
+				return
+			}
+			refused(t, err, tc.status, tc.want)
+			if got != "" {
+				t.Error("the branch was created")
+			}
+		})
+	}
+}
+
 func TestCreateRefNeedsAPattern(t *testing.T) {
 	s := newSetup(t, ghcore.KindIssue)
 	s.p.BranchPattern = nil

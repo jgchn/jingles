@@ -20,7 +20,7 @@ import (
 // jingles-push [--create BRANCH]: bundle the commits HEAD gained into BundleFile in
 // the run dir and ask api-proxy for the built-in push. Without --create it
 // fast-forwards the PR head; with it, it creates BRANCH from the default branch's
-// tip. The controller checks the bundle itself and never trusts what this says
+// tip it built on, sent as the base. The controller checks the bundle itself and never trusts what this says
 // about it. Uncommitted changes are left behind.
 
 // PushUsage is printed on any argument jingles-push does not accept.
@@ -32,33 +32,32 @@ var branchRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
 const defaultTip = "refs/remotes/origin/HEAD"
 
 // Bundle writes the commits HEAD gained over base, minus any the mirror's
-// branches already have, to path. It returns HEAD's full sha.
-func Bundle(worktree, base, path string) (string, error) {
+// branches already have, to path. It returns the full shas of HEAD and base.
+func Bundle(worktree, base, path string) (string, string, error) {
 	git := func(args ...string) (string, error) {
 		argv := GitArgv(args[0], args[1:], false)
 		return podkit.RunGit(worktree, argv[1:]...)
 	}
 	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	base, err = git("rev-parse", "--verify", base+"^{commit}")
-	if err != nil {
-		return "", err
+	if base, err = git("rev-parse", "--verify", base+"^{commit}"); err != nil {
+		return "", "", err
 	}
 	if head == base {
-		return "", errors.New("nothing to push: HEAD has no new commits (commit with jingles-git commit first)")
+		return "", "", errors.New("nothing to push: HEAD has no new commits (commit with jingles-git commit first)")
 	}
 	if _, err := git("merge-base", "--is-ancestor", base, head); err != nil {
-		return "", fmt.Errorf("HEAD does not descend from %s, so it cannot be pushed", base)
+		return "", "", fmt.Errorf("HEAD does not descend from %s, so it cannot be pushed", base)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", "", err
 	}
 	if _, err := git("bundle", "create", "-q", path, "HEAD", "--not", base, "--remotes"); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return head, nil
+	return head, base, nil
 }
 
 // PushMain is jingles-push; it returns the exit code.
@@ -102,8 +101,15 @@ func PushMain(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return fail(podkit.ExitUsage, "%v", err)
 	}
-	if req.Commit, err = Bundle(worktree, base, filepath.Join(vals[0], ghcore.BundleFile)); err != nil {
+	head, baseSHA, err := Bundle(worktree, base, filepath.Join(vals[0], ghcore.BundleFile))
+	if err != nil {
 		return fail(podkit.ExitFailed, "%v", err)
+	}
+	req.Commit = head
+	if req.Create {
+		// The default branch may move before the push; the adapter checks the
+		// commit against the base it was built on.
+		req.Base = baseSHA
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

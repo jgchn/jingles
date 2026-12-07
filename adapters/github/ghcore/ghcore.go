@@ -32,6 +32,10 @@ type PushRequest struct {
 	Commit string `json:"commit"`           // the full sha the bundle ends at
 	Branch string `json:"branch,omitempty"` // create-ref only: the new branch name
 	Create bool   `json:"create,omitempty"`
+	// Base, create-ref only, is the default branch commit the run built on. The
+	// adapter checks it is still on the default branch; without it, the commit
+	// must descend from the default branch's tip at push time.
+	Base string `json:"base,omitempty"`
 }
 
 // PushResult is the answer to a PushRequest that was carried out.

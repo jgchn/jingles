@@ -36,7 +36,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&pr); err != nil {
-		p.refuse(ctx, w, c, deny("bad push request: want a JSON object with commit, branch, and create"))
+		p.refuse(ctx, w, c, deny("bad push request: want a JSON object with commit, branch, create, and base"))
 		return
 	}
 	builtin := ghconf.BuiltinPush
@@ -51,7 +51,7 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	req := &Request{
 		Action: action, Method: http.MethodPost, Path: ghcore.PushPath,
 		Repo: ghclient.RefOf(c.run.Subject).Repo, Number: ghclient.RefOf(c.run.Subject).Number,
-		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create},
+		Body: map[string]any{"commit": pr.Commit, "branch": pr.Branch, "create": pr.Create, "base": pr.Base},
 	}
 	c.entry.Action, c.entry.Summary = req.Action, req.Action+": push "+pr.Commit
 	switch {
@@ -61,8 +61,11 @@ func (p *API) servePush(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	case pr.Create && pr.Branch == "":
 		p.refuse(ctx, w, c, deny("a create-ref push names its branch"))
 		return
-	case !pr.Create && pr.Branch != "":
-		p.refuse(ctx, w, c, deny("pr.push pushes the PR's own branch; it takes no branch"))
+	case pr.Base != "" && !fullSHA.MatchString(pr.Base):
+		p.refuse(ctx, w, c, deny("base must be a full sha"))
+		return
+	case !pr.Create && (pr.Branch != "" || pr.Base != ""):
+		p.refuse(ctx, w, c, deny("pr.push pushes the PR's own branch from its head; it takes no branch or base"))
 		return
 	}
 

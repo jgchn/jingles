@@ -148,13 +148,18 @@ func (p *Pusher) create(ctx context.Context, run *core.Run, req ghcore.PushReque
 	if err != nil {
 		return nil, err
 	}
-	// The run checked out the default branch's tip as its head; a run with none
-	// builds on the tip now.
+	// The run checked out the default branch's tip as its head. A run with none
+	// builds on the base jingles-push reports, which the default branch may have
+	// moved past since, or failing that on the tip now. Either must still be on
+	// the default branch, which also puts its objects in the mirror.
 	from := run.Version
+	if from == "" {
+		from = req.Base
+	}
 	if from == "" {
 		from = tip
 	} else if !ancestor(ctx, dir, from, tip) {
-		return nil, notNow("this run started at %s, which is no longer on %s", short(from), info.DefaultBranch)
+		return nil, notNow("this run built on %s, which is no longer on %s", short(from), info.DefaultBranch)
 	}
 	existing, err := mirror.Git(ctx, dir, p.Token, "ls-remote", url, "refs/heads/"+req.Branch)
 	if err != nil {
