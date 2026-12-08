@@ -462,7 +462,7 @@ func (e *Engine) start(ctx context.Context, cfg *config.Config, r *core.Run, fai
 		return false, true
 	}
 	spec := core.LaunchSpec{
-		Run: *r, Runtime: a.Runtime, Image: cfg.Images[imageKey(a)], Model: cfg.ModelFor(a.Name, a.Model),
+		Run: *r, Runtime: a.Runtime, Image: cfg.Images[imageKey(a)], Model: e.model(ctx, cfg, a, snap),
 		Script: a.Run, Checkout: a.Checkout, Sandbox: a.UsesSandbox(), Token: token,
 		Env: patch.Env, Mounts: patch.Mounts, Timeout: time.Duration(cfg.Limits.AgentTimeout),
 		Tools: e.tools(cfg, a, r), SecretEnv: e.secretEnv(),

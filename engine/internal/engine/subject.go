@@ -55,6 +55,27 @@ func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn st
 	return ok
 }
 
+// model is a run's model: the agent's, with its 1M context window when the
+// agent's models.long_context holds for the subject. An error is a no. Only
+// Claude Code reads the suffix, so a script agent never gets it.
+func (e *Engine) model(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) string {
+	m := cfg.ModelFor(a.Name, a.Model)
+	x := cfg.Models.LongContext[a.Name]
+	if x.IsZero() || a.Runtime != core.RuntimeClaude {
+		return m
+	}
+	ok, err := x.Bool(ctx, map[string]any{
+		policy.VarSubject: e.forAgent(ctx, a, snap).CEL(), policy.VarMe: cfg.Owner, policy.VarConfig: cfg.Values(snap.Key().Origin),
+	})
+	if err != nil {
+		e.d.Log.Warn("models.long_context", "agent", a.Name, "err", err)
+	}
+	if ok {
+		return m + config.LongContextSuffix
+	}
+	return m
+}
+
 // watchVars are the CEL variables of triggers, first_sight, hold.until, and ends'
 // if:. old is nil at first sight.
 func (e *Engine) watchVars(ctx context.Context, cfg *config.Config, old, cur map[string]any, scope string, st *store.AgentSubject) map[string]any {

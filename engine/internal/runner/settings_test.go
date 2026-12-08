@@ -274,4 +274,8 @@ func TestRenderSettings(t *testing.T) {
 	if s := RenderSettings(reviewer(t), "m", false, "auto", testPaths, nil); len(s.Env) != 0 {
 		t.Errorf("env = %v without disable_1m_context", s.Env)
 	}
+	// A models.long_context run keeps its 1M window.
+	if s := RenderSettings(reviewer(t), "m[1m]", true, "auto", testPaths, nil); len(s.Env) != 0 || s.Model != "m[1m]" {
+		t.Errorf("a [1m] model: model %q, env %v", s.Model, s.Env)
+	}
 }

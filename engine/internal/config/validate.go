@@ -43,6 +43,14 @@ func (c *Config) validate() error {
 	if c.LLM.BaseURL == "" {
 		e.add("llm.base_url", "required")
 	}
+	for _, agent := range sortedKeys(c.Models.LongContext) {
+		path := "models.long_context." + agent
+		if x := c.Models.LongContext[agent]; x.IsZero() {
+			e.add(path, "empty predicate")
+		} else {
+			e.wrap(path, x.Compile(policy.MustEnv(policy.SubjectVars...), true))
+		}
+	}
 	for name, n := range map[string]int{
 		"limits.agent_jobs": c.Limits.AgentJobs, "limits.sandbox_jobs": c.Limits.SandboxJobs,
 		"limits.calls_per_run": c.Limits.CallsPerRun, "cluster.agents_kept": c.Cluster.AgentsKept,
@@ -251,6 +259,13 @@ func (c *Config) CheckAgent(agent, conn, adp string, kind core.SubjectKind) erro
 			e.add(agent, "source.connection %s is a %s connection, not %s", conn, cn.Adapter, adp)
 		default:
 			sources = c.SourceConnections(agent, conn)
+		}
+	}
+	if x := c.Models.LongContext[agent]; !x.IsZero() && conn != "" {
+		if schema, ok := c.schema(conn, kind); ok {
+			y := *x // a copy, as for subjects: below
+			e.wrap("models.long_context."+agent,
+				y.CompileFields(policy.MustEnv(policy.SubjectVars...), true, map[string]adapter.Type{policy.VarSubject: schema.Type()}))
 		}
 	}
 	for _, src := range sources {

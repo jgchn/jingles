@@ -7,6 +7,7 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	"github.com/jgchn/jingles/engine/internal/agentfile"
+	"github.com/jgchn/jingles/engine/internal/config"
 )
 
 // claude runs with --permission-mode dontAsk, so any tool call no allow rule
@@ -201,7 +202,8 @@ type Attribution struct {
 // RenderSettings is settings.json for one claude run.
 func RenderSettings(a *agentfile.Agent, model string, disable1M bool, autoCompact string, p Paths, reported []core.RunTool) Settings {
 	env := map[string]string{}
-	if disable1M {
+	// A run with the 1M window (models.long_context) must not have it disabled.
+	if disable1M && !strings.HasSuffix(model, config.LongContextSuffix) {
 		env["CLAUDE_CODE_DISABLE_1M_CONTEXT"] = "1"
 	}
 	return Settings{

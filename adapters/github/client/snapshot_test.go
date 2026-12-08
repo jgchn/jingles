@@ -17,18 +17,21 @@ const base = "/repos/" + repo
 
 func pullJSON(edit map[string]any) map[string]any {
 	p := map[string]any{
-		"node_id":    "PR_7",
-		"number":     7,
-		"title":      "Add routing",
-		"user":       usr("alice"),
-		"state":      "open",
-		"draft":      false,
-		"merged_at":  nil,
-		"mergeable":  true,
-		"head":       map[string]any{"sha": headSHA, "ref": "routing", "repo": map[string]any{"full_name": "alice/inference-sim"}},
-		"base":       map[string]any{"ref": "main"},
-		"labels":     []any{map[string]any{"name": "bug"}},
-		"updated_at": at(2),
+		"node_id":       "PR_7",
+		"number":        7,
+		"title":         "Add routing",
+		"user":          usr("alice"),
+		"state":         "open",
+		"draft":         false,
+		"merged_at":     nil,
+		"mergeable":     true,
+		"additions":     120,
+		"deletions":     30,
+		"changed_files": 4,
+		"head":          map[string]any{"sha": headSHA, "ref": "routing", "repo": map[string]any{"full_name": "alice/inference-sim"}},
+		"base":          map[string]any{"ref": "main"},
+		"labels":        []any{map[string]any{"name": "bug"}},
+		"updated_at":    at(2),
 		// Pending requests: none of mine unless a test adds them.
 		"requested_reviewers": []any{usr("bob")},
 		"requested_teams":     []any{},
@@ -88,6 +91,7 @@ func TestPRSnapshot(t *testing.T) {
 		Repo: repo, Number: 7, NodeID: "PR_7", Title: "Add routing", AuthorLogin: "alice",
 		HeadSHA: headSHA, HeadRef: "routing", HeadRepo: "alice/inference-sim", Base: "main",
 		State: "open", Mergeable: "MERGEABLE", CI: CI{State: CINone},
+		Additions: 120, Deletions: 30, Files: 4,
 		Labels:       []string{"bug"},
 		RequestedNow: true, RequestedEver: true, LastRequestedAt: hours(1),
 		// carol's review (3h) and my unmarked inline note (4h) are human; the marked
@@ -104,6 +108,7 @@ func equalPR(a, b *PR) bool {
 	return a.Repo == b.Repo && a.Number == b.Number && a.NodeID == b.NodeID && a.Title == b.Title &&
 		a.AuthorLogin == b.AuthorLogin && a.HeadSHA == b.HeadSHA && a.HeadRef == b.HeadRef && a.HeadRepo == b.HeadRepo &&
 		a.Base == b.Base && a.State == b.State && a.Draft == b.Draft && a.Mergeable == b.Mergeable &&
+		a.Additions == b.Additions && a.Deletions == b.Deletions && a.Files == b.Files &&
 		equalCI(a.CI, b.CI) && slices.Equal(a.Labels, b.Labels) &&
 		a.RequestedNow == b.RequestedNow && a.RequestedEver == b.RequestedEver &&
 		a.LastRequestedAt.Equal(b.LastRequestedAt) && a.HumanActivityAt.Equal(b.HumanActivityAt) &&
