@@ -219,17 +219,17 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_reads_the_configured_issue` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_pause_and_resume_are_confirmed_with_a_link` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_digest_is_on_demand_and_keeps_the_window` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_only_my_comments_count` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_anything_else_is_ignored_silently` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_each_comment_acts_once_across_restarts` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_rereview_queues_a_manual_reviewer_run` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_rereview_is_refused_outside_watched_open_prs` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
-| `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the rest later Slack bot commands |
+| `test_reads_the_configured_issue` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_pause_and_resume_are_confirmed_with_a_link` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_digest_is_on_demand_and_keeps_the_window` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_only_my_comments_count` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_anything_else_is_ignored_silently` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_each_comment_acts_once_across_restarts` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_rereview_queues_a_manual_reviewer_run` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_rereview_is_refused_outside_watched_open_prs` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
 
 ## test_controller.py
 
@@ -405,7 +405,7 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 | `test_bad_webhook_url_fails_without_printing_it` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (bad webhook)` |
 | `test_unknown_slack_mode_fails` | dropped | the Slack app mode goes with Chime; the sink is a webhook or a GitHub issue (Decisions: alerts and Slack) |
 | `test_missing_and_placeholder_values_fail_clearly` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (placeholder)` |
-| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `deploy/configure/configure_test.go:TestRenderValues` (old keys are ignored with a note; the control issue is gone (Decisions)) |
+| `test_status_page_keys_are_ignored_and_control_issue_can_be_disabled` | covered | `deploy/configure/configure_test.go:TestRenderValues` (old keys are ignored with a note; the key that disabled the dropped command poller is now an unknown key like any other: `TestRenderRefuses (unknown key)`) |
 | `test_bad_control_issue_fails` | dropped | the control issue goes at cutover (Decisions) |
 | `test_unknown_key_fails` | covered | `deploy/configure/configure_test.go:TestRenderRefuses (unknown key)` |
 | `test_storage_class_is_required` | covered | `deploy/configure/configure_test.go:TestRenderValues` (no storage class) |

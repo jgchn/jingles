@@ -26,7 +26,6 @@ var (
 	// Keys of the Python deploy's jingles.env that mean nothing here: ignored with a
 	// note, so a copied file still renders.
 	retiredKeys = map[string]string{
-		"CONTROL_ISSUE":             "the control issue is dropped",
 		"CLAUDE_CONFIG_REPO":        "agent files deploy as ConfigMaps from config/agents/",
 		"CLAUDE_CONFIG_REF":         "agent files deploy as ConfigMaps from config/agents/",
 		"STATUS_PAGE_HOST":          "the status page is gone",
