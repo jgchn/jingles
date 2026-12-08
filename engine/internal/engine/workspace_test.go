@@ -3,6 +3,7 @@ package engine
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jgchn/jingles/adapterkit/adapter"
@@ -64,5 +65,19 @@ func TestLongContextModel(t *testing.T) {
 	}
 	if want := map[core.SubjectKey]string{itemKey("i1"): "m", itemKey("i2"): "m[1m]"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("models = %v, want %v", got, want)
+	}
+}
+
+// Only Claude Code reads the [1m] suffix: a script agent keeps its model.
+func TestLongContextSkipsScripts(t *testing.T) {
+	h := newHarness(t, func(cfg *string, files map[string]string) {
+		*cfg += "models: { default: m, long_context: { watcher: 'true' } }\n"
+		files["watcher.md"] = strings.Replace(watcherMD, "runtime: claude\ntools: Read", "runtime: script\nrun: watch.py", 1)
+		files["watch.py"] = "print('STATUS: DONE')\n"
+	})
+	h.src.set("i1", "v1")
+	h.step()
+	if len(h.l.launched) != 1 || h.l.launched[0].Model != "m" {
+		t.Errorf("launched %+v, want one run on m", h.l.launched)
 	}
 }

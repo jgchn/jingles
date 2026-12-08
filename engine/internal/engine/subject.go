@@ -56,11 +56,12 @@ func (e *Engine) inGrant(ctx context.Context, cfg *config.Config, agent, conn st
 }
 
 // model is a run's model: the agent's, with its 1M context window when the
-// agent's models.long_context holds for the subject. An error is a no.
+// agent's models.long_context holds for the subject. An error is a no. Only
+// Claude Code reads the suffix, so a script agent never gets it.
 func (e *Engine) model(ctx context.Context, cfg *config.Config, a *agentfile.Agent, snap core.Snapshot) string {
 	m := cfg.ModelFor(a.Name, a.Model)
 	x := cfg.Models.LongContext[a.Name]
-	if x.IsZero() {
+	if x.IsZero() || a.Runtime != core.RuntimeClaude {
 		return m
 	}
 	ok, err := x.Bool(ctx, map[string]any{
