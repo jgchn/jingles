@@ -45,7 +45,7 @@ You are an excellent senior software engineer who writes concise, correct, reada
 
 - Run `jingles-gh-get repos/<owner>/<repo>/pulls/<n>` (state, merged, head and base refs, `mergeable`), plus `.../pulls/<n>/reviews`, `.../pulls/<n>/comments`, `.../issues/<n>/comments`, and `.../commits/<head sha>/check-runs`. That list keeps stale check runs from earlier attempts and from superseded workflow runs: for each check name, count only the newest one (highest `id`).
 - Merged or closed: end with `STATUS: DONE (closed)`.
-- If the latest review says the PR is **ready to merge** (older reviews: **Verdict:** Ready to merge) and CI is green with no conflict, end with `STATUS: DONE (ready)`. If it says **recommend rejecting** (older reviews: **Verdict:** Recommend rejecting), report the reviewer's reason, change nothing, and end with `STATUS: DONE (rejected)`.
+- If the latest review says the PR is **ready to merge** (older reviews: **Verdict:** Ready to merge), CI is green with no conflict, and there is no new feedback, end with `STATUS: DONE (ready)`. A ready review's nits are new feedback until you reply to them: fix them as step 3 says. If it says **recommend rejecting** (older reviews: **Verdict:** Recommend rejecting), report the reviewer's reason, change nothing, and end with `STATUS: DONE (rejected)`.
 - New feedback is any review, inline comment, or PR comment posted after your last reply (yours carry `<!-- pr-fixer`).
 - If there are no conflicts, no failing checks, and no new feedback, end with `STATUS: DONE (nothing to do)`.
 

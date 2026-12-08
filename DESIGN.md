@@ -195,7 +195,7 @@ Who an agent may act on is its grant's `subjects:` CEL expression: the reviewer'
       dormant (no runs; wakes on any update)
 ```
 
-The loop is the agent files' `ends:`: the reviewer's `CONTINUE` hands my PR to the fixer (`next: pr-fixer, if: subject.author == me`), and the fixer's `CONTINUE` hands it back. A review of new code waits for green CI (4.3), so the reviewer always sees finished CI. A fixer that ends `DONE` while such a review is held leaves the hold in place, so the held review still comes.
+The loop is the agent files' `ends:`: the reviewer's `CONTINUE` hands my PR to the fixer (`next: pr-fixer, if: subject.author == me`), and the fixer's `CONTINUE` hands it back. A ready review of my PR that posts new nits ends `CONTINUE` too, so the fixer takes the nits before the ready ping; nits from earlier rounds don't, so one the fixer declined can't loop. A review of new code waits for green CI (4.3), so the reviewer always sees finished CI. A fixer that ends `DONE` while such a review is held leaves the hold in place, so the held review still comes.
 
 ### 4.3 Change detection and the green-CI gate
 
