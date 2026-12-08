@@ -369,5 +369,6 @@ func (p *API) read(ctx context.Context, w http.ResponseWriter, c *call, req *Req
 		writeJSON(w, http.StatusBadGateway, core.Refusal{Refused: c.entry.Reason, Action: c.entry.Action})
 		return
 	}
+	nameRepoLinks(resp, req.Repo)
 	writeResponse(w, c, resp)
 }

@@ -406,6 +406,20 @@ func TestReads(t *testing.T) {
 		t.Errorf("redirect elsewhere: %d %s", res.status, res.body)
 	}
 
+	// GitHub pages some lists by repo id; the next page comes back by name, so it
+	// takes the same route as this one.
+	reviews := "/repos/" + repo + "/pulls/42/reviews"
+	h.gh.rest["GET "+reviews+"?page=1"] = &ghcore.Response{Status: 200, Body: []byte("[]"), Header: http.Header{
+		"Link": {`<https://api.github.com/repositories/999/pulls/42/reviews?page=2>; rel="next"`}}}
+	h.gh.on("GET "+reviews+"?page=2", 200, []any{})
+	res = h.do(token, "GET", "/github"+reviews+"?page=1", nil)
+	if want := `</github` + reviews + `?page=2>; rel="next"`; res.header.Get("Link") != want {
+		t.Errorf("Link = %q; want %q", res.header.Get("Link"), want)
+	}
+	if res = h.do(token, "GET", "/github"+reviews+"?page=2", nil); res.status != 200 {
+		t.Errorf("next page: %d %s", res.status, res.body)
+	}
+
 	// A write path is no read.
 	res = h.do(token, "GET", "/github/repos/"+repo+"/issues/42/comments", nil)
 	if res.status != 403 {
