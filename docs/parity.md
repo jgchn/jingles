@@ -219,17 +219,17 @@ Not listed: `tests/agents/` (the script agents' own tests) and `tests/test_pages
 
 | Python test | Status | Covered by, or why |
 |---|---|---|
-| `test_reads_the_configured_issue` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_pause_and_resume_are_confirmed_with_a_link` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_digest_is_on_demand_and_keeps_the_window` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_only_my_comments_count` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_anything_else_is_ignored_silently` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_each_comment_acts_once_across_restarts` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_rereview_queues_a_manual_reviewer_run` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_rereview_is_refused_outside_watched_open_prs` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
-| `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); its commands are dropped, with no replacement planned |
+| `test_reads_the_configured_issue` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_pause_and_resume_are_confirmed_with_a_link` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_digest_is_on_demand_and_keeps_the_window` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_only_my_comments_count` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_anything_else_is_ignored_silently` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_each_comment_acts_once_across_restarts` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_rereview_queues_a_manual_reviewer_run` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_rereview_is_refused_outside_watched_open_prs` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_empty_issue_disables_polling` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_bad_issue_is_rejected_by_config` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
+| `test_the_poller_reads_the_control_issue_every_cycle` | dropped | the control issue goes at cutover (Decisions); pause is config `paused:`, the other commands are dropped |
 
 ## test_controller.py
 
