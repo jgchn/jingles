@@ -51,7 +51,7 @@ type Config struct {
 	Namespace string `yaml:"namespace"`
 	Timezone  string `yaml:"timezone"`
 	// Paused stops new runs from starting, as the engine's paused kv flag does;
-	// queued runs wait. A config change, since the control issue is gone.
+	// queued runs wait. Pausing and resuming are config changes.
 	Paused    bool      `yaml:"paused"`
 	Models    Models    `yaml:"models"`
 	LLM       LLM       `yaml:"llm"`

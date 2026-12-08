@@ -132,7 +132,6 @@ func TestInvalidConfigs(t *testing.T) {
 	}{
 		{name: "empty", base: " ", want: "empty"},
 		{name: "unknown top-level key", extra: "chat: { mode: webhook }\n", want: "field chat not found"},
-		{name: "control issue dropped", extra: "control: { issue: a/b#1 }\n", want: "field control not found"},
 		{name: "unknown nested key", extra: "limits: { trigger: review-requested }\n", want: "field trigger not found"},
 		{name: "an agent setting at the top", extra: "fixer: { handle_ci_failures: true }\n", want: "field fixer not found"},
 		{name: "an agent setting named as the engine's", extra: "agent_settings: { limits: {} }\n", want: "agent_settings.limits: is an engine setting's name"},
