@@ -133,7 +133,7 @@ Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's m
 
 - `READY`: no open correctness issues, and tests and CI pass.
 - `REJECT`: the approach is fundamentally wrong, duplicates existing work, or is out of scope. Explain why.
-- `CONTINUE`: the author still has work to do (including fixing failed CI).
+- `CONTINUE`: the author still has work to do (including fixing failed CI). On my own PR, also when the PR is ready but this run posted nits: the body still says **ready to merge**, and `CONTINUE` hands the nits to my fixer. Nits from earlier runs don't count, so a nit the fixer declined doesn't loop.
 
 Report a three-line summary to the caller, then end with exactly one line: `VERDICT: CONTINUE|READY|REJECT|CLOSED`.
 
