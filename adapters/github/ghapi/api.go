@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -424,3 +425,15 @@ func writeResponse(w http.ResponseWriter, c *call, resp *ghcore.Response) {
 
 // githubAPI is the root GitHub's Link headers name.
 const githubAPI = "https://api.github.com"
+
+// repositoriesRE is a Link URL that names its repo by id, as GitHub's pages of
+// some lists (an issue's timeline, say) do. No route matches that path.
+var repositoriesRE = regexp.MustCompile(regexp.QuoteMeta(githubAPI) + `/repositories/[0-9]+/`)
+
+// nameRepoLinks names repo where resp's Link header names it by id, so a next
+// page takes the same route as the read that asked for this one.
+func nameRepoLinks(resp *ghcore.Response, repo string) {
+	if link := resp.Header.Get("Link"); link != "" && repo != "" {
+		resp.Header.Set("Link", repositoriesRE.ReplaceAllLiteralString(link, githubAPI+"/repos/"+repo+"/"))
+	}
+}
