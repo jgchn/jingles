@@ -136,6 +136,9 @@ type Models struct {
 	// model: inherit.
 	Default string            `yaml:"default"`
 	Agents  map[string]string `yaml:"agents"`
+	// LongContext is, per agent, a CEL predicate over the run's subject: a run it
+	// holds for gets its model's 1M context window, even with disable_1m_context.
+	LongContext map[string]*policy.Expr `yaml:"long_context"`
 }
 
 type ModelDefaults struct {
@@ -422,6 +425,10 @@ func (c *Config) AdapterConnection(name string) (adapterName string, conn adapte
 	}
 	return cn.Adapter, conn, true
 }
+
+// LongContextSuffix ends a model name that Claude Code runs with its 1M context
+// window.
+const LongContextSuffix = "[1m]"
 
 // ModelFor is the model to send to LiteLLM for an agent, after alias translation.
 // fileModel is the agent file's model:, which wins unless it is "inherit" or "".

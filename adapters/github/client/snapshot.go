@@ -70,7 +70,11 @@ type pull struct {
 	MergedAt  *time.Time `json:"merged_at"`
 	ClosedAt  *time.Time `json:"closed_at"`
 	Mergeable *bool      `json:"mergeable"`
-	Head      struct {
+	// The diff's size; only a single pull's read has them.
+	Additions    int `json:"additions"`
+	Deletions    int `json:"deletions"`
+	ChangedFiles int `json:"changed_files"`
+	Head         struct {
 		SHA  string `json:"sha"`
 		Ref  string `json:"ref"`
 		Repo *struct {
@@ -217,6 +221,9 @@ func (c *Client) PRSnapshot(ctx context.Context, key Ref, opts SnapshotOptions) 
 		State:       p.State,
 		Draft:       p.Draft,
 		Mergeable:   mergeable(p.Mergeable),
+		Additions:   p.Additions,
+		Deletions:   p.Deletions,
+		Files:       p.ChangedFiles,
 		CI:          ci,
 		Labels:      labelNames(p.Labels),
 		UpdatedAt:   p.UpdatedAt.UTC(),

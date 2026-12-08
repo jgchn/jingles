@@ -174,6 +174,9 @@ func TestInvalidConfigs(t *testing.T) {
 		{name: "subjects syntax", extra: "agents: { a: { fake: { subjects: 'subject.author ==' } } }\n", want: "agents.a.fake.subjects"},
 		{name: "subjects uses request", extra: "agents: { a: { fake: { subjects: 'request.body == null' } } }\n", want: "undeclared reference"},
 		{name: "subjects not bool", extra: "agents: { a: { fake: { subjects: '\"x\"' } } }\n", want: "must be a bool"},
+		{name: "long_context syntax", extra: "models: { long_context: { a: 'subject.x ==' } }\n", want: "models.long_context.a"},
+		{name: "long_context not bool", extra: "models: { long_context: { a: '1' } }\n", want: "must be a bool"},
+		{name: "long_context empty", extra: "models: { long_context: { a: '' } }\n", want: "models.long_context.a: empty predicate"},
 		{name: "bad agent name", extra: "agents: { Pr_Reviewer: {} }\n", want: "agent names"},
 		{name: "scoped read", extra: "agents: { a: { fake: { read: [pr.read: own] } } }\n", want: "reads take no scope"},
 	}
@@ -350,6 +353,10 @@ func TestConnections(t *testing.T) {
 		{name: "subjects off the source's connection", agent: digest,
 			old: "    fake-jgchn:\n", new: "    fake-jgchn:\n      subjects: \"true\"\n", want: "only the source's connection (none) has subjects"},
 		{name: "a grant subjects field no kind has", old: "subject.requested_ever", new: "subject.colour", want: "subject has no field colour"},
+		{name: "long_context on the source's kind", agent: reviewer,
+			old: "agents:\n  pr-reviewer:\n", new: "models: { long_context: { pr-reviewer: subject.requested_ever } }\nagents:\n  pr-reviewer:\n"},
+		{name: "a long_context field the source's kind lacks", agent: reviewer,
+			old: "agents:\n  pr-reviewer:\n", new: "models: { long_context: { pr-reviewer: subject.colour } }\nagents:\n  pr-reviewer:\n", want: `models.long_context.pr-reviewer: CEL "subject.colour": subject has no field colour`},
 	}
 	for _, tt := range tests {
 		y := connectionsExample

@@ -79,7 +79,14 @@ The PR head is already checked out at `$JINGLES_WORKTREE`, your working director
 
 The PR's diff is `jingles-git diff origin/<base ref>...HEAD`, with three dots: from the merge base, the same files as `.../pulls/<n>/files`. Never diff against the base's tip with two dots (`<base sha>..HEAD`): it also shows every commit the base got since the PR branched, reversed, as if the PR undid them.
 
-Run it every time, and go through every changed file before you write the review: start with `jingles-git diff --stat origin/<base ref>...HEAD`, then read each file's diff. On a large PR, skim generated files, goldens, and test data, but read every hand-written change.
+Run it every time, and go through every changed file before you write the review: start with `jingles-git diff --stat origin/<base ref>...HEAD`, then read each file's diff. Skim generated files, goldens, and test data, but read every hand-written change, unless the PR is large.
+
+**A large PR** has more changed lines (`additions` plus `deletions` of `.../pulls/<n>`) than `config.reviewer.large_pr_lines` in `$JINGLES_RUN_CONTEXT`. Its whole diff won't fit in your context, so review it for what can break, not for polish:
+
+- Triage from `--stat`: rank the hand-written files by risk (core logic, concurrency, security, persisted data and its migrations, public APIs, config) and read those first. Skip generated, vendored, and lock files, data, goldens, and fixtures; read tests only to check the risky changes are covered.
+- Read one file's diff at a time (`jingles-git diff origin/<base ref>...HEAD -- <path>`), never the whole diff at once, and append each finding to `$JINGLES_RUN_DIR/findings.md` as you go, so a compacted context keeps them.
+- Post only **Blocking** and **Should fix** findings: correctness, security, data loss, broken contracts, missing tests for risky logic. Leave out nits and conciseness, style, and comment findings unless they hide a bug.
+- After the opening sentence of the body, add one line naming the areas you skipped or only skimmed, so the author knows what this review did not cover.
 
 ## 3. Review
 

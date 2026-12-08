@@ -157,8 +157,10 @@ type PR struct {
 	Draft       bool
 	// MERGEABLE | CONFLICTING | UNKNOWN, as GraphQL reports it.
 	Mergeable string
-	CI        CI
-	Labels    []string
+	// The diff's size: lines added and deleted, and files changed.
+	Additions, Deletions, Files int
+	CI                          CI
+	Labels                      []string
 	// RequestedNow is a pending review request of me or my teams; RequestedEver
 	// also counts requests GitHub has since dropped (the timeline).
 	RequestedNow    bool
@@ -202,6 +204,9 @@ func (p *PR) CEL() map[string]any {
 		"state":             p.State,
 		"draft":             p.Draft,
 		"mergeable":         p.Mergeable,
+		"additions":         int64(p.Additions),
+		"deletions":         int64(p.Deletions),
+		"changed_files":     int64(p.Files),
 		"ci":                p.CI.cel(),
 		"labels":            anyList(p.Labels),
 		"requested_now":     p.RequestedNow,

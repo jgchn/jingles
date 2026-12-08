@@ -33,7 +33,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 | R6 | Run tests on every PR, any author | Tests run in a sandbox with no credentials and no network (section 8). |
 | R7 | Behave like my local setup | Same agent files, global `CLAUDE.md`, Claude Code CLI in headless mode, and the same model settings as `~/.claude/settings.json`. |
 | R8 | LLM access via my LiteLLM credentials | Claude Code points at the internal LiteLLM proxy through a sidecar that alone holds my LiteLLM key. |
-| R9 | Models configurable | `models.default` and per agent `models.agents`. Default `claude-opus-5-5`, 1M context disabled, auto-compaction on. |
+| R9 | Models configurable | `models.default` and per agent `models.agents`. Default `claude-opus-5-5`, 1M context disabled (except where `models.long_context` holds), auto-compaction on. |
 | R10 | Post as me | Reviews, replies, and fixer pushes use my personal GitHub token, held only by the GitHub adapter's pod behind api-proxy (section 8). |
 | R11 | Fixer handles CI and conflicts | On my PRs, failing CI starts `pr-ci-rerunner`, which reruns flakes and hands the rest to the fixer; merge conflicts with the base branch start the fixer. No ping unless one gets stuck. |
 | R12 | Ping when my PR is ready to merge | Once per head, when the latest review says READY, CI is green, and GitHub reports no conflict, outside quiet hours. |
@@ -135,7 +135,7 @@ The `attribution` replaces Claude Code's default `Co-Authored-By: Claude` traile
 
 ### 3.4 Models
 
-Each agent's model is `models.agents.<name>`, else `models.default` (`claude-opus-5-5`); an agent file's `model: inherit` takes that. Global settings apply to all: `disable_1m_context: true`, `auto_compact: auto`. If the LiteLLM proxy exposes models under other names, `llm.litellm_aliases` translates them, so everything else keeps standard model IDs. Script agents call the model through the same sidecar.
+Each agent's model is `models.agents.<name>`, else `models.default` (`claude-opus-5-5`); an agent file's `model: inherit` takes that. Global settings apply to all: `disable_1m_context: true`, `auto_compact: auto`. `models.long_context` lifts the first for some runs: per agent, a CEL predicate over the subject (`subject`, `me`, `config`), checked at launch; a run it holds for gets its model with Claude Code's `[1m]` suffix and no `CLAUDE_CODE_DISABLE_1M_CONTEXT`, so it compacts near 1M tokens instead of 200k. Only Claude agents read the suffix. pr-reviewer gets it past `config.reviewer.large_pr_lines` changed lines (`subject.additions + subject.deletions`), the size where its prompt also narrows to blocking and should-fix findings. If the LiteLLM proxy exposes models under other names, `llm.litellm_aliases` translates them, so everything else keeps standard model IDs. Script agents call the model through the same sidecar.
 
 ### 3.5 Adapters
 

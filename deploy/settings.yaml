@@ -42,6 +42,8 @@ models:
     auto_compact: auto
   default: claude-opus-5-5         # an agent file's model: inherit, unless agents lists it
   agents: {}                       # per agent, e.g. { pr-reviewer: claude-opus-5-5 }
+  long_context:                    # per agent, the subjects whose runs get the 1M context window
+    pr-reviewer: subject.additions + subject.deletions > config.reviewer.large_pr_lines
 llm:
   litellm_aliases: {}              # e.g. { claude-opus-5-5: <proxy model name> }
 
@@ -50,6 +52,9 @@ llm:
 # is a line here and needs no engine change. A string that reads as a duration (30m,
 # 3d) is one.
 agent_settings:
+  reviewer:                        # pr-reviewer
+    large_pr_lines: 3000           # past this many changed lines: the 1M window, and only blocking and should-fix findings
+
   fixer:
     handle_ci_failures: true
     handle_merge_conflicts: true   # merge base into branch, never rebase

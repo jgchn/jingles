@@ -48,3 +48,21 @@ func TestRunGetsItsConnectionsTools(t *testing.T) {
 		t.Errorf("tools %+v, secret env %v", spec.Tools, spec.SecretEnv)
 	}
 }
+
+// models.long_context gives a run its model's 1M window when it holds for the
+// subject, and leaves the others on the model alone.
+func TestLongContextModel(t *testing.T) {
+	h := newHarness(t, func(cfg *string, _ map[string]string) {
+		*cfg += "models: { default: m, long_context: { watcher: 'subject.version == \"big\"' } }\n"
+	})
+	h.src.set("i1", "small")
+	h.src.set("i2", "big")
+	h.step()
+	got := map[core.SubjectKey]string{}
+	for _, spec := range h.l.launched {
+		got[spec.Run.Subject] = spec.Model
+	}
+	if want := map[core.SubjectKey]string{itemKey("i1"): "m", itemKey("i2"): "m[1m]"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("models = %v, want %v", got, want)
+	}
+}
