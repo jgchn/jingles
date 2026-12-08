@@ -84,7 +84,7 @@ Run it every time, and go through every changed file before you write the review
 **A large PR** has more changed lines (`additions` plus `deletions` of `.../pulls/<n>`) than `config.reviewer.large_pr_lines` in `$JINGLES_RUN_CONTEXT`. Its whole diff won't fit in your context, so review it for what can break, not for polish:
 
 - Triage from `--stat`: rank the hand-written files by risk (core logic, concurrency, security, persisted data and its migrations, public APIs, config) and read those first. Skip generated, vendored, and lock files, data, goldens, and fixtures; read tests only to check the risky changes are covered.
-- Read one file's diff at a time (`jingles-git diff origin/<base ref>...HEAD -- <path>`), never the whole diff at once, and append each finding to `$JINGLES_RUN_DIR/findings.md` as you go, so a compacted context keeps them.
+- Read one file's diff at a time (`jingles-git diff origin/<base ref>...HEAD`, then `--` and the file's path), never the whole diff at once, and append each finding to `$JINGLES_RUN_DIR/findings.md` as you go, so a compacted context keeps them.
 - Post only **Blocking** and **Should fix** findings: correctness, security, data loss, broken contracts, missing tests for risky logic. Leave out nits and conciseness, style, and comment findings unless they hide a bug.
 - After the opening sentence of the body, add one line naming the areas you skipped or only skimmed, so the author knows what this review did not cover.
 
