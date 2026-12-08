@@ -493,6 +493,40 @@ func TestScopeFewMentions(t *testing.T) {
 	}
 }
 
+// The fixer edits its PR's description once a run, and files one follow-up issue
+// that links back to the PR.
+func TestFixerDescribesAndFilesFollowUp(t *testing.T) {
+	h := newHarness(t)
+	h.pr(owner)
+	h.gh.on("PATCH "+prPath, map[string]any{"number": 42})
+	h.gh.on("POST "+r+"/issues", map[string]any{"number": 50})
+	h.gh.on("GET "+r+"/issues", []any{})
+	token, run := h.run("pr-fixer")
+	wantOK(t, "listing open issues", h.do(token, "GET", r+"/issues", nil))
+	wantOK(t, "the description", h.do(token, "PATCH", prPath, map[string]any{"body": "Refs #7"}))
+	if got := h.last(run); got.Marker == "" {
+		t.Errorf("the description carries no marker: %+v", got)
+	}
+	wantRefused(t, "a second edit", h.do(token, "PATCH", prPath, map[string]any{"body": "Again"}), "may succeed 1 times")
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"no link back", map[string]any{"title": "t", "body": "Later."}},
+		{"another PR's link", map[string]any{"title": "t", "body": "From #421."}},
+		{"four mentions", map[string]any{"title": "t", "body": "From #42. @a @b @c @d"}},
+		{"labels", map[string]any{"title": "t", "body": "From #42.", "labels": []string{"bug"}}},
+		{"no title", map[string]any{"body": "From #42."}},
+	} {
+		wantRefused(t, tc.name, h.do(token, "POST", r+"/issues", tc.body), "scope follow-up")
+	}
+	wantOK(t, "the follow-up", h.do(token, "POST", r+"/issues", map[string]any{"title": "t", "body": "Left out of #42."}))
+	wantRefused(t, "a second follow-up", h.do(token, "POST", r+"/issues", map[string]any{"title": "u", "body": "Also #42."}), "may succeed 1 times")
+
+	token, _ = h.run("pr-reviewer")
+	wantRefused(t, "the reviewer's edit", h.do(token, "PATCH", prPath, map[string]any{"body": "b"}), "not granted")
+}
+
 func TestScopeStale(t *testing.T) {
 	reopen := map[string]any{"event": "reopened", "actor": usr("frank")}
 	for _, tc := range []struct {

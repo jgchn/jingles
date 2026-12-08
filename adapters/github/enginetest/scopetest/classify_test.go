@@ -74,6 +74,9 @@ func TestClassification(t *testing.T) {
 		{"rerun a job", "pr", "POST", r + "/actions/jobs/9/rerun", nil, "actions.rerun.job"},
 		{"merge", "pr", "PUT", pr + "/merge", nil, ""},
 		{"PR title", "pr", "PATCH", pr, map[string]any{"title": "t"}, ""},
+		{"PR description", "pr", "PATCH", pr, map[string]any{"body": "b"}, "pr.describe"},
+		{"PR description and title", "pr", "PATCH", pr, map[string]any{"body": "b", "title": "t"}, ""},
+		{"close a PR by its pull", "pr", "PATCH", pr, map[string]any{"state": "closed"}, ""},
 
 		{"issue comment", "issue", "POST", is + "/comments", map[string]any{"body": "b"}, "issue.comment"},
 		{"close", "issue", "PATCH", is, map[string]any{"state": "closed", "state_reason": "completed"}, "issue.close"},

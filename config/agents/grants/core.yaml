@@ -23,12 +23,14 @@ agents:
   pr-fixer:
     github:
       subjects: subject.author == me
-      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read, actions.artifacts.read]
+      read: [pr.read, pr.files.read, pr.comments.read, pr.reviews.read, checks.read, code.read, actions.runs.read, actions.logs.read, actions.artifacts.read, repo.lists.read]
       act:
         - pr.push
         - pr.comment.reply
         - pr.comment: { max: 1 }
         - pr.reaction.add: { scope: fixer-reactable, max: 5 }
+        - pr.describe: { max: 1 }
+        - issue.create: { scope: follow-up, target: repo, max: 1 }
   pr-ci-rerunner:
     github:
       subjects: subject.author == me
@@ -248,6 +250,13 @@ connections:
       pr.comment:
         rest: [{ method: POST, path: "/repos/{repo}/issues/{number}/comments", when: 'subject.kind == "pr"' }]
         body_fields: [body]
+      # The PR's description alone, for feedback about it; never its title, state, or base.
+      pr.describe:
+        rest:
+          - method: PATCH
+            path: "/repos/{repo}/pulls/{number}"
+            when: 'subject.kind == "pr" && request.body.all(k, k == "body")'
+        body_fields: [body]
       # pr-ci-rerunner's: a workflow run's failed jobs (and the jobs that depend on
       # them), the whole workflow run, or one job.
       actions.rerun:
@@ -301,7 +310,7 @@ connections:
               subject.kind == "issue" && request.body.all(k, k == "assignees") &&
               request.body.assignees.size() == 1 && request.body.assignees[0].lowerAscii() != me.lowerAscii() &&
               request.body.assignees[0].lowerAscii() == subject.author.lowerAscii()
-      # Not granted: no agent files issues today.
+      # The fixer's follow-up issue for work its PR leaves out.
       issue.create:
         rest: [{ method: POST, path: "/repos/{repo}/issues" }]
         body_fields: [body]
@@ -421,6 +430,14 @@ connections:
       few-mentions:
         allow: >
           request.body.all(k, k == "body") &&
+          !request.body.body.matches(r'(?:(?:^|[^\w`/])@[A-Za-z0-9][\s\S]*?){4}')
+
+      # The fixer's follow-up issue: a title and body only, a body that links back to
+      # the PR (#<n>), and at most 3 mentions, as few-mentions.
+      follow-up:
+        allow: >
+          request.body.all(k, k in ["title", "body"]) && has(request.body.title) && has(request.body.body) &&
+          request.body.body.matches('#' + string(subject.number) + '\\b') &&
           !request.body.body.matches(r'(?:(?:^|[^\w`/])@[A-Za-z0-9][\s\S]*?){4}')
 
       # issue_actions._check and _apply_triage for a close: the issue is open, the
