@@ -133,6 +133,16 @@ func (c *Client) mentions(text string) []string {
 	return out
 }
 
+// mentionsMe reports whether text @-mentions me.
+func (c *Client) mentionsMe(text string) bool {
+	for _, m := range mentionRE.FindAllStringSubmatch(text, -1) {
+		if strings.EqualFold(m[1], c.owner) {
+			return true
+		}
+	}
+	return false
+}
+
 // bodyHash is a short hash of an issue's body, as today's issue watcher keeps.
 func bodyHash(body string) string {
 	sum := sha256.Sum256([]byte(body))
@@ -238,7 +248,7 @@ func (c *Client) PRSnapshot(ctx context.Context, key Ref, opts SnapshotOptions) 
 		pr.HeadRepo = p.Head.Repo.FullName
 	}
 	pr.RequestedNow, pr.RequestedEver, pr.LastRequestedAt = c.requests(&p, timeline, key.Repo, teams)
-	pr.HumanActivityAt = c.prHumanActivity(reviews, comments, inline)
+	pr.HumanActivityAt, pr.MentionedAt = c.prHumanActivity(reviews, comments, inline)
 	return pr, nil
 }
 
@@ -306,12 +316,18 @@ func (c *Client) requests(p *pull, timeline []timelineEvent, repo string, teams 
 
 // prHumanActivity is the newest submitted review, comment, or inline comment that
 // neither Jingles (a marker, or an inline comment of a marked review) nor a bot
-// posted. My own unmarked comments count.
-func (c *Client) prHumanActivity(reviews []review, comments, inline []comment) time.Time {
-	var newest time.Time
-	note := func(u *user, at time.Time) {
-		if !u.bot() && at.After(newest) {
+// posted, and the newest of those that someone other than me posted mentioning
+// me. My own unmarked comments count as activity.
+func (c *Client) prHumanActivity(reviews []review, comments, inline []comment) (newest, mentioned time.Time) {
+	note := func(u *user, at time.Time, body string) {
+		if u.bot() {
+			return
+		}
+		if at.After(newest) {
 			newest = at.UTC()
+		}
+		if at.After(mentioned) && !c.mine(u) && c.mentionsMe(body) {
+			mentioned = at.UTC()
 		}
 	}
 	markedReview := map[int64]bool{}
@@ -321,20 +337,20 @@ func (c *Client) prHumanActivity(reviews []review, comments, inline []comment) t
 			continue
 		}
 		if r.SubmittedAt != nil { // a pending review is not activity yet
-			note(r.User, *r.SubmittedAt)
+			note(r.User, *r.SubmittedAt, r.Body)
 		}
 	}
 	for _, cm := range comments {
 		if _, ok := c.marker(cm.User, cm.Body); !ok {
-			note(cm.User, cm.Created)
+			note(cm.User, cm.Created, cm.Body)
 		}
 	}
 	for _, cm := range inline {
 		if _, ok := c.marker(cm.User, cm.Body); !ok && !markedReview[cm.ReviewID] {
-			note(cm.User, cm.Created)
+			note(cm.User, cm.Created, cm.Body)
 		}
 	}
-	return newest
+	return newest, mentioned
 }
 
 // IssueSnapshot reads the issue and its comments.

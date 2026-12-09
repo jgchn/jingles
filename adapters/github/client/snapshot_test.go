@@ -112,7 +112,7 @@ func equalPR(a, b *PR) bool {
 		equalCI(a.CI, b.CI) && slices.Equal(a.Labels, b.Labels) &&
 		a.RequestedNow == b.RequestedNow && a.RequestedEver == b.RequestedEver &&
 		a.LastRequestedAt.Equal(b.LastRequestedAt) && a.HumanActivityAt.Equal(b.HumanActivityAt) &&
-		a.UpdatedAt.Equal(b.UpdatedAt)
+		a.MentionedAt.Equal(b.MentionedAt) && a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
 func equalCI(a, b CI) bool {
@@ -464,6 +464,49 @@ func TestHumanActivity(t *testing.T) {
 			}
 			if pr := snapshot(t, routes, SnapshotOptions{}); !pr.HumanActivityAt.Equal(want) {
 				t.Errorf("HumanActivityAt = %v, want %v", pr.HumanActivityAt, want)
+			}
+		})
+	}
+}
+
+func TestMentioned(t *testing.T) {
+	cmt := func(u map[string]any, body string, h int) map[string]any {
+		return map[string]any{"id": h, "user": u, "body": body, "created_at": at(h)}
+	}
+	for _, tc := range []struct {
+		name     string
+		reviews  []any
+		comments []any
+		inline   []any
+		want     int // hours, or -1 for none
+	}{
+		{"no mention", nil, []any{cmt(usr("bob"), "lgtm", 3)}, nil, -1},
+		{"a mention of me, any case", nil, []any{cmt(usr("bob"), "@jgchn can you look?", 3), cmt(usr("bob"), "thanks", 4)}, nil, 3},
+		{"someone else's mention", nil, []any{cmt(usr("bob"), "@carol can you look?", 3)}, nil, -1},
+		{"inside a word, a path, or code", nil, []any{cmt(usr("bob"), "a@JGCHN x/@JGCHN `@JGCHN`", 3)}, nil, -1},
+		{"my own mention", nil, []any{cmt(usr(owner), "note to @JGCHN", 3)}, nil, -1},
+		{"a bot's mention", nil, []any{cmt(bot("ci"), "@JGCHN failed", 3)}, nil, -1},
+		{
+			"a review body and an inline comment",
+			[]any{map[string]any{"id": 1, "user": usr("bob"), "body": "@JGCHN?", "state": "COMMENTED", "submitted_at": at(2)}},
+			nil,
+			[]any{map[string]any{"id": 5, "user": usr("carol"), "body": "cc @JGCHN", "created_at": at(5), "pull_request_review_id": 9}},
+			5,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := prRoutes(pullJSON(nil))
+			for path, v := range map[string][]any{"/pulls/7/reviews": tc.reviews, "/issues/7/comments": tc.comments, "/pulls/7/comments": tc.inline} {
+				if v != nil {
+					routes[base+path] = v
+				}
+			}
+			var want time.Time
+			if tc.want >= 0 {
+				want = hours(tc.want)
+			}
+			if pr := snapshot(t, routes, SnapshotOptions{}); !pr.MentionedAt.Equal(want) {
+				t.Errorf("MentionedAt = %v, want %v", pr.MentionedAt, want)
 			}
 		})
 	}
