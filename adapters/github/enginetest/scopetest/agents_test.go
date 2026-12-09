@@ -32,7 +32,7 @@ func TestShippedAgents(t *testing.T) {
 		"pr-reviewer":       {"pr", "VERDICT", []string{"CLOSED", "CONTINUE", "OBSOLETE", "READY", "REJECT"}},
 		"pr-fixer":          {"pr", "STATUS", []string{"BLOCKED", "CONTINUE", "DONE", "OBSOLETE"}},
 		"issue-reviewer":    {"issue", "VERDICT", []string{"ACTED", "NOTHING", "REOPENED"}},
-		"issue-implementer": {"issue", "STATUS", []string{"ALREADY_DONE", "BLOCKED", "DONE", "NEEDS_INPUT"}},
+		"issue-implementer": {"issue", "STATUS", []string{"ALREADY_DONE", "BLOCKED", "DONE"}},
 	}
 	// Every shipped agent's grant fits its source: subjects: against the kind, and
 	// nothing off the source's connection without a target.

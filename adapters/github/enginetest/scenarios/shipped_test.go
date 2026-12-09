@@ -408,27 +408,22 @@ func TestShippedAgentScenarios(t *testing.T) {
 			},
 		},
 		{
-			// test_issue_implementer_trigger, test_needs_input_answer_brings_it_back
-			name: "the implementer starts when I'm assigned and comes back for an answer",
+			// test_issue_implementer_trigger: assigning me starts it, and a comment
+			// never wakes it, since it waits on nobody.
+			name: "the implementer starts when I'm assigned and no comment wakes it",
 			run: func(t *testing.T, h *ghHarness) {
 				h.gh.setIssue(issue(105))
 				h.step()
 				h.finish(105, "NOTHING", "")
 				h.gh.setIssue(issue(105, assigned(owner)))
 				h.step()
-				h.finish(105, "NEEDS_INPUT", "which flag?")
-				h.gh.setIssue(issue(105, assigned(owner), commentAt(h.Clock.Now())))
-				h.step()
-				h.finish(105, "DONE", "implemented") // one run at a time: the implementer was queued first
-				h.step()
-				h.finish(105, "NOTHING", "")
+				h.finish(105, "BLOCKED", "the sandbox ran out of time")
 				h.gh.setIssue(issue(105, assigned(owner), commentAt(h.Clock.Now())))
 				h.step()
 				h.finish(105, "NOTHING", "")
 				h.step()
 				h.wantRuns(105, "issue-reviewer/first_sight/succeeded/-", "issue-implementer/assigned/succeeded/-",
-					"issue-implementer/answered/succeeded/-", "issue-reviewer/human/succeeded/-",
-					"issue-reviewer/human/succeeded/-") // done: a comment no longer wakes it
+					"issue-reviewer/human/succeeded/-")
 			},
 		},
 		{
