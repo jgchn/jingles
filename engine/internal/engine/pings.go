@@ -8,16 +8,9 @@ import (
 
 	"github.com/jgchn/jingles/adapterkit/core"
 	engadapter "github.com/jgchn/jingles/engine/internal/adapter"
+	"github.com/jgchn/jingles/engine/internal/agentfile"
 	"github.com/jgchn/jingles/engine/internal/config"
 	"github.com/jgchn/jingles/engine/internal/store"
-)
-
-// Ping kinds with a meaning of their own; any other kind an agent file names is
-// sent as is.
-const (
-	PingReady    = "ready"
-	PingBlocked  = "blocked"
-	PingRejected = "rejected"
 )
 
 // flushPings sends the pending pings that are due: never in quiet hours (they wait
@@ -53,11 +46,12 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	if shared.Open() && p.RunVersion != "" && shared.Version() == p.RunVersion {
 		return nil // the run pushed p.Version, which the watch has not seen yet
 	}
-	if !shared.Open() || shared.Version() != p.Version {
-		// Closed, or moved on: the ping is about a state that is gone.
+	a, end := e.pingEnd(p)
+	if (!shared.Open() && (end == nil || !end.AfterClose)) || shared.Version() != p.Version {
+		// Closed (unless its end's run closed it), or moved on: the ping is about a state that is gone.
 		return e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject)
 	}
-	if ok, err := e.pingDue(ctx, cfg, p, shared); !ok || err != nil {
+	if ok, err := e.pingDue(ctx, cfg, p, a, end, shared); !ok || err != nil {
 		return err
 	}
 	first, err := e.d.Store.RecordPing(ctx, p.Kind, p.Subject, p.Version, e.now())
@@ -69,7 +63,7 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	}
 	key := p.Subject
 	err = e.d.Pings.Send(ctx, core.Alert{
-		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, shared), URL: shared.URL(),
+		Kind: p.Kind, Subject: &key, Text: pingText(cfg, p, end, shared), URL: shared.URL(),
 	})
 	if engadapter.Unavailable(err) {
 		// The sink's connection is down or not up yet (its outage is alerted on
@@ -79,25 +73,28 @@ func (e *Engine) flushPing(ctx context.Context, cfg *config.Config, p store.Pend
 	return errors.Join(err, e.d.Store.DeletePendingPing(ctx, p.Agent, p.Subject))
 }
 
-// pingDue reports whether the until: of the end that asked for p holds on the
-// subject as the agent sees it now. An end without one, or an agent or end the
-// current set no longer has, sends at once.
-func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.PendingPing, shared core.Snapshot) (bool, error) {
+// pingEnd is the agent and end that asked for p in the current agent set; the
+// end is nil when the set no longer has the agent or an end with p's kind.
+func (e *Engine) pingEnd(p store.PendingPing) (*agentfile.Agent, *agentfile.End) {
 	_, set := e.d.Agents.Current()
 	if set == nil || set.Agents[p.Agent] == nil {
-		return true, nil
+		return nil, nil
 	}
 	a := set.Agents[p.Agent]
-	end := a.Ends[p.EndState]
-	if end == nil || end.Ping != p.Kind {
-		end = nil
-		for _, state := range a.EndStates() { // a ping pending from before end_state was kept
-			if a.Ends[state].Ping == p.Kind {
-				end = a.Ends[state]
-				break
-			}
+	if end := a.Ends[p.EndState]; end != nil && end.Ping == p.Kind {
+		return a, end
+	}
+	for _, state := range a.EndStates() { // a ping pending from before end_state was kept
+		if a.Ends[state].Ping == p.Kind {
+			return a, a.Ends[state]
 		}
 	}
+	return a, nil
+}
+
+// pingDue reports whether end's until: holds on the subject as agent a sees it
+// now. An end without one, or no end, sends at once.
+func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.PendingPing, a *agentfile.Agent, end *agentfile.End, shared core.Snapshot) (bool, error) {
 	if end == nil || end.Until.IsZero() {
 		return true, nil
 	}
@@ -112,23 +109,18 @@ func (e *Engine) pingDue(ctx context.Context, cfg *config.Config, p store.Pendin
 	return e.truth(ctx, a.Name+" ends until", &end.Until, e.watchVars(ctx, cfg, cur, cur, shared.Scope(), st)), nil
 }
 
-// pingText is the message: today's words for the engine's own kinds, and for any
-// other kind (a script agent's, say) one built from the kind, the agent, the
-// subject and its author, and the end's detail, which says what happened. The
-// sink adds the subject's URL.
-func pingText(cfg *config.Config, p store.PendingPing, snap core.Snapshot) string {
+// pingText is the message: the end's text: with its placeholders filled in, or
+// without one, a message built from the kind, the agent, the subject and its
+// author, and the end's detail, which says what happened. The sink adds the
+// subject's URL.
+func pingText(cfg *config.Config, p store.PendingPing, end *agentfile.End, snap core.Snapshot) string {
 	what := snap.Label()
 	detail := ""
 	if p.Detail != "" {
 		detail = ": " + p.Detail
 	}
-	switch p.Kind {
-	case PingReady:
-		return ":white_check_mark: Ready to merge: " + what
-	case PingBlocked:
-		return fmt.Sprintf(":warning: %s blocked on %s%s.", p.Agent, what, detail)
-	case PingRejected:
-		return fmt.Sprintf(":x: %s recommends rejecting %s%s.", p.Agent, what, detail)
+	if end != nil && end.Text != "" {
+		return strings.NewReplacer("{agent}", p.Agent, "{subject}", what, "{detail}", detail).Replace(end.Text)
 	}
 	if a := snap.Author(); a != "" && !strings.EqualFold(a, cfg.Owner) {
 		what += " (@" + a + ")"

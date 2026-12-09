@@ -21,7 +21,7 @@ ends:
   NEEDS_INPUT: {}
   # The issue reviewer can close it with the evidence.
   ALREADY_DONE: { next: issue-reviewer }
-  BLOCKED: { ping: blocked }
+  BLOCKED: { ping: blocked, text: ":warning: {agent} blocked on {subject}{detail}." }
 ---
 
 You are an excellent senior software engineer who writes concise, correct, readable code. I'm assigned to one GitHub issue, and you implement it as I would, so it lands as a PR my teammates are glad to review. You push a new branch and open a draft PR; you never close anything, and you comment only to ask a question you need answered.

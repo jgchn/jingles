@@ -98,11 +98,17 @@ type Ack struct {
 type End struct {
 	Next string // hand the subject to this agent
 	Ping string // send one alert of this kind per version
+	// Text is the ping's message, with PingPlaceholders filled in; without it the
+	// engine builds one from the kind.
+	Text string
 	// If gates next: and ping:, when the run ends.
 	If policy.Expr
 	// Until holds the ping back until it is true on the version the run ended on
 	// (green CI, say); a newer version or a close drops it.
 	Until policy.Expr
+	// AfterClose sends the ping even once the subject closed, for an end whose run
+	// closed it; a ping is otherwise about an open subject.
+	AfterClose bool
 	// Do is an end action (one of EndActions), carried out whenever a run ends
 	// in this state, whatever if: says: what it undoes is not only the owner's.
 	Do string
@@ -193,11 +199,13 @@ type holdYAML struct {
 }
 
 type endYAML struct {
-	Next  string      `yaml:"next"`
-	Ping  string      `yaml:"ping"`
-	If    policy.Expr `yaml:"if"`
-	Until policy.Expr `yaml:"until"`
-	Do    string      `yaml:"do"`
+	Next       string      `yaml:"next"`
+	Ping       string      `yaml:"ping"`
+	Text       string      `yaml:"text"`
+	If         policy.Expr `yaml:"if"`
+	Until      policy.Expr `yaml:"until"`
+	AfterClose bool        `yaml:"after_close"`
+	Do         string      `yaml:"do"`
 }
 
 // toolList is "Bash, Read" or a YAML list.
@@ -247,11 +255,16 @@ var grantKeys = []string{"subjects", "scope", "repos", "read", "act", "grant", "
 // installKeys are the only frontmatter keys claude --agent sees, as today.
 var installKeys = []string{"name", "description", "tools", "model"}
 
+// PingPlaceholders are what an end's text: may name: the agent, the subject's
+// label, and the run's detail as ": <detail>" ("" when it gave none).
+var PingPlaceholders = []string{"{agent}", "{subject}", "{detail}"}
+
 var (
 	nameRE           = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	triggerRE        = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	stateRE          = regexp.MustCompile(`^[A-Z][A-Z_]*$`)
 	pingRE           = regexp.MustCompile(`^[a-z][a-z_]*$`)
+	placeholderRE    = regexp.MustCompile(`\{[a-z_]*\}`)
 	imageKeyRE       = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	importRE         = regexp.MustCompile(`(?m)^[ \t]*@\S`) // Claude Code's import syntax
 	ErrNoFrontmatter = errors.New("no frontmatter")
@@ -451,7 +464,7 @@ func Parse(file, text string, adapters Adapters) (*Agent, error) {
 	}
 	a.Ends = map[string]*End{}
 	for _, it := range fm.Ends {
-		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, If: it.Value.If, Until: it.Value.Until, Do: it.Value.Do}
+		end := &End{Next: it.Value.Next, Ping: it.Value.Ping, Text: it.Value.Text, If: it.Value.If, Until: it.Value.Until, AfterClose: it.Value.AfterClose, Do: it.Value.Do}
 		a.Ends[it.Name] = end
 		if !stateRE.MatchString(it.Name) {
 			bad("ends: %q is not an uppercase end state", it.Name)
@@ -465,6 +478,19 @@ func Parse(file, text string, adapters Adapters) (*Agent, error) {
 		if !end.If.IsZero() {
 			if err := end.If.CompileFields(watchEnv, true, fields); err != nil {
 				bad("ends.%s.if: %w", it.Name, err)
+			}
+		}
+		if end.AfterClose && end.Ping == "" {
+			bad("ends.%s.after_close: sends a ping, and there is none", it.Name)
+		}
+		if end.Text != "" {
+			if end.Ping == "" {
+				bad("ends.%s.text: is a ping's message, and there is none", it.Name)
+			}
+			for _, ph := range placeholderRE.FindAllString(end.Text, -1) {
+				if !slices.Contains(PingPlaceholders, ph) {
+					bad("ends.%s.text: %s is not one of %s", it.Name, ph, strings.Join(PingPlaceholders, ", "))
+				}
 			}
 		}
 		if !end.Until.IsZero() {

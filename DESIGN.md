@@ -178,13 +178,14 @@ Who an agent may act on is its grant's `subjects:` CEL expression: the reviewer'
                 v
    +------> pr-reviewer ------------------------+
    |            |                               |
-   |   VERDICT: CONTINUE                VERDICT: READY / REJECT / CLOSED
+   |   VERDICT: CONTINUE      VERDICT: READY / REJECT / OBSOLETE / CLOSED
    |            |                               |
    |            v                               v
    |   my PR? --yes--> pr-fixer            done (wakes on new commits,
    |     | no             ^  |                   and for my PRs on CI
    |     v                |  |                   failure or conflict)
    |  waiting             |  | STATUS: CONTINUE -> pr-reviewer
+   |     |                |  | STATUS: OBSOLETE -> pr-reviewer, closes if it agrees
    |     |                |  | STATUS: DONE -> done
    |     |                |  | stuck -> BLOCKED, ping me
    |     |     CI failed / conflict with base (my PRs only)
@@ -226,11 +227,13 @@ CI state counts the check runs GitHub's PR rollup counts: the newest of each nam
 
 The fixer acts on three kinds of input, in this order of priority on each run:
 
-1. **Merge conflicts.** Merge the base branch into the PR branch (a merge commit, never a rebase or force-push, so history and review threads stay intact), resolve the conflicts, run the tests in the sandbox, and push. If a conflict is ambiguous (both sides changed the same logic in incompatible ways), stop and report `BLOCKED` with the conflicting hunks instead of guessing.
+1. **Merge conflicts.** Merge the base branch into the PR branch (a merge commit, never a rebase or force-push, so history and review threads stay intact), resolve the conflicts, run the tests in the sandbox, and push. If a conflict is ambiguous (both sides changed the same logic in incompatible ways), stop and report `BLOCKED` with the conflicting hunks instead of guessing, unless the PR is obsolete (below).
 2. **CI failures,** which `pr-ci-rerunner` hands over (below). Read the failing jobs' logs, fix what the PR caused, run the tests, and push. The fixer never reruns CI. A failure that is still there after its reruns gets a harder look for the PR's part (a race, a timing assumption, shared test state); if there is none, or it also fails on the base branch, it reports `BLOCKED` instead of patching around it.
 3. **Review feedback.** Fix every finding, Nits included unless one is wrong or would make the code worse, and reply in threads.
 
-It ends with `STATUS: CONTINUE` (it pushed or replied), `STATUS: DONE (ready|rejected|closed|nothing to do)`, or `STATUS: BLOCKED (<reason>)`, so the engine can tell "stuck" from "done".
+It ends with `STATUS: CONTINUE` (it pushed or replied), `STATUS: DONE (ready|rejected|closed|nothing to do)`, `STATUS: OBSOLETE (<reason>)`, or `STATUS: BLOCKED (<reason>)`, so the engine can tell "stuck" from "done".
+
+**Obsolete PRs.** Before resolving a conflict, and before blocking on one, the fixer asks whether the PR still has a purpose: the base branch deleted or replaced what it changes, already has its change another way, or another PR closed the issue it fixes. If so, it changes nothing, posts one PR comment that opens `This PR looks **obsolete**:` with the base's commits or PRs as evidence, and ends `OBSOLETE`, which hands the PR to the reviewer. The reviewer checks that case against the base as a second opinion. If it agrees, it posts a review that opens `This PR **should be closed**:`, closes the PR (`pr.close: obsolete`), and ends `OBSOLETE`, which pings me (`after_close: true` sends it though the PR is now closed). If it disagrees, it reviews the PR as usual and ends `CONTINUE`, so the fixer goes on with that review as feedback. The `obsolete` scope lets the reviewer close only my open PR, at the run's head, when the fixer's newest PR comment is such a proposal, newer than the head's commit, with no reopen since. A person reopening the PR keeps it: the fixer doesn't propose again.
 
 How its work reaches GitHub (the fixer never holds a GitHub token):
 
@@ -390,11 +393,14 @@ The engine's alert sink sends one-line messages through the connection `alerts.c
 |---|---|
 | My PR is ready to merge | The latest review of the head says READY, CI is green (or there is none), and GitHub reports no conflict, whichever comes last |
 | My PR blocked, or recommended for rejection | When the run ends `BLOCKED` or `REJECT` |
+| My PR closed as obsolete | When the reviewer agrees with the fixer and closes it (4.4) |
 | The CI approver: looks safe, needs your look, approval failed | When it decides (4.8) |
 | The implementer's draft handed off, the assigner's error | When it happens |
 | Engine alerts (a failed run, a bad config or agent file, other engine failures) | At once, rate-limited per kind |
 
-Pings go once per kind and head: a person's comment that wakes a blocked PR, and a fixer that blocks again on the same head, stay quiet. Quiet hours (`alerts.quiet_hours`, default 20:00 to 08:00 local) hold pings until they end; a ping whose subject closed or moved to a new head meanwhile is dropped. CI and conflict fixes the fixer handles on its own generate no pings.
+Pings go once per kind and head: a person's comment that wakes a blocked PR, and a fixer that blocks again on the same head, stay quiet. Quiet hours (`alerts.quiet_hours`, default 20:00 to 08:00 local) hold pings until they end; a ping whose subject closed or moved to a new head meanwhile is dropped, unless its end says `after_close: true` (its run closed the subject). CI and conflict fixes the fixer handles on its own generate no pings.
+
+The engine knows no ping kinds. An end's `ping:` names one, and its `text:` is the message, with `{agent}`, `{subject}` (the PR or issue's label), and `{detail}` (the run's detail as `: <detail>`, or nothing) filled in; the reviewer's ready ping is `text: ":white_check_mark: Ready to merge: {subject}"`. An end without `text:` gets `:bell: <kind> (<agent>) on <subject>: <detail>`, with the author named when it's not me.
 
 ## 6. Later agents
 

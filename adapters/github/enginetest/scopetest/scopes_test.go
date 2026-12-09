@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jgchn/jingles/adapters/github/client"
 	"github.com/jgchn/jingles/adapters/github/ghconf"
@@ -571,6 +572,56 @@ func TestScopeStale(t *testing.T) {
 	wantOK(t, "an earlier run's comment", h.do(token, "POST", isPath+"/comments", map[string]any{"body": "Looking."}))
 	token, _ = h.run("issue-reviewer")
 	wantRefused(t, "a close after it", h.do(token, "PATCH", isPath, map[string]any{"state": "closed", "state_reason": "completed"}), "scope stale")
+}
+
+// The reviewer closes my PR only after the fixer's comment proposing it, on this
+// head, with nobody reopening it since.
+func TestScopeObsolete(t *testing.T) {
+	const proposal = "This PR looks **obsolete**: #2897 deleted the workflow it changes."
+	comments := r + "/issues/42/comments"
+	before, after := t0.Add(-time.Hour).Format(time.RFC3339), t0.Add(time.Hour).Format(time.RFC3339)
+	closed := map[string]any{"state": "closed"}
+	for _, tc := range []struct {
+		name     string
+		author   string
+		comment  string // the fixer's newest PR comment; "" for none
+		headAt   string // the head commit's date
+		timeline []any
+		body     map[string]any
+		refused  string
+	}{
+		{"the fixer proposed it", owner, proposal, before, nil, closed, ""},
+		{"no proposal", owner, "", before, nil, closed, "scope obsolete"},
+		{"the fixer's newest comment is another", owner, "Merged main.", before, nil, closed, "scope obsolete"},
+		{"a newer head than the proposal", owner, proposal, after, nil, closed, "scope obsolete"},
+		{"reopened since", owner, proposal, before, []any{map[string]any{"event": "reopened", "created_at": after}}, closed, "scope obsolete"},
+		{"someone else's PR", "alice", "", before, nil, closed, "scope obsolete"},
+		{"a reopen", owner, proposal, before, nil, map[string]any{"state": "open"}, "no action"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.pr(tc.author)
+			h.gh.on("POST "+comments, map[string]any{"id": 55})
+			h.gh.on("GET "+r+"/commits/"+head, map[string]any{"sha": head, "commit": map[string]any{"committer": map[string]any{"date": tc.headAt}}})
+			h.gh.on("GET "+r+"/issues/42/timeline", orList(tc.timeline))
+			h.gh.on("PATCH "+prPath, closed)
+			if tc.comment != "" {
+				token, _ := h.run("pr-fixer")
+				wantOK(t, "the fixer's comment", h.do(token, "POST", comments, map[string]any{"body": tc.comment}))
+			}
+			token, _ := h.run("pr-reviewer")
+			res := h.do(token, "PATCH", prPath, tc.body)
+			if tc.refused == "" {
+				wantOK(t, tc.name, res)
+			} else {
+				wantRefused(t, tc.name, res, tc.refused)
+			}
+		})
+	}
+	h := newHarness(t)
+	h.pr(owner)
+	token, _ := h.run("pr-fixer")
+	wantRefused(t, "the fixer's close", h.do(token, "PATCH", prPath, closed), "not granted")
 }
 
 // issue_actions: Jingles reopens only an issue it closed that nobody reopened

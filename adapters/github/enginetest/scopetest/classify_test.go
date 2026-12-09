@@ -76,7 +76,9 @@ func TestClassification(t *testing.T) {
 		{"PR title", "pr", "PATCH", pr, map[string]any{"title": "t"}, ""},
 		{"PR description", "pr", "PATCH", pr, map[string]any{"body": "b"}, "pr.describe"},
 		{"PR description and title", "pr", "PATCH", pr, map[string]any{"body": "b", "title": "t"}, ""},
-		{"close a PR by its pull", "pr", "PATCH", pr, map[string]any{"state": "closed"}, ""},
+		{"close a PR by its pull", "pr", "PATCH", pr, map[string]any{"state": "closed"}, "pr.close"},
+		{"close and describe a PR", "pr", "PATCH", pr, map[string]any{"state": "closed", "body": "b"}, ""},
+		{"reopen a PR", "pr", "PATCH", pr, map[string]any{"state": "open"}, ""},
 
 		{"issue comment", "issue", "POST", is + "/comments", map[string]any{"body": "b"}, "issue.comment"},
 		{"close", "issue", "PATCH", is, map[string]any{"state": "closed", "state_reason": "completed"}, "issue.close"},
