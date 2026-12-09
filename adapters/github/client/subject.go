@@ -169,8 +169,11 @@ type PR struct {
 	// HumanActivityAt is the newest comment or review without a Jingles marker;
 	// CEL sees it as activity_at.
 	HumanActivityAt time.Time
-	UpdatedAt       time.Time
-	ClosedAt        time.Time // zero while open
+	// MentionedAt is the newest of those comments and reviews that someone other
+	// than me posted mentioning me.
+	MentionedAt time.Time
+	UpdatedAt   time.Time
+	ClosedAt    time.Time // zero while open
 }
 
 func (p *PR) Kind() core.SubjectKind { return ghcore.KindPR }
@@ -213,6 +216,7 @@ func (p *PR) CEL() map[string]any {
 		"requested_ever":    p.RequestedEver,
 		"last_requested_at": p.LastRequestedAt.UTC(),
 		"activity_at":       p.HumanActivityAt.UTC(),
+		"mentioned_at":      p.MentionedAt.UTC(),
 		"updated_at":        p.UpdatedAt.UTC(),
 		"closed_at":         p.ClosedAt.UTC(),
 	}

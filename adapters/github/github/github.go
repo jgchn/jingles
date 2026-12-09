@@ -128,6 +128,7 @@ var PR = adapter.KindSchema{Kind: ghcore.KindPR, Fields: map[string]adapter.Type
 	"requested_ever":    adapter.Bool,
 	"last_requested_at": adapter.Timestamp,
 	"activity_at":       adapter.Timestamp,
+	"mentioned_at":      adapter.Timestamp,
 	"updated_at":        adapter.Timestamp,
 	"closed_at":         adapter.Timestamp,
 }}

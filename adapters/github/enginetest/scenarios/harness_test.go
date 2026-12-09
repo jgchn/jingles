@@ -261,10 +261,11 @@ func mine(p *ghclient.PR) { p.AuthorLogin, p.RequestedNow, p.RequestedEver = own
 func notRequested(p *ghclient.PR) {
 	p.RequestedNow, p.RequestedEver, p.LastRequestedAt = false, false, time.Time{}
 }
-func head(sha string) prOpt    { return func(p *ghclient.PR) { p.HeadSHA = sha } }
-func state(s string) prOpt     { return func(p *ghclient.PR) { p.State = s } }
-func mergeable(m string) prOpt { return func(p *ghclient.PR) { p.Mergeable = m } }
-func human(at time.Time) prOpt { return func(p *ghclient.PR) { p.HumanActivityAt = at } }
+func head(sha string) prOpt        { return func(p *ghclient.PR) { p.HeadSHA = sha } }
+func state(s string) prOpt         { return func(p *ghclient.PR) { p.State = s } }
+func mergeable(m string) prOpt     { return func(p *ghclient.PR) { p.Mergeable = m } }
+func human(at time.Time) prOpt     { return func(p *ghclient.PR) { p.HumanActivityAt = at } }
+func mentioned(at time.Time) prOpt { return func(p *ghclient.PR) { p.MentionedAt = at } }
 func requested(at time.Time) prOpt {
 	return func(p *ghclient.PR) { p.LastRequestedAt, p.RequestedEver = at, true }
 }

@@ -29,7 +29,7 @@ Non-goals: merging PRs (Jingles may approve others' PRs, behind `review.approve`
 | R2 | Review PRs that request me | The reviewer's grant covers PRs that request my review directly or through a GitHub team I'm on, now or ever, and my own PRs. |
 | R3 | A dedicated agent run per PR, in parallel | Each run is a separate Kubernetes `Job`. Different subjects run concurrently; runs on the same subject are serialized. |
 | R4 | Re-run on updates | Triggers in each agent file: a new head, a review request, a person's comment. Agent comments carry a `<!-- <agent> run=... -->` marker and never count. |
-| R5 | Stop on approval, or after 2 days with no update | Stop active work but keep watching cheaply: a dormant subject wakes on a later push or comment. A `READY` PR also wakes on new commits. |
+| R5 | Stop on approval, or after 2 days with no update | Stop active work but keep watching cheaply: a dormant subject wakes on a later push or comment. A `READY` PR also wakes on new commits, and on anyone mentioning me. |
 | R6 | Run tests on every PR, any author | Tests run in a sandbox with no credentials and no network (section 8). |
 | R7 | Behave like my local setup | Same agent files, global `CLAUDE.md`, Claude Code CLI in headless mode, and the same model settings as `~/.claude/settings.json`. |
 | R8 | LLM access via my LiteLLM credentials | Claude Code points at the internal LiteLLM proxy through a sidecar that alone holds my LiteLLM key. |
@@ -203,7 +203,8 @@ A subject is changed when its snapshot differs from the stored one in a way a tr
 
 - a new head, a state change (closed, merged, reopened), or a draft toggled (the hand-off's undraft included: CI runs again on `ready_for_review`, so a READY of the draft saw only the draft's CI);
 - the first request of my review, or a re-request;
-- a person's comment or review (one without a Jingles marker), unless the review already finished READY, REJECT, or CLOSED, or the PR is mine and the fixer answers comments.
+- a person's comment or review (one without a Jingles marker), unless the review already finished READY, REJECT, or CLOSED, or the PR is mine and the fixer answers comments;
+- someone other than me mentioning me in a comment or review (`mentioned_at`), even after a finished review.
 
 The fixer's: CI newly failed, `mergeable` turning `CONFLICTING` (polled, since the base branch can move while my PR sits still), and a person's comment. No change, no Job, except at first sight: a PR of mine already failing or conflicting when the fixer first sees it gets one run on that head.
 
@@ -216,7 +217,7 @@ CI state counts the check runs GitHub's PR rollup counts: the newest of each nam
 - **Red CI:** the hold stays and nothing is posted; the author sees the failure already. On my PRs CI failures still start the fixer at once, and the hold stays for the review that follows.
 - **A new push** restarts the hold on the new head, so a burst of pushes gets one review, of the last commit.
 - **Merge conflicts** hold nothing and start no reviewer; a conflict stays a fixer trigger on my PRs.
-- **No wait:** a re-request and a person's comment with no new commits skip the gate.
+- **No wait:** a re-request, a mention of me, and a person's comment with no new commits skip the gate.
 - **Acknowledged:** while a review is held, a person's comment asking for another look ("PTAL", "re-review", "take another look") gets an `eyes` reaction once (`hold.ack`, `auto` mode only), so the author knows it was seen.
 
 **First sight.** A subject the engine has not seen gets a baseline, not a run, unless the agent's `first_sight:` holds. For the reviewer that is a head other than its last reviewed one, which on an empty store is the `sha=` of its newest marked review on GitHub, so a restart or a lost store never reviews every open PR again.

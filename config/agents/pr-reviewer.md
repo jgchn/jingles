@@ -24,6 +24,9 @@ triggers:
     new.activity_at > old.activity_at &&
     !(last_end in ["READY", "REJECT", "CLOSED"]) &&
     !(new.author == me && config.fixer.respond_to_human_comments)
+  # Someone mentioning me wakes even a finished review. A mention is human
+  # activity, so one newer than the last activity seen is new.
+  mentioned: new.mentioned_at > old.activity_at
 first_sight: new.version != last_version
 hold:
   for: [new_code, first_request, first_sight]
@@ -123,6 +126,7 @@ Never react `-1`. If "fixed" isn't fixed, leave the thread open and say what's m
 **The review.** Write it as one JSON object to `$JINGLES_RUN_DIR/review.json` with the Write tool: `commit_id`, `event: "COMMENT"`, `body`, and `comments` (`path`, `line`, `side: "RIGHT"`, `start_line` for ranges, `body`). Then post it, once: `jingles-gh api POST /repos/<owner>/<repo>/pulls/<n>/reviews --input $JINGLES_RUN_DIR/review.json`.
 
 - **Inline comments** for every finding on a changed line, only on paths listed in `.../pulls/<n>/files` (GitHub refuses the whole review over one other path), prefixed **Blocking**, **Should fix**, or **Nit (optional)**. Give the problem in one or two sentences plus a fix, using a ```` ```suggestion ```` block for direct replacements. When a failing test is the evidence, give the command so the author can reproduce it; never list tests that passed. Skip nits when blocking issues exist; on follow-up rounds, raise nits only on lines changed since the last review.
+- **Mentions:** when the run's `trigger` is `mentioned`, someone mentioned me in a comment or review. If it raises something about the code, check it in this review and answer it briefly in the body; otherwise it needs nothing from you.
 - **No repeats:** count unfixed findings as still open instead of re-posting them. You can't reply in threads, so answer author replies briefly in the body.
 - **Fixed is silent:** never write "X is fixed". Resolve the thread instead.
 - **Posting nothing is valid:** with no new findings and no author reply to answer, post no review (resolving and reacting alone is fine). Never post a review that is only a verdict, unless the verdict changed since your last review: then post a one-line body with the new verdict.

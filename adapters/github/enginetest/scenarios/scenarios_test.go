@@ -696,6 +696,22 @@ func TestScenarios(t *testing.T) {
 			},
 		},
 		{
+			name: "a mention of me wakes a READY review; another comment does not",
+			run: func(t *testing.T, h *ghHarness) {
+				h.gh.set(pr(1, checks(green)))
+				h.step()
+				h.finish(1, "READY", "")
+				h.gh.set(pr(1, checks(green), human(h.Clock.Now())))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a")
+				h.Clock.Advance(time.Minute)
+				now := h.Clock.Now()
+				h.gh.set(pr(1, checks(green), human(now), mentioned(now)))
+				h.step()
+				h.wantRuns(1, "reviewer/first_sight/succeeded/a", "reviewer/mentioned/running/a")
+			},
+		},
+		{
 			// test_sweep_skips_untracked_done_and_active
 			name: "dormancy skips subjects with an active run, untracked, and closed",
 			run: func(t *testing.T, h *ghHarness) {
