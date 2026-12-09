@@ -102,7 +102,7 @@ What an agent (a claude agent or a script) can rely on, and must do:
   | `pr-fixer` | `STATUS: CONTINUE\|DONE\|OBSOLETE\|BLOCKED` |
   | `pr-ci-rerunner` | `CI_RERUNNER: RERUN\|FIX\|DONE` |
   | `issue-reviewer` | `VERDICT: ACTED\|REOPENED\|NOTHING` |
-  | `issue-implementer` | `STATUS: DONE\|NEEDS_INPUT\|ALREADY_DONE\|BLOCKED` |
+  | `issue-implementer` | `STATUS: DONE\|ALREADY_DONE\|BLOCKED` |
   | `pr-assigner` | `ASSIGNER: ASSIGN\|SKIP\|ERROR\|NOT_CANDIDATE` |
   | `pr-ci-approver` | `CI_APPROVER: APPROVED\|LOOKS_SAFE\|NEEDS_LOOK\|APPROVE_FAILED\|NOT_CANDIDATE` |
   | `pr-handoff` | `HANDOFF: READY_FOR_REVIEW\|NOT_CANDIDATE` |

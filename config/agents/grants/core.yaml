@@ -93,7 +93,6 @@ agents:
       act:
         - repo.branch.create: issue-branch
         - pr.create: { scope: issue-draft, target: repo, max: 1 }
-        - issue.comment: { scope: few-mentions, max: 1 }
 
 connections:
   github:
