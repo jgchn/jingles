@@ -32,7 +32,6 @@ const (
 	MaxLaunches   = engine.MaxLaunches
 	RetryEvery    = engine.RetryEvery
 	TriggerNext   = engine.TriggerNext
-	PingRejected  = engine.PingRejected
 )
 
 // RetryBackoff is the engine's wait before each retry of a failed run.

@@ -20,6 +20,7 @@ agents:
         - pr.reaction.add: reactable
         - pr.approve: { scope: when-green, max: 1 }
         - pr.review.dismiss: own-approval   # github.dismiss_stale_approvals, pr-reviewer.md's end action
+        - pr.close: { scope: obsolete, max: 1 }
   pr-fixer:
     github:
       subjects: subject.author == me
@@ -257,6 +258,13 @@ connections:
             path: "/repos/{repo}/pulls/{number}"
             when: 'subject.kind == "pr" && request.body.all(k, k == "body")'
         body_fields: [body]
+      # The reviewer's close of my PR the fixer found obsolete; never a reopen, a
+      # title, or a base.
+      pr.close:
+        rest:
+          - method: PATCH
+            path: "/repos/{repo}/pulls/{number}"
+            when: 'subject.kind == "pr" && request.body.state == "closed" && request.body.all(k, k == "state")'
       # pr-ci-rerunner's: a workflow run's failed jobs (and the jobs that depend on
       # them), the whole workflow run, or one job.
       actions.rerun:
@@ -439,6 +447,28 @@ connections:
           request.body.all(k, k in ["title", "body"]) && has(request.body.title) && has(request.body.body) &&
           request.body.body.matches('#' + string(subject.number) + '\\b') &&
           !request.body.body.matches(r'(?:(?:^|[^\w`/])@[A-Za-z0-9][\s\S]*?){4}')
+
+      # The reviewer's close, after the fixer's proposal: only my open PR, only when
+      # the fixer's newest PR comment proposes closing it (pr-fixer.md's lead) and
+      # came after the head's commit, so it is about this head, and only when nobody
+      # ever reopened the PR: a person reopening it keeps it, even if the fixer
+      # proposes again later.
+      obsolete:
+        fetch:
+          proposal:
+            audit: { agent: '"pr-fixer"', action: pr.comment, latest: true }
+          head:
+            rest: "GET /repos/{subject.repo}/commits/{run.head_sha}"
+          timeline:
+            rest: "GET /repos/{subject.repo}/issues/{subject.number}/timeline?per_page=100"
+            paginate: true
+        allow: >
+          subject.author.lowerAscii() == me.lowerAscii() && subject.state == "open" &&
+          subject.version == run.head_sha &&
+          proposal != null && has(proposal.request.body) &&
+          proposal.request.body.matches('^This PR looks \\*\\*obsolete\\*\\*') &&
+          timestamp(proposal.created_at) > timestamp(head.commit.committer.date) &&
+          !timeline.exists(e, e.event == "reopened")
 
       # issue_actions._check and _apply_triage for a close: the issue is open, the
       # run already posted its comment (the evidence), the reason is one GitHub

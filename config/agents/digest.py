@@ -43,7 +43,7 @@ WINDOW = timedelta(hours=24)
 MAX_PAGES = 20  # 20 pages of 200 rows: far more than a day of runs
 MAX_LISTED = 8  # READY PRs and runs worth a look, each
 # End states that ask for a person, beside runs that failed outright.
-LOOK_STATES = {"BLOCKED", "REJECT", "ERROR", "APPROVE_FAILED", "NEEDS_LOOK"}
+LOOK_STATES = {"BLOCKED", "REJECT", "OBSOLETE", "ERROR", "APPROVE_FAILED", "NEEDS_LOOK"}
 
 
 def log(message: str) -> None:

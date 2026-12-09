@@ -63,6 +63,43 @@ func TestPingsCarryTheDetail(t *testing.T) {
 	})
 }
 
+// The reviewer's obsolete ping (after_close: true) is about the close its run
+// made, so it goes out once the PR is closed; a rejected ping on a closed PR is
+// dropped.
+func TestAnAfterClosePingOutlivesTheClose(t *testing.T) {
+	for _, tc := range []struct {
+		end, kind string
+		sent      bool
+	}{
+		{"OBSOLETE", "obsolete", true},
+		{"REJECT", "rejected", false},
+	} {
+		t.Run(tc.end, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.set(pr(1, mine, checks(green)))
+			h.step()
+			if r := h.running(1); r.Agent != "pr-reviewer" {
+				t.Fatalf("running %s", r.Agent)
+			}
+			h.gh.set(pr(1, mine, checks(green), state("closed")))
+			h.step()
+			h.finish(1, tc.end, "#2897 removed what it changes")
+			h.step()
+			sent := h.Pings.Sent()
+			if !tc.sent {
+				if len(sent) != 0 {
+					t.Errorf("sent = %+v", sent)
+				}
+				return
+			}
+			want := ":wastebasket: pr-reviewer closed inference-sim#1 Fix it as obsolete: #2897 removed what it changes."
+			if len(sent) != 1 || sent[0].Kind != tc.kind || sent[0].Text != want {
+				t.Errorf("sent = %+v", sent)
+			}
+		})
+	}
+}
+
 // test_ping_never_raises: a ping the sink cannot deliver is logged, and the others
 // still go out.
 func TestAPingThatFailsDoesNotStopTheOthers(t *testing.T) {
@@ -108,7 +145,7 @@ func TestAPingWaitsForTheSinksConnection(t *testing.T) {
 		t.Fatalf("pending = %+v", pending)
 	}
 	h.step()
-	if len(h.Pings.Sent()) != 1 || h.Pings.Sent()[0].Kind != harness.PingRejected {
+	if len(h.Pings.Sent()) != 1 || h.Pings.Sent()[0].Kind != "rejected" {
 		t.Errorf("sent = %+v", h.Pings.Sent())
 	}
 	h.step()

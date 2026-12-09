@@ -29,8 +29,8 @@ func TestShippedAgents(t *testing.T) {
 		subject, resultLine string
 		ends                []string
 	}{
-		"pr-reviewer":       {"pr", "VERDICT", []string{"CLOSED", "CONTINUE", "READY", "REJECT"}},
-		"pr-fixer":          {"pr", "STATUS", []string{"BLOCKED", "CONTINUE", "DONE"}},
+		"pr-reviewer":       {"pr", "VERDICT", []string{"CLOSED", "CONTINUE", "OBSOLETE", "READY", "REJECT"}},
+		"pr-fixer":          {"pr", "STATUS", []string{"BLOCKED", "CONTINUE", "DONE", "OBSOLETE"}},
 		"issue-reviewer":    {"issue", "VERDICT", []string{"ACTED", "NOTHING", "REOPENED"}},
 		"issue-implementer": {"issue", "STATUS", []string{"ALREADY_DONE", "BLOCKED", "DONE", "NEEDS_INPUT"}},
 	}
