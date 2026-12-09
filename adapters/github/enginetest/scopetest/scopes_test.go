@@ -575,7 +575,7 @@ func TestScopeStale(t *testing.T) {
 }
 
 // The reviewer closes my PR only after the fixer's comment proposing it, on this
-// head, with nobody reopening it since.
+// head, when nobody ever reopened it.
 func TestScopeObsolete(t *testing.T) {
 	const proposal = "This PR looks **obsolete**: #2897 deleted the workflow it changes."
 	comments := r + "/issues/42/comments"
@@ -595,6 +595,7 @@ func TestScopeObsolete(t *testing.T) {
 		{"the fixer's newest comment is another", owner, "Merged main.", before, nil, closed, "scope obsolete"},
 		{"a newer head than the proposal", owner, proposal, after, nil, closed, "scope obsolete"},
 		{"reopened since", owner, proposal, before, []any{map[string]any{"event": "reopened", "created_at": after}}, closed, "scope obsolete"},
+		{"reopened before the proposal", owner, proposal, before, []any{map[string]any{"event": "reopened", "created_at": before}}, closed, "scope obsolete"},
 		{"someone else's PR", "alice", "", before, nil, closed, "scope obsolete"},
 		{"a reopen", owner, proposal, before, nil, map[string]any{"state": "open"}, "no action"},
 	} {

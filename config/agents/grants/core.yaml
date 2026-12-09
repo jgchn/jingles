@@ -451,7 +451,8 @@ connections:
       # The reviewer's close, after the fixer's proposal: only my open PR, only when
       # the fixer's newest PR comment proposes closing it (pr-fixer.md's lead) and
       # came after the head's commit, so it is about this head, and only when nobody
-      # reopened the PR since that comment.
+      # ever reopened the PR: a person reopening it keeps it, even if the fixer
+      # proposes again later.
       obsolete:
         fetch:
           proposal:
@@ -467,7 +468,7 @@ connections:
           proposal != null && has(proposal.request.body) &&
           proposal.request.body.matches('^This PR looks \\*\\*obsolete\\*\\*') &&
           timestamp(proposal.created_at) > timestamp(head.commit.committer.date) &&
-          !timeline.exists(e, e.event == "reopened" && timestamp(e.created_at) > timestamp(proposal.created_at))
+          !timeline.exists(e, e.event == "reopened")
 
       # issue_actions._check and _apply_triage for a close: the issue is open, the
       # run already posted its comment (the evidence), the reason is one GitHub
